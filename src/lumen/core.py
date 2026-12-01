@@ -17,7 +17,13 @@ from datetime import datetime, timezone
 from collections import Counter
 
 VIDEO_EXTENSIONS = {'.mp4', '.mkv', '.avi', '.mov', '.wmv', '.m4v', '.webm', '.mpg', '.mpeg', '.ts', '.m2ts', '.flv', '.rm', '.rmvb', '.asf', '.vob', '.ogv', '.mts', '.3gp', '.3g2', '.divx', '.f4v', '.m2v', '.m2t'}
+MOVE_STAGING_PREFIXES = ('.lumen-copy-', '.lumen-original-')
 SIDECARS = {'.srt', '.ass', '.ssa', '.vtt', '.sub', '.idx', '.nfo', '.jpg', '.png'}
+
+
+def in_move_staging(path):
+    """A copy in flight and rollback originals must never become catalog entries."""
+    return any(part.startswith(MOVE_STAGING_PREFIXES) for part in path.parent.parts)
 
 
 def actor_defaults(metadata, kind):
@@ -354,7 +360,25 @@ class Library(CatalogActions):
         from .fans import merge_folders
         return merge_folders(self,work_ids,target_id,creator)
 
-    def import_folder(self, root, kind, progress=None, fast=False, cancelled=None, candidates=None, include_work_ids=False):
+    def _import_scope(self, path, kind, requested, libraries, existing):
+        from .media_libraries import BUILTIN_SCOPE, owner_for_path
+        if requested is None:
+            return owner_for_path(self, path, kind, libraries)
+        owner = owner_for_path(self, path, items=libraries)
+        if owner is not None and owner != requested:
+            raise ValueError('视频目录属于另一个媒体库，请重新选择')
+        if existing is not None:
+            if existing['kind'] != kind:
+                raise ValueError('文件已有不同媒体类型，请先核对原记录')
+            if (existing['owner'] or BUILTIN_SCOPE) != requested:
+                raise ValueError('文件已在另一媒体库，请先核对归属')
+        return requested
+
+    def import_folder(self, root, kind, progress=None, fast=False, cancelled=None, candidates=None,
+                      include_work_ids=False, *, media_library_id=None):
+        from .media_libraries import BUILTIN_SCOPE, attach, get, list_libraries, scoped_files
+        if media_library_id not in (None, BUILTIN_SCOPE) and get(self, media_library_id)['kind'] != kind:
+            raise ValueError('导入类型与所选媒体库不一致')
         source = Path(root)
         if source.is_file():
             if source.is_symlink() or source.suffix.lower() not in VIDEO_EXTENSIONS:
@@ -364,22 +388,18 @@ class Library(CatalogActions):
             root = source.parent
         if kind=='fans':
             from .fans import import_folder
-            result=import_folder(self,root,progress,fast,cancelled,candidates)
-            from .media_libraries import owner_for_path, attach, list_libraries
-            owners=list_libraries(self)
-            with self.db:
-                for file in self.db.execute("SELECT f.id,f.path FROM files f JOIN works w ON w.id=f.work_id WHERE w.kind='fans' AND f.root=?",(str(Path(root).resolve()),)).fetchall():
-                    attach(self,file['id'],owner_for_path(self,file['path'],'fans',owners))
-            return result
+            return import_folder(self, root, progress, fast, cancelled, candidates,
+                                 media_library_id=media_library_id, include_work_ids=include_work_ids)
         if kind not in {'movie', 'series', 'other', 'vr'}:
             raise ValueError('无效媒体类型')
         root = Path(root).resolve(strict=True)
         if not root.is_dir():
             raise ValueError('请选择文件夹')
-        from .media_libraries import list_libraries, owner_for_path, attach
         media_owners=list_libraries(self)
         task_id = uuid.uuid4().hex
         payload = {'root': str(root), 'kind': kind, 'fast': fast}
+        if media_library_id is not None:
+            payload['media_library_id'] = media_library_id
         if candidates is not None:
             candidates = list(candidates)
             payload['candidates'] = [str(path) for path in candidates]
@@ -390,7 +410,7 @@ class Library(CatalogActions):
         def remember(work_id):
             if include_work_ids and work_id not in affected_ids:
                 affected_ids.add(work_id);results['work_ids'].append(work_id)
-        def report(done, total, stage, path='', force=True):
+        def report(done, total, stage, path='', force=False):
             payload['progress'] = {'completed': done, 'total': total, 'stage': stage, 'path': str(path)}
             if force or time.monotonic() - report.saved >= 1:
                 self.task(task_id, 'import', 'running', payload, results)
@@ -400,12 +420,12 @@ class Library(CatalogActions):
         report.saved = 0
         directory_cache, signatures = {}, {}
         try:
-            report(0, 0, '扫描文件夹', root)
+            report(0, 0, '扫描文件夹', root, force=True)
             paths = []
             last_scan = time.monotonic()
             for candidate in (root.rglob('*') if candidates is None else map(Path,candidates)):
                 check_cancelled(cancelled)
-                if candidate.is_file() and not candidate.is_symlink() and candidate.suffix.lower() in VIDEO_EXTENSIONS and root in candidate.resolve().parents:
+                if candidate.suffix.lower() in VIDEO_EXTENSIONS and not in_move_staging(candidate) and candidate.is_file() and not candidate.is_symlink() and root in candidate.resolve().parents:
                     paths.append(candidate)
                 if time.monotonic() - last_scan >= .25:
                     report(0, 0, f'扫描文件夹，已找到 {len(paths)} 个视频', candidate, False)
@@ -425,13 +445,16 @@ class Library(CatalogActions):
                 file_finished = True
                 try:
                     check_cancelled(cancelled)
-                    report(index, len(paths), '读取 NFO', path)
+                    report(index, len(paths), '读取 NFO', path, force=index == 0)
                     from . import nfo
                     stat = path.stat()
                     signature = nfo.sidecar_signature(path, root, kind, directory_cache, signatures) if fast else ''
-                    scope_id=owner_for_path(self,path,kind,media_owners)
-                    existing_file = self.db.execute('SELECT f.id,f.work_id,w.kind FROM files f JOIN works w ON w.id=f.work_id WHERE path=?',(str(path),)).fetchone()
-                    if existing_file and scope_id is not None:
+                    existing_file = self.db.execute(
+                        'SELECT f.id,f.work_id,w.kind,m.library_id AS owner FROM files f '
+                        'JOIN works w ON w.id=f.work_id LEFT JOIN media_library_files m ON m.file_id=f.id '
+                        'WHERE f.path=?', (str(path),)).fetchone()
+                    scope_id = self._import_scope(path, kind, media_library_id, media_owners, existing_file)
+                    if existing_file and scope_id not in (None, BUILTIN_SCOPE):
                         if existing_file['kind']!=kind:raise ValueError('文件已有不同媒体类型，未改变原记录')
                         with self.db:attach(self,existing_file['id'],scope_id)
                     if kind == 'vr':
@@ -463,9 +486,12 @@ class Library(CatalogActions):
                             with self.db:
                                 self.db.execute("UPDATE files SET digest=?,duration=0 WHERE id=?", ('fast-' + uuid.uuid4().hex, existing_file['id']))
                                 self.db.execute('INSERT OR REPLACE INTO import_cache VALUES (?,?,?,?,?,?,?)', (existing_file['id'],stat.st_size,stat.st_mtime_ns,quick,None,signature,1))
-                        if local['work'] or local['entry'] or local['poster'] or local.get('backdrop'):
+                        if any(local.values()):
+                            locked = self.db.execute('SELECT locked FROM works WHERE id=?', (existing_file['work_id'],)).fetchone()
+                            nfo.prepare_artwork(self.directory, local, results['warnings'], cancelled, json.loads(locked[0]))
                             with self.db:
-                                nfo.apply(self,existing_file['work_id'],existing_file['id'],local,False,False,root,results['warnings'])
+                                self.db.execute('BEGIN IMMEDIATE')
+                                nfo.apply(self,existing_file['work_id'],existing_file['id'],local,False,False)
                             results['nfo_updated'] = results.get('nfo_updated',0) + 1
                         if fast:
                             with self.db:
@@ -483,7 +509,10 @@ class Library(CatalogActions):
                     else:
                         report(index, len(paths), '计算指纹 0%', path)
                         digest = fingerprint(path, lambda done, total: report(index, len(paths), f'计算指纹 {done * 100 // max(1, total)}%', path, False), cancelled)
-                        if self.db.execute('SELECT 1 FROM files WHERE digest=?'+(' AND id IN (SELECT file_id FROM media_library_files WHERE library_id=?)' if scope_id is not None else ''), (digest,scope_id) if scope_id is not None else (digest,)).fetchone() or self.confirm_duplicate(path, quick_fingerprint(path), stat, lambda text: report(index,len(paths),text,path), cancelled, media_library_id=scope_id):
+                        prefix, params = scoped_files(self, scope_id)
+                        existing_digest = self.db.execute(prefix + 'SELECT 1 FROM files WHERE digest=?',
+                                                          (*params, digest)).fetchone()
+                        if existing_digest or self.confirm_duplicate(path, quick_fingerprint(path), stat, lambda text: report(index,len(paths),text,path), cancelled, media_library_id=scope_id):
                             results['duplicates'] += 1
                             continue
                         report(index, len(paths), '分析媒体', path)
@@ -508,6 +537,10 @@ class Library(CatalogActions):
                         raise
                     except Exception as exc:
                         results['warnings'].append({'path': str(path), 'reason': '缩略图: ' + str(exc)})
+                    cover_path = str(cover) if cover.exists() else None
+                    have_nfo = any(local.values())
+                    if have_nfo:
+                        nfo.prepare_artwork(self.directory, local, results['warnings'], cancelled)
                     with self.db:
                         known = self.db.execute('SELECT work_id FROM name_keys WHERE key=?', (key,)).fetchone()
                         if kind in {'series','vr'} and not known and group['known'] is not None: known = (group['known'],)
@@ -525,23 +558,24 @@ class Library(CatalogActions):
                             work_id = known[0]
                         else:
                             self.db.execute('INSERT OR IGNORE INTO works(identity,kind,title,year,added,thumbnail) VALUES (?,?,?,?,?,?)',
-                                            (key, kind, parsed['title'], parsed['year'], now(), str(cover) if cover.exists() else None))
+                                            (key, kind, parsed['title'], parsed['year'], now(), cover_path))
                             work_id = self.db.execute('SELECT id FROM works WHERE identity=?', (key,)).fetchone()[0]
                             self.db.execute('INSERT OR IGNORE INTO name_keys VALUES (?,?)', (key,work_id))
                         if kind in {'series','vr'}:
                             self.db.execute('INSERT OR IGNORE INTO name_keys VALUES (?,?)', (key,work_id))
                             if kind == 'series':self.db.execute('INSERT OR IGNORE INTO name_keys VALUES (?,?)', (identity(parsed['title'],parsed['year'],kind),work_id))
                             group['known'] = work_id
-                        if cover.exists():
-                            self.db.execute('UPDATE works SET thumbnail=COALESCE(thumbnail,?) WHERE id=?', (str(cover),work_id))
+                        if cover_path:
+                            self.db.execute('UPDATE works SET thumbnail=COALESCE(thumbnail,?) WHERE id=?', (cover_path,work_id))
                         self.db.execute('INSERT INTO files(work_id,path,digest,root,season,episode,duration) VALUES (?,?,?,?,?,?,?)',
                                         (work_id, str(path), digest, str(root), parsed['season'], parsed['episode'], duration))
                         file_id = self.db.execute('SELECT id FROM files WHERE path=?',(str(path),)).fetchone()[0]
-                        attach(self,file_id,scope_id)
+                        if scope_id not in (None, BUILTIN_SCOPE):
+                            attach(self, file_id, scope_id)
                         if fast:
                             self.db.execute('INSERT INTO import_cache VALUES (?,?,?,?,?,?,?)', (file_id,stat.st_size,stat.st_mtime_ns,quick,None,signature,1))
-                        if local['work'] or local['entry'] or local['poster'] or local.get('backdrop'):
-                            nfo.apply(self,work_id,file_id,local,not bool(known),True,root,results['warnings'])
+                        if have_nfo:
+                            nfo.apply(self,work_id,file_id,local,not bool(known),True)
 
                     remember(work_id)
                     results['imported'] += 1
@@ -552,7 +586,7 @@ class Library(CatalogActions):
                     results['errors'].append({'path': str(path), 'reason': str(exc)})
                 finally:
                     report(index + int(file_finished), len(paths), f"已处理 · 导入 {results['imported']} · 重复 {results['duplicates']} · 失败 {len(results['errors'])} · 警告 {len(results['warnings'])}", path)
-            report(len(paths), len(paths), '处理完成' if paths else '没有找到视频')
+            report(len(paths), len(paths), '处理完成' if paths else '没有找到视频', force=True)
             self.task(task_id, 'import', 'partial' if results['errors'] else 'done', payload, results)
         except ImportCancelled:
             results['cancelled'] = True
@@ -578,10 +612,11 @@ class Library(CatalogActions):
                 continue
 
     def confirm_duplicate(self, path, quick, stat, progress, cancelled=None, media_library_id=None):
-        candidates = self.db.execute('SELECT c.*,f.path FROM import_cache c JOIN files f ON f.id=c.file_id WHERE c.quick=? AND c.size=?', (quick,stat.st_size)).fetchall()
-        if media_library_id is not None:
-            owned={r[0] for r in self.db.execute('SELECT file_id FROM media_library_files WHERE library_id=?',(media_library_id,))}
-            candidates=[row for row in candidates if row['file_id'] in owned]
+        from .media_libraries import scoped_files
+        prefix, params = scoped_files(self, media_library_id)
+        candidates = self.db.execute(
+            prefix + 'SELECT c.*,f.path FROM import_cache c JOIN files f ON f.id=c.file_id '
+            'WHERE c.quick=? AND c.size=?', (*params, quick, stat.st_size)).fetchall()
         incoming = None
         for candidate in candidates:
             other = Path(candidate['path'])
@@ -688,7 +723,7 @@ class Library(CatalogActions):
             for candidate in root.rglob('*'):
                 check_cancelled(cancelled)
                 try:
-                    if (candidate.is_file() and not candidate.is_symlink() and candidate.suffix.lower() in VIDEO_EXTENSIONS
+                    if (candidate.suffix.lower() in VIDEO_EXTENSIONS and not in_move_staging(candidate) and candidate.is_file() and not candidate.is_symlink()
                             and root in candidate.resolve().parents and str(candidate) not in known):
                         if media_library_id is not None:
                             owner = owner_for_path(self, candidate, kind, libraries)

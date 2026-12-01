@@ -2,7 +2,7 @@
 import os
 import time
 from pathlib import Path
-from .core import VIDEO_EXTENSIONS, check_cancelled
+from .core import MOVE_STAGING_PREFIXES, VIDEO_EXTENSIONS, check_cancelled
 from .ingestion import enqueue
 
 
@@ -12,7 +12,7 @@ def scan_tree(root,cancelled=None):
     def failed(error):raise error
     for folder,dirs,files in os.walk(root,onerror=failed,followlinks=False):
         check_cancelled(cancelled)
-        dirs[:]=[name for name in dirs if not (Path(folder)/name).is_symlink()]
+        dirs[:]=[name for name in dirs if not name.startswith(MOVE_STAGING_PREFIXES) and not (Path(folder)/name).is_symlink()]
         for name in files:
             path=Path(folder)/name
             if path.suffix.lower() in VIDEO_EXTENSIONS and not path.is_symlink():

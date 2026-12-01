@@ -4,6 +4,7 @@ import pytest
 from PySide6.QtGui import QDropEvent
 from lumen.ui import MainWindow
 from test_drag_drop import drag_event
+from test_pc_stability import until
 
 
 @pytest.mark.parametrize('kind',['movie','series','vr','other','fans'])
@@ -29,11 +30,11 @@ def test_drop_mixed_files_and_folders_keeps_each_selected_path(qapp,tmp_path):
     video=tmp_path/'single.mp4';video.write_bytes(b'video')
     try:
         window.dropEvent(drag_event([str(video),str(folder),str(video)],QDropEvent))
-        assert Path(window.import_form.path.text())==video
-        assert list(map(Path,window.import_form.pending))==[folder]
+        until(qapp, lambda: window.drop_form.paths==[video,folder])
+        assert not window.drop_form.modes['files'].isEnabled()
         other=tmp_path/'other.mkv';other.write_bytes(b'video')
         window.dropEvent(drag_event([str(other)],QDropEvent))
-        assert list(map(Path,window.import_form.pending))==[folder,other]
+        until(qapp, lambda: window.drop_form.paths==[video,folder,other])
     finally:window.close()
 
 

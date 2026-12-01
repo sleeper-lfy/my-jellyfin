@@ -2,7 +2,7 @@
 from pathlib import Path
 
 from PySide6.QtCore import QPoint,QTimer,QCoreApplication,QEvent
-from PySide6.QtWidgets import QWidget,QLabel,QPushButton,QTableWidget,QDialogButtonBox,QScrollArea,QDialog
+from PySide6.QtWidgets import QWidget,QLabel,QPushButton,QTableWidget,QTableView,QDialogButtonBox,QScrollArea,QDialog
 
 from lumen.theme import STYLE
 from lumen.versions_ui import show_versions
@@ -99,8 +99,8 @@ def test_metadata_repair_labels_follow_actual_selected_scope(qapp,library,video_
         library.import_folder(video_factory(name,color=color).parent,'movie',fast=True)
     window=ToolWindow(library);dialog=show_metadata_health(window)
     try:
-        table=dialog.findChild(QTableWidget,'metadataHealthTable');label=dialog.findChild(QLabel,'metadataRepairScope')
-        assert table.rowCount()==2 and '全部 2 部' in label.text()
+        table=dialog.findChild(QTableView,'metadataHealthTable');label=dialog.findChild(QLabel,'metadataRepairScope')
+        assert table.model().rowCount()==2 and '全部 2 部' in label.text()
         table.selectRow(0)
         assert '选中的 1 部' in label.text()
         assert dialog.findChild(QPushButton,'repairMissingMetadata').text()=='补全选中 1 部'

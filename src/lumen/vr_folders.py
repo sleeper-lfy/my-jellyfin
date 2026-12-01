@@ -4,6 +4,10 @@ import os
 from pathlib import Path
 
 
+def folder_key(folder):
+    return 'vr-folder:' + hashlib.sha256(os.path.normcase(str(folder.resolve())).encode()).hexdigest()
+
+
 class VRFolderPlan:
     def __init__(self, library, paths, cancelled=None):
         from .core import check_cancelled
@@ -12,7 +16,7 @@ class VRFolderPlan:
             check_cancelled(cancelled)
             folder = path.parent
             if folder not in self.groups:
-                key = 'vr-folder:' + hashlib.sha256(os.path.normcase(str(folder.resolve())).encode()).hexdigest()
+                key = folder_key(folder)
                 bound = library.db.execute('SELECT work_id FROM name_keys WHERE key=?', (key,)).fetchone()
                 self.groups[folder] = {'folder': folder, 'key': key, 'known': bound[0] if bound else None}
         for row in library.db.execute("SELECT f.path,f.work_id FROM files f JOIN works w ON w.id=f.work_id WHERE w.kind='vr' ORDER BY f.id"):

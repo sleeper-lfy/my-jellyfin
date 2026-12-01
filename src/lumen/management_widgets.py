@@ -22,6 +22,15 @@ def text_label(text, role='managementHint'):
     return label
 
 
+def transfer_panel():
+    panel = QFrame()
+    panel.setObjectName('transferPanel')
+    layout = QVBoxLayout(panel)
+    layout.setContentsMargins(*(tokens.SPACE_12,) * 4)
+    layout.setSpacing(tokens.SPACE_8)
+    return panel, layout
+
+
 def action(text, callback, *, primary=False):
     control = QPushButton(text)
     control.setObjectName('managementPrimary' if primary else 'managementSecondary')

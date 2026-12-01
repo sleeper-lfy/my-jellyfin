@@ -251,9 +251,10 @@ def register_download(library, work_id, path, root, digest=None, progress=None, 
             episode=local['entry']['episode'] if local['entry']['episode'] is not None else episode
     digest = digest or fingerprint(path,cancelled=cancelled)
     check_cancelled(cancelled)
+    quick=quick_fingerprint(path)
+    nfo.prepare_artwork(library.directory, local, warnings, cancelled, work['locked'])
     after=path.stat()
     if (before.st_size,before.st_mtime_ns)!=(after.st_size,after.st_mtime_ns): raise ValueError('文件仍在变化，请下载完成后再入库')
-    quick=quick_fingerprint(path)
     with library.db:
         library.db.execute('BEGIN IMMEDIATE')
         download_target(library, work_id, **target)
@@ -277,7 +278,7 @@ def register_download(library, work_id, path, root, digest=None, progress=None, 
         if type(scope) is int:
             attach(library, file_id, scope)
         library.db.execute('INSERT INTO import_cache VALUES (?,?,?,?,?,?,?)',(file_id,after.st_size,after.st_mtime_ns,quick,digest,'',1 if not work['thumbnail'] else 0))
-        nfo.apply(library,work_id,file_id,local,False,True,root,warnings)
+        nfo.apply(library,work_id,file_id,local,False,True)
     try: warnings.extend(write_download_metadata(library,work_id,root,path,season,episode))
     except OSError as error: warnings.append(str(error))
     return {'file_id':file_id,'work_id':work_id,'path':str(path),'duplicate':False,'warnings':warnings}
@@ -392,7 +393,8 @@ def import_download_folder(library, work_id, progress=None, cancelled=None, *, d
               else download_target(library, work_id, kind=kind, media_library_id=media_library_id, directory=directory))
     folder = Path(target['directory'])
     if not folder.is_dir(): raise ValueError('当前下载目录尚不存在')
-    files=sorted(path for path in folder.rglob('*') if path.is_file() and not path.is_symlink() and path.suffix.lower() in VIDEO_EXTENSIONS)
+    from .core import in_move_staging
+    files=sorted(path for path in folder.rglob('*') if path.suffix.lower() in VIDEO_EXTENSIONS and not in_move_staging(path) and path.is_file() and not path.is_symlink())
     result={'imported':0,'duplicates':0,'errors':[],'work_id':work_id}
     for index,path in enumerate(files):
         check_cancelled(cancelled)

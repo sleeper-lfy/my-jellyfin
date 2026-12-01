@@ -182,8 +182,11 @@ def test_detail_artwork_preserves_ratio_and_background_does_not_leak(qapp,tmp_pa
     fanart.save(str(source.parent/'fanart.png'))
     window.library.import_folder(source.parent,'movie')
     work=window.library.query()[0]
-    dialog=Details(window,work['id']);dialog.show();qapp.processEvents()
-    spin(qapp,400)
+    from test_pc_stability import until
+    window.show()
+    window.open_details(work['id'], fetch=False)
+    dialog = window.detail_page
+    until(qapp, lambda: not dialog.backdrop.isNull() and not dialog.poster.pixmap().isNull())
     pixmap=dialog.poster.pixmap()
     assert abs(pixmap.width()/pixmap.height()-.5)<.01
     assert not dialog.poster.hasScaledContents()

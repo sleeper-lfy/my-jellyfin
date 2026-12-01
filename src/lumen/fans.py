@@ -73,15 +73,21 @@ def adopt_other(library, file, target):
     library.db.execute('UPDATE files SET season=NULL,episode=NULL WHERE id=?',(file['id'],))
 
 
-def import_folder(library, root, progress=None, fast=False, cancelled=None, candidates=None):
-    from .core import VIDEO_EXTENSIONS,ImportCancelled,check_cancelled,quick_fingerprint,fingerprint,probe,thumbnail
+def import_folder(library, root, progress=None, fast=False, cancelled=None, candidates=None,
+                  *, media_library_id=None, include_work_ids=False):
+    from .media_libraries import BUILTIN_SCOPE, attach, list_libraries
+    from .core import VIDEO_EXTENSIONS,ImportCancelled,check_cancelled,quick_fingerprint,fingerprint,probe,thumbnail,in_move_staging
     from .series import natural_key
     root=Path(root).resolve(strict=True)
     if not root.is_dir():raise ValueError('请选择文件夹')
     task=uuid.uuid4().hex;payload={'root':str(root),'kind':'fans','fast':fast}
+    libraries = list_libraries(library)
+    if media_library_id is not None:
+        payload['media_library_id'] = media_library_id
     if candidates is not None:
         candidates=list(candidates);payload['candidates']=[str(path) for path in candidates]
     result={'imported':0,'duplicates':0,'errors':[],'warnings':[]}
+    work_ids = set()
     saved=[0]
     def report(done,total,stage,path='',force=False):
         payload['progress']={'completed':done,'total':total,'stage':stage,'path':str(path)}
@@ -93,7 +99,7 @@ def import_folder(library, root, progress=None, fast=False, cancelled=None, cand
         paths=[];last_scan=time.monotonic()
         for candidate in root.rglob('*') if candidates is None else map(Path,candidates):
             check_cancelled(cancelled)
-            if candidate.is_file() and not candidate.is_symlink() and candidate.suffix.lower() in VIDEO_EXTENSIONS and root in candidate.resolve().parents:paths.append(candidate)
+            if candidate.suffix.lower() in VIDEO_EXTENSIONS and not in_move_staging(candidate) and candidate.is_file() and not candidate.is_symlink() and root in candidate.resolve().parents:paths.append(candidate)
             if time.monotonic()-last_scan>=.25:
                 report(0,0,f'扫描作者目录，已找到 {len(paths)} 个视频',candidate);last_scan=time.monotonic()
         paths.sort(key=natural_key)
@@ -112,8 +118,12 @@ def import_folder(library, root, progress=None, fast=False, cancelled=None, cand
                 if len(known)>1:raise ValueError('此作者目录包含多个独立 Fans 条目，请先手动合并')
                 known_id=next(iter(known),None)
                 stat=path.stat()
-                row=library.db.execute('SELECT f.*,w.kind FROM files f JOIN works w ON w.id=f.work_id WHERE f.path=?',(str(path),)).fetchone()
+                row=library.db.execute('SELECT f.*,w.kind,m.library_id AS owner FROM files f '
+                    'JOIN works w ON w.id=f.work_id LEFT JOIN media_library_files m ON m.file_id=f.id '
+                    'WHERE f.path=?',(str(path),)).fetchone()
                 existing=dict(row) if row else None
+                scope = library._import_scope(path, 'fans', media_library_id, libraries, existing)
+                owner = None if scope == BUILTIN_SCOPE else scope
                 if existing and existing['kind'] not in {'fans','other'}:
                     raise ValueError('该视频已在电影、电视剧或 VR 分类中，未改变原记录；请选择未归档视频或先核对分类')
                 cache=library.db.execute('SELECT * FROM import_cache WHERE file_id=?',(existing['id'],)).fetchone() if existing else None
@@ -122,12 +132,15 @@ def import_folder(library, root, progress=None, fast=False, cancelled=None, cand
                     quick=quick_fingerprint(path) if fast and not unchanged else None
                     with library.db:
                         work_id=target_for(library,folder,known_id or (existing['work_id'] if existing['kind']=='fans' else None))
+                        attach(library, existing['id'], owner)
                         if existing['kind']=='other':adopt_other(library,existing,work_id)
                         if fast and (not unchanged or cache is None):
                             changed=cache is not None and not unchanged
                             if changed:library.db.execute('UPDATE files SET digest=?,duration=0 WHERE id=?',('fast-'+uuid.uuid4().hex,existing['id']))
                             library.db.execute('INSERT OR REPLACE INTO import_cache VALUES (?,?,?,?,?,?,?)',
                                 (existing['id'],stat.st_size,stat.st_mtime_ns,quick,None,'fans-v1',1 if changed or existing['duration']<=0 else 0))
+                    if include_work_ids:
+                        work_ids.add(work_id)
                     groups[folder]['known']={work_id}
                     if existing['kind']=='other':result['imported']+=1;result['reclassified']=result.get('reclassified',0)+1
                     else:result['duplicates']+=1
@@ -147,8 +160,11 @@ def import_folder(library, root, progress=None, fast=False, cancelled=None, cand
                     work_id=target_for(library,folder,known_id)
                     cursor=library.db.execute('INSERT INTO files(work_id,path,digest,root,season,episode,duration) VALUES (?,?,?,?,NULL,NULL,?)',
                         (work_id,str(path),digest,str(root),duration))
+                    attach(library, cursor.lastrowid, owner)
                     if fast:library.db.execute('INSERT INTO import_cache VALUES (?,?,?,?,?,?,?)',(cursor.lastrowid,stat.st_size,stat.st_mtime_ns,quick,None,'fans-v1',1))
                     if cover.is_file():library.db.execute('UPDATE works SET thumbnail=COALESCE(thumbnail,?) WHERE id=?',(str(cover),work_id))
+                if include_work_ids:
+                    work_ids.add(work_id)
                 groups[folder]['known']={work_id};result['imported']+=1;done=True
             except ImportCancelled:raise
             except Exception as error:result['errors'].append({'path':str(path),'reason':str(error)});done=True
@@ -160,6 +176,8 @@ def import_folder(library, root, progress=None, fast=False, cancelled=None, cand
         result['cancelled']=True;library.task(task,'import','cancelled',payload,result)
     except Exception as error:
         library.task(task,'import','failed',payload,result,str(error));raise
+    if include_work_ids:
+        result['work_ids'] = sorted(work_ids)
     return result
 
 

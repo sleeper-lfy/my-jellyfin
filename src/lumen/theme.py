@@ -327,6 +327,28 @@ QFrame#managementEmpty, QFrame#managementPanel, QFrame#settingsNavigation {
     background: $SURFACE; border: 1px solid $DIVIDER; border-radius: ${DIALOG_RADIUS}px;
 }
 QWidget#settingRow { background: $SURFACE; border-radius: ${CONTROL_RADIUS}px; }
+QFrame#transferPanel {
+    background: $SURFACE; border: 1px solid $DIVIDER; border-radius: ${DIALOG_RADIUS}px;
+}
+QLabel#transferIcon {
+    background: $ACCENT_SURFACE; border-radius: ${CONTROL_RADIUS}px;
+}
+QLabel#transferTitle { font-size: ${SECTION_TITLE}px; font-weight: $SEMIBOLD; }
+QLabel#transferError { color: $DANGER; font-size: ${SUPPORTING}px; }
+QPlainTextEdit#transferPreview {
+    background: $SURFACE; border: 1px solid transparent; padding: 0;
+    color: $TEXT_SECONDARY; font-size: ${SUPPORTING}px;
+}
+QPlainTextEdit#transferPreview:focus { border-color: $ACCENT_TEXT; }
+QRadioButton#transferChoice {
+    min-height: ${CONTROL_CONTENT_HEIGHT}px; padding: 0 ${SPACE_12}px;
+    background: $SURFACE; border: 1px solid $DIVIDER; border-radius: ${CONTROL_RADIUS}px;
+}
+QRadioButton#transferChoice:hover { background: $HOVER; }
+QRadioButton#transferChoice:checked { background: $ACCENT_SURFACE; color: $ACCENT_TEXT; border-color: $ACCENT; }
+QRadioButton#transferChoice:pressed { background: $PRESSED; }
+QRadioButton#transferChoice:focus { border-color: $ACCENT_TEXT; }
+QRadioButton#transferChoice:disabled { color: $TEXT_DISABLED; background: transparent; }
 QPushButton#managementClose:hover { background: $HOVER; }
 QPushButton#managementClose:pressed { background: $PRESSED; }
 QPushButton#managementPrimary { background: $ACCENT; border-color: $ACCENT; color: $ON_ACCENT; }

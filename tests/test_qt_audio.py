@@ -55,7 +55,9 @@ def spin(ms):
     loop=QEventLoop();QTimer.singleShot(ms,loop.quit);loop.exec();app.processEvents()
 player.open_file(files[0])
 deadline=time.monotonic()+5
-while player.media.mediaStatus()!=QMediaPlayer.MediaStatus.BufferedMedia and time.monotonic()<deadline:spin(20)
+while time.monotonic()<deadline:
+    if player.media.mediaStatus()==QMediaPlayer.MediaStatus.BufferedMedia and player.video.videoSink().videoFrame().isValid():break
+    spin(20)
 assert player.media.duration()>0 and player.media.playbackState()==QMediaPlayer.PlaybackState.PlayingState
 assert player.media.audioTracks()
 decoded=player.video.videoSink().videoFrame().isValid()

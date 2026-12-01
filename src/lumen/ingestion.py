@@ -10,6 +10,7 @@ from .core import check_cancelled, ImportCancelled
 from .plugins import Plugins
 from . import tmdb
 from .files import plan_move, execute_move
+from .media_libraries import BUILTIN_SCOPE
 
 
 _processing = threading.Lock()
@@ -103,7 +104,12 @@ def task_identifier(work_id,media_library_id=None):
 
 
 def enqueue(library, work, plugin, destination, force=False, fallback_plugins=None, media_library_id=None, naming_rule=None):
-    if media_library_id is None:
+    builtin_only = media_library_id == BUILTIN_SCOPE
+    if builtin_only:
+        # Keep the existing builtin task identity and the pending-confirmation path.
+        work = library.work(work['id'], BUILTIN_SCOPE)
+        media_library_id = None
+    elif media_library_id is None:
         owners={r[0] for r in library.db.execute('SELECT DISTINCT m.library_id FROM media_library_files m JOIN files f ON f.id=m.file_id WHERE f.work_id=?',(work['id'],))}
         if owners:
             from .media_libraries import get
@@ -125,6 +131,8 @@ def enqueue(library, work, plugin, destination, force=False, fallback_plugins=No
                'stage': 'identify', 'attempts': 0, 'next_attempt': 0, 'file_ids': file_ids,
                'move_id': identifier + '-move-' + uuid.uuid4().hex,
                'fallback_plugins': fallback_plugins if fallback_plugins is not None else library.setting('numbered_fallbacks:'+work['kind'],[])}
+    if builtin_only:
+        payload['builtin_only'] = True
     if media_library_id is not None:payload.update(media_library_id=media_library_id,naming_rule=naming_rule or {})
     library.task(identifier, 'ingest', 'queued', payload)
 
@@ -146,7 +154,9 @@ def _process_pending(library, progress=None, cancelled=None, limit=10, clock=tim
         if not work_ids:return {'completed':0,'pending':0,'retry':0}
         scoped=" AND json_extract(payload,'$.work_id') IN ("+','.join('?' for _ in work_ids)+')'
         parameters.extend(work_ids)
-    if media_library_id is not None:
+    if media_library_id == BUILTIN_SCOPE:
+        scoped+=" AND json_extract(payload,'$.builtin_only')=1"
+    elif media_library_id is not None:
         scoped+=" AND json_extract(payload,'$.media_library_id')=?";parameters.append(media_library_id)
     parameters.append(limit)
     rows = library.db.execute("SELECT * FROM tasks WHERE kind='ingest' AND status IN ('queued','running','retry') AND COALESCE(json_extract(payload, '$.next_attempt'),0)<=?"+scoped+" ORDER BY updated LIMIT ?", parameters).fetchall()
@@ -164,10 +174,12 @@ def _process_pending(library, progress=None, cancelled=None, limit=10, clock=tim
             if not current or current[0] not in {'queued','running','retry'}:continue
             save('running')
             scoped_id=payload.get('media_library_id')
-            work=library.work(payload['work_id'],scoped_id) if scoped_id is not None else library.work(payload['work_id'])
+            read_scope = BUILTIN_SCOPE if payload.get('builtin_only') else scoped_id
+            work = library.work(payload['work_id'], read_scope)
             if scoped_id is None:
                 owned={r[0] for r in library.db.execute('SELECT file_id FROM media_library_files')}
-                if any(f['id'] in owned for f in work['files'] if f['id'] in payload['file_ids']):raise NeedsConfirmation('文件已归入自定义媒体库，请从对应媒体库重新扫描')
+                if owned.intersection(payload['file_ids']):
+                    raise NeedsConfirmation('文件已归入自定义媒体库，请从对应媒体库重新扫描')
             if progress: progress(index, len(rows), '自动入库 · ' + work['title'])
             save('running')
             if payload['stage'] == 'identify':
@@ -187,7 +199,7 @@ def _process_pending(library, progress=None, cancelled=None, limit=10, clock=tim
                     merged_id=manager.merge(found['plugin'],found['candidate'],work['id'])
                     if merged_id is not None and merged_id!=work['id']:
                         payload['work_id']=merged_id
-                        work=library.work(merged_id,scoped_id) if scoped_id is not None else library.work(merged_id)
+                        work = library.work(merged_id, read_scope)
                 payload.pop('candidates', None)
                 payload['stage'] = 'organize'
                 save('running')

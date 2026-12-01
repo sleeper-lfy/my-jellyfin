@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 from PySide6.QtGui import QImage
-from PySide6.QtWidgets import QWidget, QLabel, QComboBox, QTableWidget, QPushButton, QMessageBox
+from PySide6.QtWidgets import QWidget, QLabel, QComboBox, QTableView, QPushButton, QMessageBox
 
 from lumen.core import Library, now
 from lumen.metadata_health import repair_many, scan_health
@@ -241,10 +241,10 @@ def test_force_panel_lists_complete_films_and_requires_scope_confirmation(librar
     host.run_job=run_job
     dialog=show_metadata_health(host)
     try:
-        table=dialog.findChild(QTableWidget,'metadataHealthTable')
-        assert table.rowCount()==0
+        table=dialog.findChild(QTableView,'metadataHealthTable')
+        assert table.model().rowCount()==0
         dialog.findChild(QComboBox,'metadataRepairMode').setCurrentIndex(1)
-        assert table.rowCount()==1
+        assert table.model().rowCount()==1
         assert not dialog.findChild(QPushButton,'retryMissingImages').isEnabled()
         decisions=[QMessageBox.StandardButton.Cancel,QMessageBox.StandardButton.Yes]
         def confirm(box):

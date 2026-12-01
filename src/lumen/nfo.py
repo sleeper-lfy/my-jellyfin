@@ -138,6 +138,8 @@ def load(video, root, kind, warnings, cache=None):
     work = show if kind == 'series' else entry
     if kind == 'series' and not work and entry and entry['showtitle']:
         work = {**entry, 'metadata': {'title': entry['showtitle']}, 'rating': None, 'userrating': None, 'thumbs': []}
+    if work:
+        work['source_id'] = hashlib.sha256(str(work['path'].resolve()).encode()).hexdigest()
     return {'work': work, 'entry': entry, 'poster': poster(video, root, work, kind, warnings, cache),
             'thumbnail': local_thumbnail(video,root,entry,cache),
             'backdrop': backdrop(video, root, work, cache), 'stills': stills(video,root,work,cache),
@@ -215,10 +217,10 @@ def local_thumbnail(video,root,entry,cache=None):
     return next((path for value in values if (path:=local_reference(folder,value,root,cache))),None)
 
 
-def cache_poster(path, directory):
+def cache_poster(path, directory, cancelled=None):
     from .image_isolation import should_isolate, run_image_operation
     if should_isolate():
-        return run_image_operation('cache_poster',path=str(path.absolute()),directory=str(directory.absolute()))
+        return run_image_operation('cache_poster',path=str(path.absolute()),directory=str(directory.absolute()),cancelled=cancelled)
     from PySide6.QtGui import QImageReader
     if path.stat().st_size > 20_000_000: raise ValueError('本地海报超过 20 MB')
     reader = QImageReader(str(path)); size = reader.size()
@@ -226,16 +228,52 @@ def cache_poster(path, directory):
         raise ValueError('本地海报无效或像素过大')
     target = directory / 'cache' / ('nfo-' + hashlib.sha256(path.read_bytes()).hexdigest() + '.jpg')
     if not target.exists():
-        from PySide6.QtCore import QSize
+        from PySide6.QtCore import QIODevice, QSaveFile, QSize
         if size.width() > 1000: reader.setScaledSize(QSize(1000, max(1, size.height()*1000//size.width())))
         image = reader.read()
-        if image.isNull() or not image.save(str(target), 'JPEG'): raise ValueError('本地海报解码失败')
+        output = QSaveFile(str(target))
+        if image.isNull() or not output.open(QIODevice.OpenModeFlag.WriteOnly) or not image.save(output, 'JPEG') or not output.commit():
+            raise ValueError('本地海报解码失败')
     return str(target)
 
 
-def apply(library, work_id, file_id, data, fresh_work, fresh_file, root, warnings):
+def prepare_artwork(directory, data, warnings, cancelled=None, locked=()):
+    """Resolve artwork into complete cache files before the catalog write transaction."""
+    from .core import check_cancelled
+
+    cached = {}
+
+    def cache(path, label):
+        check_cancelled(cancelled)
+        try:
+            if path not in cached:
+                cached[path] = cache_poster(path, directory, cancelled)
+            return cached[path]
+        except (ValueError, OSError) as exc:
+            warnings.append({'path': str(path), 'reason': label + ': ' + str(exc)})
+            return None
+
+    for key, label in (('poster', '本地海报'), ('thumbnail', '本地缩略图'), ('backdrop', '本地背景图')):
+        source = data.get(key)
+        data[key] = cache(source, label) if source and (key == 'backdrop' or key not in locked) else None
+    for key, label in (('episode_stills', '单集剧照'), ('stills', '本地剧照')):
+        sources = data.get(key)
+        data[key] = None
+        if sources and 'stills' not in locked:
+            paths = (cache(source, label) for source in sources)
+            data[key] = list(dict.fromkeys(path for path in paths if path))
+    check_cancelled(cancelled)
+
+
+def apply(library, work_id, file_id, data, fresh_work, fresh_file):
     from .core import now, identity
-    item = library.work(work_id); metadata = item['metadata']; work = data['work']; entry = data['entry']
+    # A show can contain thousands of episodes; updating one sidecar needs only this row.
+    item = library.db.execute('SELECT kind,metadata,locked,title,year FROM works WHERE id=?', (work_id,)).fetchone()
+    if item is None:
+        raise ValueError('媒体不存在')
+    metadata = json.loads(item['metadata'])
+    locked = set(json.loads(item['locked']))
+    work, entry = data['work'], data['entry']
     if work:
         incoming = work['metadata']; fields = set(metadata.get('nfo_fields', []))
         external = incoming.get('external_ids', {})
@@ -245,12 +283,12 @@ def apply(library, work_id, file_id, data, fresh_work, fresh_file, root, warning
             if linked and linked[0] != work_id or old and old != value:
                 raise ValueError('NFO 外部标识冲突，未覆盖现有作品')
         for key, value in incoming.items():
-            if key not in item['locked']:
+            if key not in locked:
                 metadata[key] = {**metadata.get(key, {}), **value} if key == 'external_ids' else value
                 fields.add(key)
         metadata['nfo_fields'] = sorted(fields)
-        title = metadata.get('title', item['title']) if 'title' not in item['locked'] else item['title']
-        year = metadata.get('year', item['year']) if 'year' not in item['locked'] else item['year']
+        title = metadata.get('title', item['title']) if 'title' not in locked else item['title']
+        year = metadata.get('year', item['year']) if 'year' not in locked else item['year']
         key = identity(title, year, item['kind'])
         linked = library.db.execute('SELECT work_id FROM name_keys WHERE key=?', (key,)).fetchone()
         folder_prefix = {'series':'series-folder:%','vr':'vr-folder:%'}.get(item['kind'])
@@ -263,9 +301,8 @@ def apply(library, work_id, file_id, data, fresh_work, fresh_file, root, warning
             library.db.execute('INSERT OR IGNORE INTO name_keys VALUES (?,?)',(identity(alias,year,item['kind']),work_id))
         for namespace,value in external.items():
             library.db.execute('INSERT OR IGNORE INTO external_ids VALUES (?,?,?,?)',(item['kind'],namespace,value,work_id))
-        source = hashlib.sha256(str(work['path'].resolve()).encode()).hexdigest()
         library.db.execute('INSERT INTO sources VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(plugin,source_id) DO UPDATE SET rating=excluded.rating,updated=excluded.updated',
-                           (work_id,'local-nfo','本地 NFO',source,'',now(),None,work['rating']))
+                           (work_id,'local-nfo','本地 NFO',work['source_id'],'',now(),None,work['rating']))
         if fresh_work and work.get('userrating'):
             library.db.execute('UPDATE works SET rating=? WHERE id=?',(work['userrating'],work_id))
     if entry and item['kind'] == 'series':
@@ -276,30 +313,15 @@ def apply(library, work_id, file_id, data, fresh_work, fresh_file, root, warning
         duration = library.db.execute('SELECT duration FROM files WHERE id=?',(file_id,)).fetchone()[0]
         position = min(entry['position'] or 0, duration) if duration > 0 else (entry['position'] or 0)
         library.db.execute('UPDATE files SET position=?,completed=? WHERE id=?',(0 if entry['completed'] else position,int(entry['completed']),file_id))
-    if data['poster'] and 'poster' not in item['locked']:
-        try:
-            cover = cache_poster(data['poster'],library.directory)
-            library.db.execute('UPDATE works SET thumbnail=? WHERE id=?',(cover,work_id))
-            metadata['nfo_poster'] = True
-        except (ValueError, OSError) as exc: warnings.append({'path': str(data['poster']), 'reason': '本地海报: '+str(exc)})
-    if data.get('thumbnail') and 'thumbnail' not in item['locked']:
-        try:metadata.setdefault('nfo_thumbnails',{})[str(file_id)]=cache_poster(data['thumbnail'],library.directory)
-        except (ValueError,OSError) as exc:warnings.append({'path':str(data['thumbnail']),'reason':'本地缩略图: '+str(exc)})
+    if data['poster'] and 'poster' not in locked:
+        library.db.execute('UPDATE works SET thumbnail=? WHERE id=?', (data['poster'], work_id))
+        metadata['nfo_poster'] = True
+    if data.get('thumbnail') and 'thumbnail' not in locked:
+        metadata.setdefault('nfo_thumbnails', {})[str(file_id)] = data['thumbnail']
     if data.get('backdrop'):
-        try:
-            metadata['nfo_backdrop'] = cache_poster(data['backdrop'], library.directory)
-        except (ValueError, OSError) as exc:
-            warnings.append({'path': str(data['backdrop']), 'reason': '本地背景图: ' + str(exc)})
-    if data.get('episode_stills') and 'stills' not in item['locked']:
-        cached=[]
-        for image in data['episode_stills']:
-            try:cached.append(cache_poster(image,library.directory))
-            except (ValueError,OSError) as exc:warnings.append({'path':str(image),'reason':'单集剧照: '+str(exc)})
-        metadata.setdefault('episode_stills',{})[str(file_id)]=list(dict.fromkeys(cached))
-    if data.get('stills') and 'stills' not in item['locked']:
-        cached=[]
-        for image in data['stills']:
-            try:cached.append(cache_poster(image,library.directory))
-            except (ValueError,OSError) as exc:warnings.append({'path':str(image),'reason':'本地剧照: '+str(exc)})
-        metadata['nfo_stills']=list(dict.fromkeys(cached))
+        metadata['nfo_backdrop'] = data['backdrop']
+    if data.get('episode_stills') is not None and 'stills' not in locked:
+        metadata.setdefault('episode_stills', {})[str(file_id)] = data['episode_stills']
+    if data.get('stills') is not None and 'stills' not in locked:
+        metadata['nfo_stills'] = data['stills']
     library.db.execute('UPDATE works SET metadata=? WHERE id=?',(json.dumps(metadata,ensure_ascii=False),work_id))

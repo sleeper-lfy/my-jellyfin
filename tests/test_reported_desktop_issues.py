@@ -84,7 +84,9 @@ def test_drop_still_works_during_job_and_async_browse_and_preserves_batch(qapp,w
     def work(lib,p):entered.set();gate.wait(3);return {}
     window.run_job('busy',work);until(qapp,entered.is_set);window.navigate('movie')
     folders=[tmp_path/f'folder-{i}' for i in range(3)]
-    for folder in folders:folder.mkdir()
+    for index, folder in enumerate(folders):
+        folder.mkdir()
+        (folder/f'video-{index}.mp4').write_bytes(str(index).encode())
     try:
         assert window.cards.isEnabled() and window.home_page.isEnabled()
         mime=QMimeData();mime.setUrls([QUrl.fromLocalFile(str(folders[0]))])
@@ -95,10 +97,12 @@ def test_drop_still_works_during_job_and_async_browse_and_preserves_batch(qapp,w
         QApplication.sendEvent(target,move);assert move.isAccepted()
         drop=QDropEvent(QPointF(20,20),Qt.DropAction.CopyAction,mime,Qt.MouseButton.LeftButton,Qt.KeyboardModifier.NoModifier)
         QApplication.sendEvent(target,drop);assert drop.isAccepted()
-        form=window.import_form;assert form.isVisible() and Path(form.path.text())==folders[0]
-        window.import_path(folders[1],pending=[str(folders[2])])
-        assert Path(form.path.text())==folders[0] and form.pending==list(map(str,folders[1:]))
-        form.submit();assert len(window.job_queue)==3
+        form=window.drop_form;assert form.isVisible()
+        until(qapp,lambda:form.paths==folders[:1])
+        form.add_paths(folders[1:],'movie')
+        until(qapp,lambda:form.paths==folders)
+        until(qapp,form.confirm.isEnabled)
+        form.submit();assert len(window.job_queue)==1
     finally:gate.set()
     until(qapp,lambda:not window.jobs and not window.job_queue)
 

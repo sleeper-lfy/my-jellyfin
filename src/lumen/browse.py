@@ -46,7 +46,26 @@ class BrowseRead(QThread):
         library=None
         try:
             library=Library(self.directory,initialize=False)
-            self.done.emit(load_view(library,self.request))
+            data = load_view(library, self.request)
+            landscape = self.request.get('landscape', False)
+            if 'home' in data:
+                from .home import prepare_home_artwork
+                prepare_home_artwork(library, data, landscape, self.isInterruptionRequested)
+            elif 'items' in data:
+                visible = data['items'][:self.request.get('card_limit', 60)]
+                data['cover_paths'] = catalog_covers(library, visible, landscape, self.isInterruptionRequested)
+            self.done.emit(data)
         except Exception as error:self.failed.emit(str(error))
         finally:
             if library:library.close()
+
+
+def catalog_covers(library, items, landscape, cancelled):
+    from .artwork import card_cover_path
+    covers = {}
+    for work in items:
+        if cancelled():
+            break
+        if work.get('kind'):
+            covers[work['id'], landscape] = card_cover_path(library, work, landscape)
+    return covers

@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
 from . import design_tokens as tokens
 from .artwork import file_thumbnail_path
 from .components import ActionButton, icon
+from .core import check_cancelled
 from .images import image_cache
 from .ui import PosterDelegate, PosterList, button, label, update_poster_items
 
@@ -23,6 +24,65 @@ MEDIA_CATEGORIES = (
     ('fans', 'Fans', 'fans'),
     ('other', '其他视频', 'video'),
 )
+
+
+def prepare_home_artwork(library, data, landscape, cancelled=None):
+    """Resolve only the pictures that the next home snapshot will display."""
+    from .artwork import card_cover_path
+    works = data['home']
+    libraries = data.get('media_libraries') or []
+    covers = {}
+
+    def cover_for(work, wide):
+        key = (work['id'], wide)
+        if key not in covers:
+            check_cancelled(cancelled)
+            covers[key] = card_cover_path(library, work, wide)
+        return covers[key]
+
+    if libraries:
+        by_id = {work['id']: work for work in works}
+        groups = [('library:' + str(entry['id']), [by_id[i] for i in entry['work_ids'] if i in by_id])
+                  for entry in libraries]
+    else:
+        groups = [(kind, [work for work in works if work['kind'] == kind]) for kind, _, _ in MEDIA_CATEGORIES]
+    tiles = {}
+    for key, items in groups:
+        cover = None
+        for work in items[:24]:
+            cover = cover_for(work, True) or work.get('thumbnail')
+            if cover:
+                break
+        tiles[key] = (len(items), cover)
+
+    recent = sorted(works, key=lambda work: (work.get('added') or '', -work['id']), reverse=True)
+    continuing = sorted((work for work in works if work.get('_resume')),
+                        key=lambda work: (work.get('_last_played', ''), work['id']), reverse=True)
+    shelves = {'继续观看': continuing[:24], '最近入库': recent[:24]}
+    for kind, title in [('movie', '最新电影'), ('series', '最新电视剧'), ('vr', '最新VR电影'), ('fans', '最新Fans作者')]:
+        shelves[title] = [work for work in recent if work['kind'] == kind][:24]
+    shelves['为你推荐'] = data['recommendations'][:24]
+
+    resumes = {}
+    for title, items in shelves.items():
+        for work in items:
+            if title != '继续观看':
+                cover_for(work, landscape)
+                continue
+            check_cancelled(cancelled)
+            resume = work['_resume']
+            file = next((entry for entry in work['files'] if entry['id'] == resume['file_id']), None)
+            thumbnail = None
+            if file:
+                try:
+                    thumbnail = file_thumbnail_path(library, work, file)
+                except (ValueError, OSError):
+                    pass
+            resumes[work['id']] = (str(thumbnail) if thumbnail else None,
+                                   Path(file['path']).name if file else resume['name'])
+    prepared = {'tiles': tiles, 'shelves': shelves, 'covers': covers, 'resumes': resumes}
+    data['home_artwork'] = prepared
+    return prepared
 
 
 def paint_artwork(painter, bounds, path, scale, symbol, *, landscape_only=False, contain=False):
@@ -436,67 +496,44 @@ class HomePage(QScrollArea):
                 self.media_menu.addAction(title, tile.click)
         self.shortcuts.set_tiles(self.tiles.values())
 
-    def resume_record(self, work):
+    def resume_record(self, work, thumbnail, filename):
         resume = work['_resume']
-        file = next((entry for entry in work['files'] if entry['id'] == resume['file_id']), None)
-        thumbnail = None
-        if file:
-            try:
-                thumbnail = file_thumbnail_path(self.window.library, work, file)
-            except (ValueError, OSError):
-                pass
         watched = f"已看 {resume['position'] / 60:.1f}"
         if resume['duration']:
             watched += f" / {resume['duration'] / 60:.1f}"
         return {
             'id': work['id'], 'title': work['title'], 'kind': work['kind'], 'files': work['files'],
-            '_cover': str(thumbnail) if thumbnail else None, '_resume': resume,
-            '_filename': Path(file['path']).name if file else resume['name'],
+            '_cover': thumbnail, '_resume': resume,
+            '_filename': filename,
             '_watched_text': watched + ' 分钟',
             '_source_rating': next((source['rating'] for source in work['sources'] if source.get('rating') is not None), None),
         }
 
-    def refresh(self, works, recommendations, media_libraries=None):
+    def refresh(self, works, recommendations, media_libraries=None, prepared=None):
         position = self.verticalScrollBar().value()
         self.set_library_tiles(media_libraries or [])
-        work_index = {work['id']: work for work in works}
+        if prepared is None:
+            data = {'home': works, 'recommendations': recommendations, 'media_libraries': media_libraries}
+            prepared = prepare_home_artwork(self.window.library, data,
+                                            self.window.view_mode.currentData() == 'thumbnail')
         for key, tile in self.tiles.items():
             entry = self.named_entries.get(key)
-            items = ([work_index[i] for i in entry['work_ids'] if i in work_index] if entry
-                     else [work for work in works if work['kind'] == key])
-            cover = None
-            for work in items[:24]:
-                record = self.window.card_data(work, True)
-                cover = record.get('_cover') or record.get('thumbnail')
-                if cover:
-                    break
-            tile.subtitle = f'{len(items)} 位作者' if (entry['kind'] if entry else key) == 'fans' else f'{len(items)} 部作品'
+            count, cover = prepared['tiles'][key]
+            tile.subtitle = f'{count} 位作者' if (entry['kind'] if entry else key) == 'fans' else f'{count} 部作品'
             tile.setAccessibleDescription(tile.subtitle)
             tile.cover_path = cover
             tile.update()
 
-        recent = sorted(works, key=lambda work: (work.get('added') or '', -work['id']), reverse=True)
-        continuing = sorted((work for work in works if work.get('_resume')),
-                            key=lambda work: (work.get('_last_played', ''), work['id']), reverse=True)
-        shelves = (
-            ('继续观看', continuing),
-            ('最近入库', recent),
-            ('最新电影', [work for work in recent if work['kind'] == 'movie']),
-            ('最新电视剧', [work for work in recent if work['kind'] == 'series']),
-            ('最新VR电影', [work for work in recent if work['kind'] == 'vr']),
-            ('最新Fans作者', [work for work in recent if work['kind'] == 'fans']),
-            ('为你推荐', recommendations),
-        )
         self.rows = []
-        for title, items in shelves:
+        for title, items in prepared['shelves'].items():
             section, cards = self.sections[title]
             section.setVisible(bool(items) or cards.resume)
             cards.setVisible(bool(items))
             if cards.resume:
-                records = [self.resume_record(work) for work in items[:24]]
+                records = [self.resume_record(work, *prepared['resumes'][work['id']]) for work in items]
                 self.resume_empty.setVisible(not records)
             else:
-                records = [self.window.card_data(work) for work in items[:24]]
+                records = [self.window.card_data(work, cover_paths=prepared['covers']) for work in items]
                 for record in records:
                     record['_card_width'] = (tokens.RECENT_POSTER_WIDTH + tokens.SPACE_16
                                              if cards.frosted_favorite else tokens.HOME_POSTER_WIDTH)

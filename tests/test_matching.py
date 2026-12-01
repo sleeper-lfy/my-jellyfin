@@ -157,3 +157,47 @@ def test_leaving_detail_during_search_does_not_reopen_picker(qapp,tmp_path,monke
     wait(qapp,lambda:not window.jobs)
     assert window.detail_page is None and window.library.work(work_id)['title']=='Leave unchanged'
     window.close()
+
+
+def test_reload_details_slow_artwork_path_does_not_block_or_repaint_another_film(qapp, tmp_path, monkeypatch):
+    from threading import Event, get_ident
+    from PySide6.QtCore import QTimer
+    from lumen import artwork
+
+    window = MainWindow(tmp_path / 'details')
+    first, second = (add_work(window.library, name) for name in ('Slow poster', 'Next film'))
+    worker_started = Event()
+    release = Event()
+    gui_thread = get_ident()
+    requests = []
+    original = artwork.poster_path
+
+    def slow_lookup(library, work, **kwargs):
+        if kwargs.get('cache_only', True):
+            return original(library, work, **kwargs)
+        requests.append((work['id'], get_ident()))
+        if work['id'] == first:
+            worker_started.set()
+            release.wait(2)
+        return f'poster-{work["id"]}.jpg'
+
+    monkeypatch.setattr(artwork, 'poster_path', slow_lookup)
+    try:
+        window.open_details(first, fetch=False)
+        for identifier in (first, second):
+            window.library.set_setting(f'artwork_{identifier}', {'poster': str(tmp_path / 'manual.jpg')})
+        window.reload_details(first)
+        wait(qapp, worker_started.is_set)
+        assert requests[0][1] != gui_thread
+        handled = []
+        QTimer.singleShot(0, lambda: handled.append(True))
+        wait(qapp, lambda: handled)
+        window.open_details(second, fetch=False)
+        assert window.detail_page.backdrop_path is None
+        release.set()
+        wait(qapp, lambda: window.detail_page.backdrop_path == f'poster-{second}.jpg')
+        assert [identifier for identifier, _ in requests] == [first, second]
+    finally:
+        release.set()
+        wait(qapp, lambda: not window._auxiliary_jobs)
+        window.close()

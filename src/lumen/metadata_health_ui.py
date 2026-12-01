@@ -1,10 +1,52 @@
 """A background-driven panel for missing fields and failed image caches."""
-from PySide6.QtCore import Qt
+from itertools import groupby
+
+from PySide6.QtCore import QAbstractTableModel, QItemSelection, QItemSelectionModel, QModelIndex, Qt
 from PySide6.QtWidgets import (QDialog,QVBoxLayout,QHBoxLayout,QLabel,QPushButton,QComboBox,
-    QTableWidget,QTableWidgetItem,QAbstractItemView,QHeaderView,QPlainTextEdit,QMessageBox)
+    QTableView,QAbstractItemView,QHeaderView,QPlainTextEdit,QMessageBox)
 from .metadata_health import scan_health,repair_many,LABELS
 from .plugins import Plugins
 from .core import ImportCancelled
+
+
+class HealthTableModel(QAbstractTableModel):
+    headers = ('影片', '缺失资料', '待补图片', '受保护字段', '已有来源')
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.rows = []
+
+    def replace(self, rows):
+        self.beginResetModel()
+        self.rows = rows
+        self.endResetModel()
+
+    def rowCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else len(self.rows)
+
+    def columnCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else len(self.headers)
+
+    def headerData(self, section, orientation, role=Qt.ItemDataRole.DisplayRole):
+        if orientation == Qt.Orientation.Horizontal and role == Qt.ItemDataRole.DisplayRole:
+            return self.headers[section]
+        return super().headerData(section, orientation, role)
+
+    def data(self, index, role=Qt.ItemDataRole.DisplayRole):
+        if not index.isValid() or role not in (Qt.ItemDataRole.DisplayRole, Qt.ItemDataRole.ToolTipRole):
+            return None
+        item = self.rows[index.row()]
+        column = index.column()
+        if column == 0:
+            return item['title']
+        if column == 1:
+            return '、'.join(LABELS[field] for field in item['missing'])
+        if column == 2:
+            return str(item['images'])
+        if column == 3:
+            protected = [*item['locked'], 'images'] if item['image_locked'] else item['locked']
+            return '、'.join(LABELS[field] for field in protected)
+        return '、'.join(item['sources']) or '未关联'
 
 
 def show_metadata_health(window):
@@ -28,8 +70,9 @@ def show_metadata_health(window):
         if plugin['config'].get('enabled') and set(plugin['capabilities'])&{'search','detail'}:source.addItem(plugin['name'],[plugin['id']])
     toolbar.addWidget(scope);toolbar.addWidget(source,1)
     scan=QPushButton('重新检查');scan.setObjectName('scanMetadataHealth');toolbar.addWidget(scan)
-    table=QTableWidget(0,5);table.setObjectName('metadataHealthTable')
-    table.setHorizontalHeaderLabels(['影片','缺失资料','待补图片','受保护字段','已有来源'])
+    table=QTableView();table.setObjectName('metadataHealthTable')
+    model = HealthTableModel(table)
+    table.setModel(model)
     table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
     table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
     table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -44,7 +87,7 @@ def show_metadata_health(window):
     images=QPushButton('仅重试缺失图片');images.setObjectName('retryMissingImages')
     actions.addWidget(fill);actions.addWidget(images)
     report=QPlainTextEdit();report.setReadOnly(True);report.setMaximumHeight(120);report.setPlaceholderText('修复结果与未完成原因会显示在这里；完整结果保存在任务记录中。');report.hide();layout.addWidget(report)
-    rows=[];all_rows=[];busy=[False]
+    all_rows=[];busy=[False]
     def alive():return getattr(window,'metadata_health_dialog',None) is dialog
     def set_busy(value):
         busy[0]=value
@@ -54,7 +97,7 @@ def show_metadata_health(window):
         update_target()
     def update_target():
         if not alive():return
-        count=len(table.selectionModel().selectedRows());total=count or len(rows)
+        count=len(table.selectionModel().selectedRows());total=count or len(model.rows)
         target='选中的' if count else '当前分类全部'
         target_label.setText(f'处理范围：{target} {total} 部影片'+('' if count else '（未选择单片）'))
         action='强制覆盖' if mode.currentData()=='force' else '补全'
@@ -62,25 +105,29 @@ def show_metadata_health(window):
         images.setText(f'仅补图 · {total} 部')
         fill.setEnabled(total>0 and not busy[0]);images.setEnabled(total>0 and not busy[0] and mode.currentData()!='force')
     def render():
-        kind=scope.currentData();rows[:]=[item for item in all_rows if not kind or item['kind']==kind]
-        table.setRowCount(len(rows))
-        for index,item in enumerate(rows):
-            protected=list(item['locked'])
-            if item['image_locked']:protected.append('images')
-            values=[item['title'],'、'.join(LABELS[field] for field in item['missing']),str(item['images']),
-                    '、'.join(LABELS[field] for field in protected),'、'.join(item['sources']) or '未关联']
-            for column,value in enumerate(values):
-                cell=QTableWidgetItem(value);cell.setToolTip(value);table.setItem(index,column,cell)
+        kind = scope.currentData()
+        rows = [item for item in all_rows if item['kind'] == kind] if kind else all_rows
+        selection = table.selectionModel()
+        selected_ids = {model.rows[index.row()]['id'] for index in selection.selectedRows()}
+        model.replace(rows)
+        if selected_ids:
+            restored = QItemSelection()
+            for selected, group in groupby(enumerate(rows), key=lambda entry: entry[1]['id'] in selected_ids):
+                if selected:
+                    indices = [index for index, _ in group]
+                    restored.select(model.index(indices[0], 0), model.index(indices[-1], model.columnCount() - 1))
+            selection.select(restored, QItemSelectionModel.SelectionFlag.Select)
         if mode.currentData()=='force':
             status.setText(f'当前分类有 {len(rows)} 部本地影片可强制更新，包含资料完整的影片。')
         else:
             status.setText(f'当前分类有 {len(rows)} 部影片存在缺失资料或图片。手工锁定或 NFO 保护的字段会保留。')
         update_target()
     def scanned(result):
+        nonlocal all_rows
         if not alive():return
         set_busy(False)
         if result.get('fatal'):status.setText(result['fatal']);return
-        all_rows[:]=result['items'];render()
+        all_rows=result['items'];render()
     def scan_now():
         if busy[0]:return
         force=mode.currentData()=='force'
@@ -107,14 +154,15 @@ def show_metadata_health(window):
     def begin(images_only):
         if busy[0]:return
         selected=sorted({index.row() for index in table.selectionModel().selectedRows()})
-        identifiers=[rows[index]['id'] for index in selected] if selected else [item['id'] for item in rows]
+        targets = [model.rows[index] for index in selected] if selected else model.rows
+        identifiers = [item['id'] for item in targets]
         if not identifiers:status.setText('当前没有待处理影片。');return
         force=mode.currentData()=='force' and not images_only
         if force:
             confirm=QMessageBox(dialog);confirm.setWindowTitle('强制覆盖影片资料')
             confirm.setText(f'强制覆盖 {len(identifiers)} 部影片的资料与图片？')
             confirm.setInformativeText('将重新获取标题、年份、简介、标签、演员和图片，替换自选图片并解除资料锁定及 NFO 保护；来源未提供的展示字段也会清空。\n保留个人评分、喜欢／收藏、想看、不喜欢，以及视频文件、播放进度和书签。来源匹配失败时原资料不变。')
-            confirm.setDetailedText('\n'.join(item['title'] for item in rows if item['id'] in identifiers))
+            confirm.setDetailedText('\n'.join(item['title'] for item in targets))
             confirm.setStandardButtons(QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.Cancel)
             confirm.button(QMessageBox.StandardButton.Yes).setText('强制覆盖')
             confirm.setDefaultButton(QMessageBox.StandardButton.Cancel)
@@ -130,6 +178,6 @@ def show_metadata_health(window):
         table.clearSelection();scan_now()
     mode.currentIndexChanged.connect(change_mode)
     scan.clicked.connect(scan_now);scope.currentIndexChanged.connect(render)
-    table.itemSelectionChanged.connect(update_target)
+    table.selectionModel().selectionChanged.connect(update_target)
     fill.clicked.connect(lambda:begin(False));images.clicked.connect(lambda:begin(True))
     dialog.show();scan_now();return dialog

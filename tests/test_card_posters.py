@@ -62,3 +62,41 @@ def test_explicit_global_thumbnail_mode_remains_a_thumbnail_view(library, qapp, 
     card = MainWindow.card_data(view(library, 'thumbnail'), library.work(identifier))
     assert card['_landscape'] is True
     assert card['_cover'] == str(frame)
+
+
+def test_catalog_refresh_and_next_page_probe_covers_outside_gui(qapp, tmp_path, monkeypatch):
+    import threading
+    from PySide6.QtCore import QTimer
+    from lumen import artwork
+    from test_pc_stability import until
+
+    window = MainWindow(tmp_path / 'library')
+    window.media_scheduler.stop()
+    release = threading.Event()
+    entered = threading.Event()
+    threads = []
+    def probe(library, work, landscape):
+        threads.append(threading.get_ident())
+        entered.set()
+        release.wait(2)
+        return None
+    try:
+        for index in range(68):
+            add_work(window.library, f'Coast {index}')
+        monkeypatch.setattr(artwork, 'card_cover_path', probe)
+        window.synchronous_small_catalog = False
+        window.navigate('movie')
+        for expected in (60, 68):
+            if expected > 60:
+                entered.clear()
+                release.clear()
+                window.append_cards()
+            until(qapp, entered.is_set)
+            QTimer.singleShot(0, release.set)
+            until(qapp, lambda: window.display_count == expected and
+                  window._browse_job is None and window._append_job is None)
+        assert len(threads) >= 68
+        assert threading.get_ident() not in threads
+    finally:
+        release.set()
+        window.close()

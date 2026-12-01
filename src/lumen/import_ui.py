@@ -5,6 +5,19 @@ from PySide6.QtWidgets import QDialog,QVBoxLayout,QFormLayout,QHBoxLayout,QLineE
 SCRAPABLE={'movie','series','vr'}
 
 
+def accept_path_drop(event):
+    """Negotiate a read-only shell drop; Lumen handles any later confirmed move."""
+    if event.mimeData().hasUrls():
+        for action in (Qt.DropAction.CopyAction, Qt.DropAction.LinkAction):
+            if event.possibleActions() & action:
+                event.setDropAction(action)
+                event.accept()
+                return True
+    event.setDropAction(Qt.DropAction.IgnoreAction)
+    event.ignore()
+    return False
+
+
 class ImportDialog(QDialog):
     def __init__(self,window):
         super().__init__(window);self.window=window;self.browser=None;self.pending=[]
@@ -28,6 +41,9 @@ class ImportDialog(QDialog):
         self.scraper.currentIndexChanged.connect(lambda:self.message.setText(self.hint()))
         buttons=QDialogButtonBox(QDialogButtonBox.StandardButton.Ok|QDialogButtonBox.StandardButton.Cancel);buttons.button(QDialogButtonBox.StandardButton.Ok).setText('开始导入 / 加入队列')
         buttons.button(QDialogButtonBox.StandardButton.Cancel).setText('取消')
+        self.confirm=buttons.button(QDialogButtonBox.StandardButton.Ok)
+        from .drop_ui import DropPathReader
+        self.drop_reader=DropPathReader(window,self.dropped_paths_ready)
         buttons.accepted.connect(self.submit);buttons.rejected.connect(self.reject);layout.addWidget(buttons)
         self.refresh_scrapers()
     def refresh_scrapers(self):
@@ -61,13 +77,28 @@ class ImportDialog(QDialog):
         return text
     def add_folders(self,paths):
         current=self.path.text().strip()
+        added = set(self.pending)
         for path in paths:
             if not current:self.path.setText(path);current=path
-            elif path!=current and path not in self.pending:self.pending.append(path)
+            elif path!=current and path not in added:
+                added.add(path);self.pending.append(path)
         self.message.setText(self.hint())
-    def dragEnterEvent(self,event):self.window.dragEnterEvent(event)
-    def dragMoveEvent(self,event):self.window.dragMoveEvent(event)
-    def dropEvent(self,event):self.window.dropEvent(event)
+    def inspect_drop(self, paths):
+        self.confirm.setEnabled(False)
+        self.message.setText('正在核对拖入的文件…')
+        self.drop_reader.append(paths)
+
+    def dropped_paths_ready(self, rows, preferred, error):
+        self.add_folders([str(path) for path, _, _ in rows])
+        if not rows:
+            self.message.setText(error or '拖入的内容里没有识别到文件夹或支持的视频文件。')
+        self.confirm.setEnabled(not self.drop_reader.busy)
+
+    def dragEnterEvent(self,event):
+        accept_path_drop(event)
+    def dragMoveEvent(self,event):
+        accept_path_drop(event)
+    def dropEvent(self,event):self.window.handle_media_drop(event, self, manual=True)
     def choose_destination(self):
         from .dialogs import existing_directory
         path=existing_directory(self,'选择整理目标目录',self.destination.text())
@@ -81,6 +112,7 @@ class ImportDialog(QDialog):
         browser.fileSelected.connect(self.path.setText)
         browser.finished.connect(lambda _:setattr(self,'browser',None));browser.open()
     def submit(self):
+        if self.drop_reader.busy:return
         path=self.path.text().strip().strip('"')
         if not path:self.message.setText('请先填写或选择媒体目录。');self.path.setFocus();return
         kind=self.kind.currentData()
@@ -89,5 +121,7 @@ class ImportDialog(QDialog):
         batch=self.pending;self.pending=[]
         self.accept();self.window.start_import(path,kind,plugin,destination,batch)
     def done(self,result):
+        self.drop_reader.cancel()
+        self.confirm.setEnabled(True)
         if self.browser is not None:self.browser.reject()
         super().done(result)

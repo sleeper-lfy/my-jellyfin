@@ -5,7 +5,7 @@ import math
 from pathlib import Path
 import time
 import uuid
-from .core import VIDEO_EXTENSIONS, check_cancelled, now
+from .core import VIDEO_EXTENSIONS, check_cancelled, in_move_staging, now
 
 
 def media_file(library, file_id):
@@ -109,7 +109,7 @@ def watch_folders(library,progress=None,clock=time.time,cancelled=None):
         state,ready,cache,signatures = {},[],{},{}
         for path in root.rglob('*'):
             check_cancelled(cancelled)
-            if path.suffix.lower() not in VIDEO_EXTENSIONS or path.is_symlink() or not path.is_file() or not path.resolve().is_relative_to(root): continue
+            if path.suffix.lower() not in VIDEO_EXTENSIONS or in_move_staging(path) or path.is_symlink() or not path.is_file() or not path.resolve().is_relative_to(root): continue
             try:
                 stat = path.stat()
                 signature = f'{stat.st_size}:{stat.st_mtime_ns}:'+sidecar_signature(path,root,config['kind'],cache,signatures)

@@ -1,5 +1,5 @@
 from PySide6.QtCore import QTimer
-from PySide6.QtWidgets import QDialog,QPushButton,QTableWidget
+from PySide6.QtWidgets import QDialog,QPushButton,QTableView,QTableWidget
 from lumen.ui import MainWindow
 
 
@@ -17,7 +17,9 @@ def test_all_new_feature_entrypoints_open_with_real_library(qapp,tmp_path,video_
             if callback:callback(result)
         window.run_job=run
         sources=window.numbered_sources();assert sources.isVisible();sources.close()
-        health=window.metadata_health();assert health.isVisible() and health.findChild(QTableWidget);health.close()
+        health = window.metadata_health()
+        assert health.isVisible() and health.findChild(QTableView, 'metadataHealthTable').model().rowCount() == 1
+        health.close()
         versions=window.compare_versions([identifier]);assert versions.isVisible() and versions.findChild(QTableWidget).rowCount()==1
         versions.findChild(QTableWidget).selectRow(0)
         played=[];window.player.open_file=lambda file:played.append(file['id']);window.random_active=True

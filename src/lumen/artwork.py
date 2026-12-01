@@ -133,6 +133,19 @@ def thumbnail_path(library, work):
     return next((str(path) for path in paths if path and Path(path).is_file()),None)
 
 
+def card_cover_path(library, work, landscape):
+    """Resolve the artwork role and check its file on the catalog reader thread."""
+    if landscape:
+        return thumbnail_path(library, work)
+    if work['kind'] in {'movie', 'vr'}:
+        try:
+            return poster_path(library, work)
+        except (ValueError, OSError):
+            return None
+    custom = library.setting(f'artwork_{work["id"]}', {}).get('poster')
+    return custom if custom and Path(custom).is_file() else None
+
+
 def file_thumbnail_target(library, file):
     """A frame cache belongs to one file; a database digest is never a path."""
     import re

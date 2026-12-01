@@ -182,3 +182,37 @@ def test_unknown_episode_numbers_fall_back_to_filename(library,tmp_path,video_fa
     work=library.work(library.query()[0]['id'])
     assert (work['files'][0]['season'],work['files'][0]['episode'])==(2,3)
     assert work['files'][0]['title']=='Episode title'
+
+
+@pytest.mark.parametrize('rescan', [False, True])
+def test_foreground_can_write_while_import_prepares_local_art(library, tmp_path, monkeypatch, rescan):
+    import sqlite3
+    from contextlib import closing
+
+    folder = tmp_path / 'film'
+    folder.mkdir()
+    video = folder / 'Harbor.mp4'
+    video.write_bytes(b'video')
+    if rescan:
+        library.import_folder(video, 'movie', fast=True)
+    (folder / 'poster.jpg').write_bytes(b'pending artwork')
+    (folder / 'Harbor.nfo').write_text('<movie><title>Harbor</title></movie>')
+    decoded = []
+
+    def prepare(path, directory, cancelled=None):
+        # At the exact point where image processing may stall on IO, another
+        # connection must be able to commit without a busy-timeout wait.
+        with closing(sqlite3.connect(directory / 'library.sqlite', timeout=0)) as foreground:
+            with foreground:
+                foreground.execute("INSERT INTO settings VALUES ('foreground', 'true')")
+                if rescan:
+                    foreground.execute("""UPDATE works SET locked='["poster"]',thumbnail='my-cover.jpg'""")
+        decoded.append(path)
+        return 'imported-cover.jpg'
+
+    monkeypatch.setattr(nfo, 'cache_poster', prepare)
+    result = library.import_folder(video, 'movie', fast=True)
+    assert result['errors'] == []
+    assert decoded == [folder / 'poster.jpg']
+    assert library.setting('foreground') is True
+    assert library.query()[0]['thumbnail'] == ('my-cover.jpg' if rescan else 'imported-cover.jpg')

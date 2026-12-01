@@ -20,6 +20,7 @@ from .core import Library, thumbnail, tool, set_tool_directory, ImportCancelled,
 from .media_libraries import BUILTIN_SCOPE
 from .plugins import Plugins
 from .files import plan_move, execute_move
+from .import_ui import accept_path_drop
 from .player import Player
 from .presentation import rating_text
 from .theme import STYLE
@@ -125,12 +126,19 @@ class Job(QThread):
                 self.budget.acquire(self.isInterruptionRequested,resource=self.resource,background=self.background);acquired=True
             library=Library(self.directory)
             library.parent_task_id=getattr(self,'task_identifier',None)
-            last_report=[0,None];latest=[None]
+            latest = emitted = None
+            next_update = 0.0
             def report(done, total, message):
+                nonlocal latest, emitted, next_update
                 if self.cancelled():raise ImportCancelled('任务已停止')
-                latest[0]=(done,total,message)
-                if time.monotonic()-last_report[0]>=.1 or total>0 and done>=total:
-                    self.progress.emit(done,total,message);last_report[:]=[time.monotonic(),latest[0]]
+                latest = (done, total, message)
+                current = time.monotonic()
+                # Each file in a batch can report 100%. Only finishing the whole
+                # job should bypass the limit on queued GUI notifications.
+                if current >= next_update:
+                    self.progress.emit(*latest)
+                    emitted = latest
+                    next_update = current + 0.1
             # A media subprocess must finish (or be cancelled) before yielding
             # its CPU/disk lease; pausing its polling loop would leave it running.
             def cancellable():return self.cancelled()
@@ -139,7 +147,8 @@ class Job(QThread):
             library.cancelled=cancellable
             if self.cancelled():raise ImportCancelled('任务已停止')
             result=self.function(library, report)
-            if latest[0] is not None and latest[0]!=last_report[1]:self.progress.emit(*latest[0])
+            if latest is not None and latest != emitted:
+                self.progress.emit(*latest)
             self.done.emit(result)
         except ImportCancelled:
             self.done.emit({"cancelled":True})
@@ -195,7 +204,7 @@ class PosterList(QListWidget):
         return path if Path(path).suffix.lower() in {'.jpg','.jpeg','.png','.webp','.bmp','.gif','.tif','.tiff','.avif'} else None
 
     def dragEnterEvent(self,event):
-        if self.portrait_drop_path(event):event.setDropAction(Qt.DropAction.CopyAction);event.accept()
+        if self.portrait_drop_path(event):accept_path_drop(event)
         elif event.mimeData().hasUrls():self.window().dragEnterEvent(event)
         else:super().dragEnterEvent(event)
 
@@ -203,18 +212,25 @@ class PosterList(QListWidget):
         item=self.itemAt(event.position().toPoint())
         data=item.data(Qt.ItemDataRole.UserRole) if item else {}
         if self.portrait_drop_path(event) and data and 'work_ids' in data:
-            self.setCurrentItem(item);event.setDropAction(Qt.DropAction.CopyAction);event.accept()
-        elif event.mimeData().hasUrls():self.window().dragMoveEvent(event)
+            if accept_path_drop(event):self.setCurrentItem(item)
+        elif event.mimeData().hasUrls():self.window().handle_media_drag(event, self.viewport())
         else:event.ignore()
 
     def dropEvent(self,event):
         path=self.portrait_drop_path(event);item=self.itemAt(event.position().toPoint())
         data=item.data(Qt.ItemDataRole.UserRole) if item else {}
         if path and data and 'work_ids' in data:
-            event.setDropAction(Qt.DropAction.CopyAction);event.accept()
-            self.actorPortraitDropped.emit(data,path)
-        elif not path and event.mimeData().hasUrls():self.window().dropEvent(event)
+            if accept_path_drop(event):
+                self.actorPortraitDropped.emit(data,path)
+        elif not path and event.mimeData().hasUrls():
+            self.window().handle_media_drop(event, self.viewport())
         else:event.ignore()
+
+    def dragLeaveEvent(self, event):
+        window = self.window()
+        if hasattr(window, 'clear_drop_hint'):
+            window.clear_drop_hint()
+        super().dragLeaveEvent(event)
 
     def wheelEvent(self,event):
         if not self.isWrapping():
@@ -298,6 +314,26 @@ class StillGallery(QListWidget):
 
 
 class CatalogPosters(PosterList):
+    downloadRequested = Signal(int, bool)
+
+    def download_regions(self, rect):
+        image, _ = self.card_regions(rect)
+        bar = QRect(image.left() + theme_tokens.SPACE_8, image.bottom() - theme_tokens.CONTROL_HEIGHT - theme_tokens.SPACE_8,
+                    image.width() - theme_tokens.SPACE_16, theme_tokens.CONTROL_HEIGHT)
+        arrow = QRect(bar.right() - theme_tokens.CONTROL_HEIGHT + 1, bar.y(), theme_tokens.CONTROL_HEIGHT, bar.height())
+        return bar, arrow
+
+    def mouseReleaseEvent(self, event):
+        point = event.position().toPoint()
+        item = self.itemAt(point)
+        if item and event.button() == Qt.MouseButton.LeftButton and not self.property('batchMode'):
+            data = item.data(Qt.ItemDataRole.UserRole) or {}
+            bar, arrow = self.download_regions(self.visualItemRect(item))
+            if data.get('_download') and bar.contains(point):
+                self.downloadRequested.emit(data['id'], arrow.contains(point))
+                return
+        super().mouseReleaseEvent(event)
+
     def cell_width(self, preferred):
         available = self.viewport().width()
         if available < theme_tokens.SPACE_48:
@@ -316,6 +352,12 @@ class CatalogPosters(PosterList):
         return super().selectionCommand(index, event)
 
     def keyPressEvent(self, event):
+        if self.currentItem() and event.key() == Qt.Key.Key_D and not self.property('batchMode'):
+            data = self.currentItem().data(Qt.ItemDataRole.UserRole) or {}
+            if data.get('_download') and event.modifiers() in (Qt.KeyboardModifier.NoModifier, Qt.KeyboardModifier.AltModifier):
+                self.downloadRequested.emit(data['id'], bool(event.modifiers() & Qt.KeyboardModifier.AltModifier))
+                event.accept()
+                return
         if (event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and self.currentItem()
                 and not self.property('batchMode')):
             self.itemClicked.emit(self.currentItem())
@@ -448,6 +490,19 @@ class PosterDelegate(QStyledItemDelegate):
                     padding = (theme_tokens.CONTROL_HEIGHT - theme_tokens.ICON_SIZE) // 2
                     area = actions[key].adjusted(padding, padding, -padding, -padding)
                     icon(name, theme_tokens.ACCENT_TEXT if active else theme_tokens.TEXT_PRIMARY, active).paint(painter, area)
+        if catalog and data.get('_download') and not view.property('batchMode'):
+            busy = view.window().discovery_downloads.busy_text(data['id'])
+            if busy or hover or focused or data['_download'] == '检查并入库':
+                bar, arrow = view.download_regions(option.rect)
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(QColor(theme_tokens.ELEVATED))
+                painter.drawRoundedRect(bar, theme_tokens.CONTROL_RADIUS, theme_tokens.CONTROL_RADIUS)
+                main = bar.adjusted(theme_tokens.SPACE_4, 0, -arrow.width(), 0)
+                text = painter.fontMetrics().elidedText(busy or data['_download'], Qt.TextElideMode.ElideRight, main.width())
+                painter.setPen(QColor(theme_tokens.ACCENT_TEXT))
+                painter.drawText(main, Qt.AlignmentFlag.AlignCenter, text)
+                inset = theme_tokens.SPACE_8
+                icon('chevron', theme_tokens.ACCENT_TEXT).paint(painter, arrow.adjusted(inset, inset, -inset, -inset))
         if selected or focused:
             painter.setPen(QColor(theme_tokens.ACCENT_TEXT))
             painter.setBrush(Qt.BrushStyle.NoBrush)
@@ -788,11 +843,7 @@ class Details(QWidget):
         self.setWindowTitle(w['title'])
         self.resize(1050, 800)
         self.poster_path=self.library.setting(f'artwork_{work_id}',{}).get('poster') or w['thumbnail']
-        from .artwork import poster_path
-        try:
-            self.backdrop_path = poster_path(self.library, w, probe=False, cache_only=False)
-        except (OSError, ValueError):
-            self.backdrop_path = None
+        self.backdrop_path = None
         self.backdrop = QPixmap()
         outer = QVBoxLayout(self)
         outer.setContentsMargins(theme_tokens.SPACE_24, theme_tokens.DETAIL_HERO_TOP_PADDING,
@@ -847,6 +898,14 @@ class Details(QWidget):
         play.setIcon(icon('play',theme_tokens.ON_ACCENT,True));play.setEnabled(bool(w['files']))
         play.setFixedHeight(theme_tokens.PRIMARY_HEIGHT)
         actions.addWidget(play)
+        if window.section == 'discover' and w['kind'] in {'movie', 'vr', 'series'}:
+            from .discovery_download_ui import DownloadButton
+            self.hero_download = DownloadButton(window, w)
+            if w['files']:
+                info.addWidget(self.hero_download, alignment=Qt.AlignmentFlag.AlignLeft)
+            else:
+                play.hide()
+                actions.addWidget(self.hero_download)
         self.favorite_action=ActionButton('已收藏' if w['favorite'] else '收藏','heart',checked=bool(w['favorite']),
                                           inactive=theme_tokens.TEXT_SECONDARY)
         self.favorite_action.clicked.connect(lambda value:self.personal(favorite=value))
@@ -1319,6 +1378,9 @@ class Details(QWidget):
         return download_target(self.library, self.work_id, kind=choice['kind'], media_library_id=choice['media_library_id'])
 
     def import_downloads(self):
+        if self.window.section == 'discover' and self.library.setting('external-download-target:' + str(self.work_id)):
+            self.window.discovery_downloads.check_external(self.work_id)
+            return
         from .downloads import import_download_folder
         work_id=self.work_id
         try:target=self.download_selection(external=True)
@@ -1333,6 +1395,9 @@ class Details(QWidget):
         self.window.run_job('检查下载文件并入库',lambda lib,p:import_download_folder(lib,work_id,p,p.cancelled,**target),complete)
 
     def start_download(self, entry):
+        if self.window.section == 'discover':
+            self.window.discovery_downloads.start(self.work_id, selected_entry=entry)
+            return
         from .downloads import download_to_library,launch_magnet
         work=self.window.library.work(self.work_id)
         try:index=work['metadata'].get('download_url',[]).index(entry)
@@ -1741,6 +1806,7 @@ class MainWindow(QMainWindow):
         self.job_queue=[];self.jobs_paused=bool(self.task_budget.paused) if desktop_client is not None else False;self._job_resources={};self._job_functions={}
         self._closing = False
         self._browse_job=None;self._browse_pending=None;self._browse_epoch=0
+        self._append_job = None
         self.section, self.subtab = 'home', 0
         self.filters = {}
         self.media_library_id=None
@@ -1797,6 +1863,7 @@ class MainWindow(QMainWindow):
         kind_icons = dict(movie='movie', series='series', vr='vr', fans='fans', other='video')
         for key, title in KINDS.items():
             nav_item(key,title,kind_icons[key],lambda checked=False,key=key:self.navigate(key))
+        self.drawer.add_drop_section()
         nav_item('actors','女演员','people',self.open_actresses)
         nav_item('discover','影片发现','compass',lambda:self.navigate('discover'))
         self.drawer.add_group('我的')
@@ -1920,7 +1987,10 @@ class MainWindow(QMainWindow):
         self.tree.setHeaderLabel('文件夹')
         self.tree.itemClicked.connect(self.folder_selected)
         self.splitter.addWidget(self.tree)
+        from .discovery_download_ui import DiscoveryDownloads
+        self.discovery_downloads = DiscoveryDownloads(self)
         self.cards = CatalogPosters(self.play_work)
+        self.cards.downloadRequested.connect(self.discovery_downloads.start)
         self.cards.favoriteRequested.connect(self.toggle_favorite)
         self.cards.actorPortraitDropped.connect(self.replace_actor_portrait)
         self.cards.watchlistRequested.connect(lambda work_id:self.toggle_card_personal(work_id,'watchlist'))
@@ -2021,7 +2091,9 @@ class MainWindow(QMainWindow):
         selected=self.media_library_id;combo=self.media_library_selector
         combo.blockSignals(True);combo.clear();combo.addItem('全部媒体库',None)
         combo.addItem('自带媒体库', BUILTIN_SCOPE)
-        for item in list_libraries(self.library):combo.addItem(item['name']+' · '+str(item['count'])+' 部',item['id'])
+        items = list_libraries(self.library)
+        self.drawer.set_drop_libraries(items)
+        for item in items:combo.addItem(item['name']+' · '+str(item['count'])+' 部',item['id'])
         index=combo.findData(selected);combo.setCurrentIndex(max(0,index));combo.blockSignals(False)
         if index<0:self.media_library_id=None
 
@@ -2112,6 +2184,8 @@ class MainWindow(QMainWindow):
         self.update_job_status()
 
     def update_job_status(self):
+        if hasattr(self, 'discovery_downloads'):
+            self.discovery_downloads.update_status()
         active = [job for job in self.jobs
                   if not job.paused.is_set() and not (job.background and self.task_budget.playback)]
         count = 0 if self.jobs_paused else self.task_budget.active
@@ -2403,27 +2477,21 @@ class MainWindow(QMainWindow):
             if self.detail_page:self.reload_details(self.detail_page.work_id)
         dialog.deleteLater()
 
-    def card_data(self, data, landscape=False):
+    def card_data(self, data, landscape=False, *, cover_paths=None):
         record = {key:data[key] for key in ('id','kind','title','name','year','thumbnail','photo_cache','average','count','rated','favorite','watchlist','rating','_subtitle','_resume','reasons') if key in data}
         if 'work_ids' in data:record['work_ids']=[]
         record['files']=[{key:file[key] for key in ('id','work_id','path','digest','duration','position','completed','season','episode') if key in file} for file in data.get('files',[])]
         record['sources']=[{'rating':source.get('rating')} for source in data.get('sources',[])]
         record['_landscape'] = bool(data.get('kind')) and (landscape or self.view_mode.currentData() == 'thumbnail')
         record['_card_width']=self.library.setting('thumbnail_width' if record['_landscape'] else 'poster_width',280 if record['_landscape'] else 190)
-        if record['_landscape']:
-            from .artwork import thumbnail_path
-            record['_cover']=thumbnail_path(self.library,data)
-        if data.get('kind') in {'movie','vr'} and not record['_landscape']:
-            from .artwork import poster_path
-            try:cover=poster_path(self.library,data)
-            except (ValueError,OSError):cover=None
-            record['_cover']=cover
-            # The delegate must not fall back to a video frame when no poster exists.
-            record['thumbnail']=cover
-        else:
-            selected=self.library.setting(f'artwork_{data.get("id")}',{}) if data.get('kind') else {}
-            custom=selected.get('thumbnail' if record['_landscape'] else 'poster')
-            if custom and Path(custom).is_file():record['_cover']=custom
+        if data.get('kind'):
+            from .artwork import card_cover_path
+            orientation = record['_landscape']
+            cover = (card_cover_path(self.library, data, orientation) if cover_paths is None
+                     else cover_paths.get((data['id'], orientation)))
+            record['_cover'] = cover
+            if not orientation and data['kind'] in {'movie', 'vr'}:
+                record['thumbnail'] = cover
         return record
 
     def refresh(self, *_, _data=None):
@@ -2440,10 +2508,18 @@ class MainWindow(QMainWindow):
             if (not self.synchronous_small_catalog or self.jobs or
                 self.library.db.execute('SELECT COUNT(*) FROM works').fetchone()[0]>=250 or
                 self.library.db.execute('SELECT COUNT(*) FROM files').fetchone()[0]>=1000):
+                if self._append_job is not None:
+                    self._append_job.requestInterruption()
+                restore = self._restore_browse_state or {}
+                destination = (self.section, self.subtab, self.media_library_id)
+                same_page = destination == getattr(self, '_catalog_destination', None)
+                request['card_limit'] = max(60, self.display_count if same_page else 0, restore.get('display_count', 0))
+                request['landscape'] = self.view_mode.currentData() == 'thumbnail'
+                if self._browse_job is not None:
+                    self._browse_job.requestInterruption()
                 self._browse_pending=(self._browse_epoch,request)
                 self.shuffle_action.setEnabled(False)
                 self.subtitle.setText('正在后台读取媒体库…')
-                destination = (self.section, self.subtab, self.media_library_id)
                 if self.is_catalog_page() and destination != getattr(self, '_catalog_destination', None):
                     self.splitter.hide()
                     self.home_page.hide()
@@ -2465,7 +2541,6 @@ class MainWindow(QMainWindow):
         state=self._restore_browse_state
         if state is not None:
             self._restore_browse_state=None
-            while self.display_count<min(state['display_count'],len(self.current_items)):self.append_cards()
             epoch=self._browse_epoch
             QTimer.singleShot(0,lambda:self.cards.verticalScrollBar().setValue(state['scroll']) if not self._closing and epoch==self._browse_epoch else None)
             QTimer.singleShot(0,lambda:self.home_page.verticalScrollBar().setValue(state['home_scroll']) if not self._closing and epoch==self._browse_epoch else None)
@@ -2515,7 +2590,8 @@ class MainWindow(QMainWindow):
             self._catalog_destination = None
         if home:
             self.splitter.hide()
-            self.home_page.refresh(_data['home'],_data['recommendations'],_data.get('media_libraries'))
+            self.home_page.refresh(_data['home'], _data['recommendations'], _data.get('media_libraries'),
+                                   _data.get('home_artwork'))
             self.current_items = _data['recommendations']
             return
         if self.section == 'stats':
@@ -2547,8 +2623,9 @@ class MainWindow(QMainWindow):
         preserve=view_key==getattr(self,'_rendered_view_key',None);self._rendered_view_key=view_key
         self.current_items = items
         self.shuffle_action.setEnabled(any(item.get('id') is not None and item.get('files') for item in items))
-        count=min(len(items),max(60,self.display_count) if preserve else 60)
-        update_poster_items(self.cards,[self.card_data(item) for item in items[:count]],preserve)
+        restore_count = (self._restore_browse_state or {}).get('display_count', 0)
+        count = min(len(items), max(60, restore_count, self.display_count if preserve else 0))
+        update_poster_items(self.cards, self.catalog_cards(items[:count], _data.get('cover_paths')), preserve)
         self.display_count=self.cards.count()
         self.subtitle.setText(f"{len(items)} {'位女演员' if actresses else '部作品'}")
         self.subtitle.setToolTip('拖入图片到演员卡片可替换头像 · 未评分不计入均分' if actresses else '')
@@ -2615,10 +2692,43 @@ class MainWindow(QMainWindow):
             self._start_browse_read()
         job.finished.connect(complete);job.start()
 
+    def catalog_cards(self, works, cover_paths=None):
+        records = [self.card_data(work, cover_paths=cover_paths) for work in works]
+        if self.section == 'discover':
+            self.discovery_downloads.label_cards(records)
+        return records
+
     def append_cards(self):
-        for data in self.current_items[self.display_count:self.display_count + 60]:
+        works = self.current_items[self.display_count:self.display_count + 60]
+        if not works or self._append_job is not None:
+            return
+        if self.synchronous_small_catalog:
+            self._append_card_rows(works, None)
+            return
+        from .background import run_background
+        from .browse import catalog_covers
+        directory = self.library.directory
+        snapshot = self.current_items
+        landscape = self.view_mode.currentData() == 'thumbnail'
+        epoch = self._browse_epoch
+        def read(job):
+            lib = Library(directory, initialize=False)
+            try:
+                return catalog_covers(lib, works, landscape, job.isInterruptionRequested)
+            finally:
+                lib.close()
+        def display(covers):
+            if not self._closing and epoch == self._browse_epoch and snapshot is self.current_items:
+                self._append_card_rows(works, covers)
+        def finished():
+            self._append_job = None
+        self._append_job = run_background(self, read, display, self.status.setText)
+        self._append_job.finished.connect(finished)
+
+    def _append_card_rows(self, works, covers):
+        for data, record in zip(works, self.catalog_cards(works, covers)):
             item = QListWidgetItem()
-            item.setData(Qt.ItemDataRole.UserRole, self.card_data(data))
+            item.setData(Qt.ItemDataRole.UserRole, record)
             item.setToolTip((data.get('title') or data.get('name', '')) + '\n' + '\n'.join(data.get('reasons', [])))
             self.cards.addItem(item)
         self.display_count = self.cards.count()
@@ -2647,8 +2757,40 @@ class MainWindow(QMainWindow):
         self.pages.addWidget(self.details_scroll)
         self.pages.setCurrentWidget(self.details_scroll)
         self.navigation_back.show()
+        self.load_detail_backdrop()
         if fetch:
             QTimer.singleShot(0,lambda:self.refresh_source_details(work_id,automatic=True))
+
+    def load_detail_backdrop(self):
+        from .artwork import poster_path
+        from .background import run_background
+
+        page = self.detail_page
+        if page is None or self._closing or getattr(self, '_detail_backdrop_job', None) is not None:
+            return
+        work = page.work
+        if not (page.poster_path or work['metadata'].get('poster') or work['metadata'].get('poster_cache')):
+            return
+        directory = self.library.directory
+
+        def resolve(job):
+            library = Library(directory, initialize=False)
+            try:
+                return poster_path(library, work, probe=False, cache_only=False)
+            finally:
+                library.close()
+
+        def display(path):
+            self._detail_backdrop_job = None
+            if self._closing:
+                return
+            if self.detail_page is page:
+                page.backdrop_path = path
+                page.render_artwork()
+            else:
+                self.load_detail_backdrop()
+
+        self._detail_backdrop_job = run_background(self, resolve, display, lambda error: display(None))
 
     def reload_details(self, work_id):
         if self.detail_page is not None and self.detail_page.work_id == work_id:
@@ -2786,6 +2928,9 @@ class MainWindow(QMainWindow):
             actor=next((actor for actor in self.current_items if actor.get('name')==data['name']),{})
             credits=[str(actor[key]) for key in ('photo_attribution','photo_license','photo_page','photo_source_url') if actor.get(key)]
             if credits:menu.addAction('头像来源 / 许可…',lambda:QMessageBox.information(self,'头像来源 / 许可','\n'.join(dict.fromkeys(credits))))
+        if data.get('_download'):
+            menu.addAction(data['_download'], lambda: self.discovery_downloads.start(data['id']))
+            menu.addAction('选择下载资源与媒体库…', lambda: self.discovery_downloads.start(data['id'], choose=True))
         menu.addAction('查看详情', lambda: self.open_item(item))
         if data.get('kind') and data['kind']!='fans':menu.addAction('从本地 NFO 补充图片…',lambda:self.import_nfo_artwork(data['id']))
         if data.get('kind'):
@@ -3137,33 +3282,70 @@ class MainWindow(QMainWindow):
     def dragEnterEvent(self, event):
         # Delayed shell rendering and slow paths make toLocalFile()+is_dir()
         # unreliable (and IO-churning) while hovering; validate on drop instead.
-        if event.mimeData().hasUrls():
-            event.acceptProposedAction()
+        if accept_path_drop(event):
+            self.drawer.dragging_media(True)
 
-    def dragMoveEvent(self,event):
-        if event.mimeData().hasUrls():event.acceptProposedAction()
+    def dragMoveEvent(self, event):
+        self.handle_media_drag(event, self)
+
+    def handle_media_drag(self, event, receiver):
+        if not accept_path_drop(event):
+            return
+        from .drop_ui import drop_context
+        preferred = drop_context(self, receiver.mapTo(self, event.position().toPoint()))
+        self.drawer.highlight_drop(preferred)
+        named = self.drawer.library_drops.get(preferred)
+        caption = named.text() if named is not None else KINDS.get(preferred)
+        hint = f'松开以导入到“{caption}”' if caption else '松开后选择导入位置'
+        if not hasattr(self, '_drop_hint'):
+            self._status_before_drop = self.status.text()
+        self._drop_hint = hint
+        self.status.setText(hint)
+
+    def clear_drop_hint(self):
+        self.drawer.dragging_media(False)
+        if hasattr(self, '_drop_hint'):
+            if self.status.text() == self._drop_hint:
+                self.status.setText(self._status_before_drop)
+            del self._drop_hint
+
+    def dragLeaveEvent(self, event):
+        self.clear_drop_hint()
+        super().dragLeaveEvent(event)
 
     def import_hint(self, text):
         QMessageBox.information(self, '导入', text)
 
     def dropEvent(self, event):
-        folders = []
-        for url in event.mimeData().urls():
-            local = url.toLocalFile()
-            if not local:continue
-            try:
-                path=Path(local)
-                from .core import VIDEO_EXTENSIONS
-                if path.is_dir() or path.is_file() and not path.is_symlink() and path.suffix.lower() in VIDEO_EXTENSIONS:
-                    if local not in folders:folders.append(local)
-            except OSError:continue
-        if not folders:
+        self.handle_media_drop(event, self)
+
+    def handle_media_drop(self, event, receiver, *, manual=False):
+        from .drop_ui import collect_paths, drop_context
+        position = receiver.mapTo(self, event.position().toPoint())
+        preferred = None if manual else drop_context(self, position)
+        self.clear_drop_hint()
+        if not accept_path_drop(event):
+            return
+        paths = collect_paths(event)
+        if not paths:
+            event.ignore()
             self.import_hint('拖入的内容里没有识别到文件夹或支持的视频文件。')
             return
-        event.acceptProposedAction()
-        self.import_path(folders[0], pending=folders[1:])
-        if len(folders) > 1:
-            self.status.setText(f'本次拖入 {len(folders)} 个文件或文件夹；确认设置后按相同选项加入队列。')
+        if manual:
+            self.import_form.inspect_drop(paths)
+            return
+        self.confirm_media_drop(paths, preferred)
+
+    def confirm_media_drop(self, paths, preferred):
+        from .drop_ui import DropImportDialog
+        dialog = getattr(self, 'drop_form', None)
+        if dialog is None:
+            dialog = self.drop_form = DropImportDialog(self)
+            dialog.finished.connect(lambda _: setattr(self, 'drop_form', None))
+        dialog.add_paths(paths, preferred)
+        dialog.showNormal()
+        dialog.raise_()
+        dialog.activateWindow()
 
     def build_tree(self,items=None):
         self.tree.clear()
@@ -3241,7 +3423,8 @@ class MainWindow(QMainWindow):
                 self.task_journal.record(identifier,'background','paused' if job.paused.is_set() else 'running',
                                   {'title':title,'progress':{'completed':done,'total':total,'stage':message,'units_per_second':round(speed,2),'unit':'bytes' if '下载' in title and '检查' not in title and total>1048576 else 'items'}})
                 last_saved[0]=time.monotonic()
-            if title.startswith('快速导入') and self.detail_page is None and time.monotonic() - last_refresh[0] > 2:
+            if (title.startswith('快速导入') and self.detail_page is None and self._browse_job is None
+                    and time.monotonic() - last_refresh[0] > 2):
                 self.refresh()
                 last_refresh[0] = time.monotonic()
         job.progress.connect(show_progress)
@@ -3514,14 +3697,20 @@ class MainWindow(QMainWindow):
             payload=task['payload']
             if task['status'] in {'running','queued','paused'}:return
             if task['kind']=='background' and task['id'] in self._job_functions:
-                title,function,callback,quiet=self._job_functions[task['id']];dialog.accept();self.run_job(title,function,callback,quiet=quiet)
+                from .drop_ui import DropBatch
+                title,function,callback,quiet=self._job_functions[task['id']]
+                dialog.accept()
+                if isinstance(function, DropBatch):
+                    function.review(self)
+                else:
+                    self.run_job(title,function,callback,quiet=quiet)
             elif task['kind'] == 'move':
                 dialog.accept()
                 self.run_job('恢复文件整理', lambda lib, p: execute_move(lib, task_id=task['id'],cancelled=p.cancelled))
             elif task['kind'] == 'import':
                 dialog.accept()
                 candidates=task.get('candidates') or payload.get('candidates') or None
-                self.run_job('重试导入失败项' if candidates else '继续导入', lambda lib, p: lib.import_folder(payload['root'], payload['kind'], p, fast=payload.get('fast',True), cancelled=p.cancelled,candidates=candidates))
+                self.run_job('重试导入失败项' if candidates else '继续导入', lambda lib, p: lib.import_folder(payload['root'], payload['kind'], p, fast=payload.get('fast',True), cancelled=p.cancelled,candidates=candidates,media_library_id=payload.get('media_library_id')))
             elif task['kind']=='download':
                 from .downloads import download_direct
                 dialog.accept();self.run_job('重试直接下载',lambda lib,p:download_direct(lib,payload['plugin'],payload['url'],payload['target'],p,p.cancelled))
@@ -3701,6 +3890,7 @@ class MainWindow(QMainWindow):
         if self.desktop_client is None:self.task_budget.set_paused(False)
         self.discovery_images.stop()
         if getattr(self,'import_form',None):self.import_form.reject()
+        if getattr(self,'drop_form',None):self.drop_form.reject()
         self.resource_scheduler.stop();self.watch_scheduler.stop();self.remote.timer.stop();self.remote.clear()
         for title,function,callback,identifier,quiet in self.job_queue:
             if not quiet:self.task_journal.record(identifier,'background','cancelled',{'title':title},error='应用关闭，未执行队列任务')

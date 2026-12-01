@@ -19,14 +19,15 @@ class NavigationButton(QPushButton):
         self.setToolTip(caption)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setCheckable(selectable)
-        self.clicked.connect(action)
+        if action is not None:
+            self.clicked.connect(action)
 
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setPen(Qt.PenStyle.NoPen)
         bounds = self.rect().adjusted(1, 1, -1, -1)
-        active = self.isChecked()
+        active = self.isChecked() or bool(self.property('dropHighlighted'))
         if active or self.isDown() or self.underMouse():
             if self.isDown():
                 background = QColor(tokens.PRESSED)
@@ -68,6 +69,8 @@ class Sidebar(QScrollArea):
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.expanded = True
         self.buttons = {}
+        self.library_drops = {}
+        self.drop_highlight = None
         self.group_labels = []
         content = QWidget()
         self.navigation = QVBoxLayout(content)
@@ -89,6 +92,54 @@ class Sidebar(QScrollArea):
         button = NavigationButton(caption, symbol, action, selectable=selectable)
         self.buttons[key] = button
         self.navigation.addWidget(button)
+
+    def add_drop_section(self):
+        self.drop_section = QWidget()
+        self.drop_layout = QVBoxLayout(self.drop_section)
+        self.drop_layout.setContentsMargins(0, 0, 0, 0)
+        self.drop_layout.setSpacing(0)
+        self.navigation.addWidget(self.drop_section)
+        self.drop_section.hide()
+
+    def set_drop_libraries(self, libraries):
+        names = {f"library:{item['id']}": item['name'] for item in libraries}
+        for key in self.library_drops.keys() - names.keys():
+            control = self.library_drops.pop(key)
+            if self.drop_highlight is control:
+                self.highlight_drop(None)
+            self.drop_layout.removeWidget(control)
+            control.hide()
+            control.deleteLater()
+        for index, (key, name) in enumerate(names.items()):
+            control = self.library_drops.get(key)
+            if control is None:
+                control = NavigationButton(name, 'library', None, selectable=False)
+                control.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+                control.setProperty('dropLibrary', key)
+                self.library_drops[key] = control
+            control.setText(name)
+            control.setAccessibleName(name)
+            control.setToolTip(name)
+            self.drop_layout.insertWidget(index, control)
+
+    def dragging_media(self, active):
+        reveal = bool(active and self.library_drops)
+        self.drop_section.setVisible(reveal)
+        self.setFixedWidth(tokens.SIDEBAR_WIDTH if self.expanded or reveal else tokens.SIDEBAR_COLLAPSED_WIDTH)
+        if not active:
+            self.highlight_drop(None)
+
+    def highlight_drop(self, key):
+        control = self.library_drops.get(key) or self.buttons.get(key)
+        if control is self.drop_highlight:
+            return
+        if self.drop_highlight is not None:
+            self.drop_highlight.setProperty('dropHighlighted', False)
+            self.drop_highlight.update()
+        self.drop_highlight = control
+        if control is not None:
+            control.setProperty('dropHighlighted', True)
+            control.update()
 
     def toggle(self):
         self.expanded = not self.expanded

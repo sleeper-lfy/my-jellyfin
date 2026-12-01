@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 from unittest.mock import Mock
 import pytest
-from PySide6.QtWidgets import QTableWidget,QPushButton
+from PySide6.QtWidgets import QTableView,QPushButton
 from lumen.plugins import Plugins
 from lumen.metadata_health import scan_health,repair_many,retry_images
 from lumen.metadata_health_ui import show_metadata_health
@@ -131,8 +131,8 @@ def test_panel_scans_and_image_only_action_uses_selected_work(qapp,tmp_path):
             calls.append((title,function,callback))
             if title=='检查缺失影片资料':callback(scan_health(window.library))
         window.run_job=run_job
-        dialog=show_metadata_health(window);table=dialog.findChild(QTableWidget,'metadataHealthTable')
-        assert table.rowCount()==1 and '简介' in table.item(0,1).text()
+        dialog=show_metadata_health(window);table=dialog.findChild(QTableView,'metadataHealthTable')
+        assert table.model().rowCount()==1 and '简介' in table.model().index(0,1).data()
         table.selectRow(0);dialog.findChild(QPushButton,'retryMissingImages').click()
         assert calls[-1][0]=='重试缺失图片'
         result=calls[-1][1](window.library,type('Progress',(),{'__call__':lambda *a:None,'cancelled':lambda self:False})())
@@ -203,3 +203,42 @@ def test_same_source_id_with_wrong_detail_product_code_is_rejected(library,tmp_p
     monkeypatch.setattr(Plugins,'run',run)
     result=repair_many(library,[identifier])
     assert result['failed']==1 and result['updated']==0 and raw(library,identifier)==before
+
+
+def test_health_results_are_formatted_only_when_requested_and_keep_selection_by_id(qapp, library):
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QWidget, QLabel, QComboBox
+
+    class Row(dict):
+        formats = 0
+
+        def __getitem__(self, key):
+            if key == 'missing':
+                Row.formats += 1
+            return super().__getitem__(key)
+
+    rows = [Row(id=i, title=f'电影 {i}', kind='series' if i % 2 else 'movie', locked=[],
+                image_locked=False, missing=['overview'], images=0, sources=[]) for i in range(5000)]
+    host = QWidget()
+    host.library = library
+    host.section = 'home'
+    host.detail_page = None
+    host.status = QLabel(host)
+    host.run_job = lambda title, worker, done: done({'items': rows})
+    dialog = show_metadata_health(host)
+    try:
+        table = dialog.findChild(QTableView, 'metadataHealthTable')
+        model = table.model()
+        assert model.rowCount() == 5000 and Row.formats < 100
+        table.selectRow(2)
+        dialog.findChild(QComboBox, 'healthScope').setCurrentIndex(1)
+        assert model.rowCount() == 2500
+        selected, = table.selectionModel().selectedRows()
+        assert selected.data() == '电影 2'
+        qapp.processEvents()
+        assert Row.formats < 100
+        assert '简介' in model.index(2499, 1).data(Qt.ItemDataRole.ToolTipRole)
+    finally:
+        dialog.close()
+        qapp.processEvents()
+        host.close()

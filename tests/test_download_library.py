@@ -273,24 +273,32 @@ def test_cancelled_download_does_not_reclassify_discovered_work(library,media_si
 
 
 def test_desktop_discovery_download_prompts_and_uses_the_selected_builtin_category(qapp,library,media_site,tmp_path,monkeypatch):
-    from PySide6.QtWidgets import QInputDialog
+    from lumen.discovery_download_ui import DownloadDialog
     base,requests,_,_=media_site;work_id=discovery(library,base)
     library.set_setting('downloads',{'vr':str(tmp_path/'VR')})
     window=MainWindow(library.directory)
     try:
         window.media_scheduler.stop()
         window.navigate('discover');window.open_details(work_id,fetch=False)
-        def choose(parent,title,label,items,index,editable):
-            assert title=='选择入库分类' and items[index]=='自带媒体库 · 电影'
+        def choose(dialog):
+            assert dialog.destination.currentText() == '自带媒体库 · 电影'
             assert not requests
-            return next(item for item in items if item.endswith('VR 电影')),True
-        monkeypatch.setattr(QInputDialog,'getItem',choose)
+            index = dialog.destination.findText('自带媒体库 · VR 电影')
+            assert index >= 0
+            dialog.destination.setCurrentIndex(index)
+            assert Path(dialog.directory.text()).is_relative_to(tmp_path/'VR')
+            dialog.accept()
+            return dialog.result()
+        monkeypatch.setattr(DownloadDialog, 'exec', choose)
         window.detail_page.resource_buttons[0].click()
         deadline=time.monotonic()+8
         while (window.jobs or window.job_queue) and time.monotonic()<deadline:
             qapp.processEvents();time.sleep(.01)
         work=library.work(work_id)
         assert work['kind']=='vr' and Path(work['files'][0]['path']).is_relative_to(tmp_path/'VR')
+        from PySide6.QtCore import Qt
+        cards=[window.cards.item(i).data(Qt.ItemDataRole.UserRole) for i in range(window.cards.count())]
+        assert next(card for card in cards if card['id']==work_id)['_download']=='已入库'
     finally:window.close()
 
 
