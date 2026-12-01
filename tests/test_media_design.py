@@ -97,9 +97,10 @@ def test_compact_and_ultrawide_details_keep_primary_actions_in_view(qapp,tmp_pat
     for width,height in [(1024,700),(1280,900),(2560,1080)]:
         window.resize(width,height);qapp.processEvents();page=window.detail_page
         assert page.width()<=window.details_scroll.viewport().width()
-        for control in [page.favorite_action,page.watchlist_action,page.rating_action]:
+        for control,expected_height in [(page.play_action,40),(page.favorite_action,32),
+                                        (page.watchlist_action,32),(page.rating_action,32)]:
             left=control.mapTo(page,QPoint(0,0));assert left.x()>=0 and left.x()+control.width()<=page.width()
-            assert control.width()>30 and control.height()>=40
+            assert control.width()>30 and control.height()==expected_height
     window.close()
 
 

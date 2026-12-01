@@ -58,7 +58,7 @@ def test_home_uses_named_library_cards_and_long_names_do_not_expand_window(qapp,
         a=ml.save(window.library,'家庭电影','movie',{'roots':[]});b=ml.save(window.library,'私人收藏'*15,'vr',{'roots':[]})
         window.refresh_media_libraries();window.resize(1024,700);window.show();window.navigate('home')
         for _ in range(6):qapp.processEvents()
-        assert {tile.title for tile in window.home_page.tiles.values()}=={'家庭电影','私人收藏'*15}
+        assert {tile.text() for tile in window.home_page.tiles.values()}=={'家庭电影','私人收藏'*15}
         window.home_page.tiles['library:'+str(b['id'])].click()
         for _ in range(4):qapp.processEvents()
         assert window.media_library_id==b['id'] and window.heading.text()=='私人收藏'*15
