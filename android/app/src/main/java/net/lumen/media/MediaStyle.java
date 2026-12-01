@@ -25,7 +25,9 @@ import android.widget.Button;
 /** Shared surfaces and vector actions for media cards, details and filters. */
 final class MediaStyle {
     static final int SPACE=8, PAGE=16, SECTION=24, TOUCH=48;
-    static final int BG=0xff0b1117, SURFACE=0xff15212c, PANEL=0xff131e28, BORDER=0xff2c414f, TEXT=0xffeef3f5, MUTED=0xff91a9b8, ACCENT=0xff79d8ec, HEART=0xfff3a4b8;
+    static final int BG=BuildConfig.PALETTE_BASE, SURFACE=BuildConfig.PALETTE_SURFACE, PANEL=BuildConfig.PALETTE_ELEVATED,
+        BORDER=BuildConfig.PALETTE_OUTLINE_VARIANT, TEXT=BuildConfig.PALETTE_TEXT_PRIMARY,
+        MUTED=BuildConfig.PALETTE_TEXT_SECONDARY, ACCENT=BuildConfig.PALETTE_PRIMARY, HEART=0xfff3a4b8;
     static int dp(Context context,float value){return Math.round(value*context.getResources().getDisplayMetrics().density);}
     /** Horizontal controls share one gap; weights leave narrow-window inputs room to shrink. */
     static LinearRow row(Context context){return new LinearRow(context);}
@@ -219,7 +221,20 @@ final class MediaStyle {
     }
     static final class Symbol extends Drawable {
         final String name;final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);final boolean filled;
-        Symbol(String name,int color,boolean filled){this.name=name;this.filled=filled;paint.setColor(color);paint.setStrokeWidth(1.8f);paint.setStrokeCap(Paint.Cap.ROUND);paint.setStrokeJoin(Paint.Join.ROUND);}
+        private final int baseColor;
+        private ColorStateList tint;
+        Symbol(String name,int color,boolean filled){this.name=name;this.filled=filled;baseColor=color;paint.setColor(color);paint.setStrokeWidth(1.8f);paint.setStrokeCap(Paint.Cap.ROUND);paint.setStrokeJoin(Paint.Join.ROUND);}
+        @Override public void setTintList(ColorStateList colors){
+            tint=colors;
+            if(onStateChange(getState()))invalidateSelf();
+        }
+        @Override public boolean isStateful(){return tint!=null&&tint.isStateful();}
+        @Override protected boolean onStateChange(int[] state){
+            int color=tint==null?baseColor:tint.getColorForState(state,tint.getDefaultColor());
+            if(color==paint.getColor())return false;
+            paint.setColor(color);
+            return true;
+        }
         @Override public void draw(Canvas canvas){
             canvas.save();canvas.translate(getBounds().left,getBounds().top);canvas.scale(getBounds().width()/24f,getBounds().height()/24f);
             Path path=new Path();paint.setStyle(Paint.Style.STROKE);

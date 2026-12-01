@@ -6,14 +6,16 @@ from pathlib import Path
 import time
 import threading
 import uuid
-from PySide6.QtCore import Qt, QSize, QThread, Signal, QTimer, QUrl, QRect, QPoint
+from PySide6.QtCore import (Qt, QSize, QThread, Signal, QTimer, QUrl, QRect, QPoint, QItemSelectionModel,
+                            QEasingCurve, QEvent, QModelIndex, QPersistentModelIndex, QVariantAnimation)
 from PySide6.QtMultimedia import QMediaPlayer
-from PySide6.QtGui import QPixmap, QIcon, QColor, QPainter, QFont, QDesktopServices, QPixmapCache, QLinearGradient, QPainterPath
+from PySide6.QtGui import (QPixmap, QIcon, QColor, QPainter, QFont, QDesktopServices, QPixmapCache,
+                           QLinearGradient, QPainterPath, QKeySequence, QShortcut)
 from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QFrame, QLabel, QPushButton, QVBoxLayout, QHBoxLayout,
  QBoxLayout, QGridLayout, QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QCheckBox, QDialog, QDialogButtonBox, QFormLayout,
  QMessageBox, QInputDialog, QListWidget, QListWidgetItem, QAbstractItemView, QTreeWidget,
  QTreeWidgetItem, QSplitter, QTabBar, QScrollArea, QPlainTextEdit, QTableWidget, QTableWidgetItem,
- QHeaderView, QStackedWidget, QProgressBar, QStyledItemDelegate, QStyle, QMenu, QCompleter, QSizePolicy)
+ QHeaderView, QStackedWidget, QProgressBar, QStyledItemDelegate, QStyle, QMenu, QCompleter, QSizePolicy, QSlider)
 from .core import Library, thumbnail, tool, set_tool_directory, ImportCancelled, check_cancelled
 from .media_libraries import BUILTIN_SCOPE
 from .plugins import Plugins
@@ -21,7 +23,13 @@ from .files import plan_move, execute_move
 from .player import Player
 from .presentation import rating_text
 from .theme import STYLE
-from .components import ActionButton,FlowLayout,chip,icon,ElidedLabel
+from .components import ActionButton,FlowLayout,chip,icon,ElidedLabel,motion_allowed
+from .catalog_widgets import (
+    ActorTile, CatalogState, CatalogToolbar, DetailPreview, DetailSection, StillPreviewDelegate,
+    Synopsis, VideoFileList, ViewMode, detail_backdrop,
+)
+from .desktop_shell import HeaderSearch, Sidebar
+from . import design_tokens as theme_tokens
 
 KINDS = {'movie': '电影', 'series': '电视剧', 'vr': 'VR电影', 'fans': 'Fans', 'other': '其他'}
 FFTOOLS_JOB = 'fftools-download'
@@ -101,6 +109,7 @@ class Job(QThread):
         self.paused=threading.Event()
         self.budget=None
         self.background=False;self.resource='disk'
+        self.ui_progress = None
 
     def cancelled(self):
         if self.budget:self.budget.checkpoint(self.isInterruptionRequested)
@@ -142,19 +151,39 @@ class Job(QThread):
             if acquired:self.budget.release()
 
 
-def poster_regions(rect):
-    image=rect.adjusted(8,8,-8,-82)
-    return image,{'favorite':QRect(image.right()-38,image.top()+8,30,30),
-                  'watchlist':QRect(image.right()-38,image.top()+44,30,30)}
+def poster_regions(rect, caption_height=theme_tokens.CARD_CAPTION_HEIGHT):
+    inset = theme_tokens.SPACE_8
+    image = rect.adjusted(inset, inset, -inset, -inset - caption_height)
+    edge = theme_tokens.CONTROL_HEIGHT
+    left = image.right() + 1 - inset - edge
+    top = image.top() + inset
+    return image, {
+        'favorite': QRect(left, top, edge, edge),
+        'watchlist': QRect(left, top + edge + theme_tokens.SPACE_4, edge, edge),
+    }
 
 
 class PosterList(QListWidget):
     favoriteRequested=Signal(int)
     watchlistRequested=Signal(int)
     actorPortraitDropped=Signal(object,str)
+    caption_height = theme_tokens.CARD_CAPTION_HEIGHT
+    score_in_title = False
+    frosted_favorite = False
+    compact_caption = False
     def __init__(self, play, parent=None):
         super().__init__(parent)
         self.play = play
+        self._hovered_index = QPersistentModelIndex()
+        self._previous_hovered = QPersistentModelIndex()
+        self._hover_start = self._previous_hover_start = 0.0
+        self._hover_animation = QVariantAnimation(self)
+        self._hover_animation.setDuration(theme_tokens.MOTION_MS)
+        self._hover_animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._hover_animation.setStartValue(0.0)
+        self._hover_animation.setEndValue(1.0)
+        self._hover_animation.setCurrentTime(theme_tokens.MOTION_MS)
+        self._hover_animation.valueChanged.connect(self._update_hover_rects)
         self.setDragDropMode(QAbstractItemView.DragDropMode.DropOnly)
         self.setAcceptDrops(True)
         self.viewport().setAcceptDrops(True)
@@ -195,14 +224,51 @@ class PosterList(QListWidget):
 
     def mouseMoveEvent(self,event):
         item=self.itemAt(event.position().toPoint());tip=''
+        self._set_poster_hover(self.indexAt(event.position().toPoint()))
         if item:
             data=item.data(Qt.ItemDataRole.UserRole) or {}
             if data.get('kind'):
-                _,areas=poster_regions(self.visualItemRect(item))
+                _,areas=self.card_regions(self.visualItemRect(item))
                 for key,area in areas.items():
                     if area.contains(event.position().toPoint()):tip=('取消' if data.get(key) else '加入')+('收藏' if key=='favorite' else '想看')
         self.setToolTip(tip)
         super().mouseMoveEvent(event)
+
+    def viewportEvent(self, event):
+        if event.type() in (QEvent.Type.Leave, QEvent.Type.Hide) and hasattr(self, '_hover_animation'):
+            self._set_poster_hover(QModelIndex())
+        return super().viewportEvent(event)
+
+    def card_regions(self, rect):
+        return poster_regions(rect, self.caption_height)
+
+    def hover_progress(self, index):
+        progress = float(self._hover_animation.currentValue())
+        if index == self._hovered_index:
+            return self._hover_start + (1.0 - self._hover_start) * progress
+        if index == self._previous_hovered:
+            return self._previous_hover_start * (1.0 - progress)
+        return 0.0
+
+    def _update_hover_rects(self, *_):
+        for index in (self._previous_hovered, self._hovered_index):
+            if index.isValid():
+                self.viewport().update(self.visualRect(QModelIndex(index)))
+
+    def _set_poster_hover(self, index):
+        if index == self._hovered_index:
+            return
+        self._update_hover_rects()
+        self._hover_start = self.hover_progress(index) if index.isValid() else 0.0
+        self._previous_hover_start = self.hover_progress(self._hovered_index) if self._hovered_index.isValid() else 0.0
+        self._previous_hovered = self._hovered_index
+        self._hovered_index = QPersistentModelIndex(index)
+        self._hover_animation.stop()
+        if motion_allowed():
+            self._hover_animation.start()
+        else:
+            self._hover_animation.setCurrentTime(theme_tokens.MOTION_MS)
+        self._update_hover_rects()
 
     def mouseReleaseEvent(self, event):
         if self.property('batchMode'):
@@ -210,7 +276,7 @@ class PosterList(QListWidget):
         item = self.itemAt(event.position().toPoint())
         if item and event.button() == Qt.MouseButton.LeftButton:
             data = item.data(Qt.ItemDataRole.UserRole) or {}
-            rect,actions=poster_regions(self.visualItemRect(item))
+            rect,actions=self.card_regions(self.visualItemRect(item))
             if data.get('kind'):
                 for key,area in actions.items():
                     if area.contains(event.position().toPoint()):
@@ -218,7 +284,8 @@ class PosterList(QListWidget):
                         return
             center = rect.center()
             point = event.position().toPoint()
-            if data.get('files') and abs(point.x()-center.x()) < 27 and abs(point.y()-center.y()) < 27:
+            radius = theme_tokens.POSTER_PLAY_RADIUS
+            if data.get('files') and abs(point.x()-center.x()) < radius and abs(point.y()-center.y()) < radius:
                 self.play(data['id'])
                 return
         super().mouseReleaseEvent(event)
@@ -230,6 +297,33 @@ class StillGallery(QListWidget):
         if not route_vertical_wheel(self,event):super().wheelEvent(event)
 
 
+class CatalogPosters(PosterList):
+    def cell_width(self, preferred):
+        available = self.viewport().width()
+        if available < theme_tokens.SPACE_48:
+            return preferred
+        columns = max(1, available // preferred)
+        # QListView wraps a cell whose extent reaches the viewport's trailing pixel.
+        return (available - 1) // columns
+
+    def selectionCommand(self, index, event=None):
+        if (self.property('batchMode') and index.isValid() and event is not None and
+                event.type() in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonRelease) and
+                event.button() == Qt.MouseButton.LeftButton and event.modifiers() == Qt.KeyboardModifier.NoModifier):
+            if event.type() == QEvent.Type.MouseButtonPress:
+                return QItemSelectionModel.SelectionFlag.Toggle
+            return QItemSelectionModel.SelectionFlag.NoUpdate
+        return super().selectionCommand(index, event)
+
+    def keyPressEvent(self, event):
+        if (event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and self.currentItem()
+                and not self.property('batchMode')):
+            self.itemClicked.emit(self.currentItem())
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+
 class PosterDelegate(QStyledItemDelegate):
     def __init__(self,parent):
         super().__init__(parent)
@@ -238,74 +332,208 @@ class PosterDelegate(QStyledItemDelegate):
 
     def paint(self, painter, option, index):
         data = index.data(Qt.ItemDataRole.UserRole) or {}
+        view = self.parent()
+        catalog = isinstance(view, CatalogPosters)
+        image_rect, actions = view.card_regions(option.rect)
+        if image_rect.isEmpty():
+            return
         painter.save()
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        rect = option.rect.adjusted(8, 8, -8, -8)
-        image_rect = QRect(rect.x(), rect.y(), rect.width(), rect.height()-74)
         hover = bool(option.state & QStyle.StateFlag.State_MouseOver)
         selected = bool(option.state & QStyle.StateFlag.State_Selected)
+        focused = bool(option.state & QStyle.StateFlag.State_HasFocus)
+        progress = self.parent().hover_progress(index)
+        center = image_rect.center()
         shape = QPainterPath()
-        shape.addRoundedRect(image_rect, 3, 3)
-        painter.setClipPath(shape)
-        painter.fillRect(image_rect, QColor('#252525'))
+        shape.addRoundedRect(image_rect, theme_tokens.CARD_RADIUS, theme_tokens.CARD_RADIUS)
+
+        # Scaling only the cover keeps the cell, hit areas, and caption fixed.
+        painter.save()
+        painter.setClipRect(option.rect)
+        if progress:
+            scale = 1 + theme_tokens.POSTER_SCALE * progress
+            painter.translate(center.x(), center.y() - theme_tokens.POSTER_LIFT * progress)
+            painter.scale(scale, scale)
+            painter.translate(-center.x(), -center.y())
+            shadow = QColor(theme_tokens.OVERLAY)
+            shadow.setAlpha(round(theme_tokens.POSTER_SHADOW_ALPHA * progress))
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(shadow)
+            shadow_rect = image_rect.adjusted(-theme_tokens.SPACE_4, 0, theme_tokens.SPACE_4, theme_tokens.SPACE_4)
+            painter.drawRoundedRect(shadow_rect, theme_tokens.CARD_RADIUS, theme_tokens.CARD_RADIUS)
+        painter.setClipPath(shape, Qt.ClipOperation.IntersectClip)
+        painter.fillRect(image_rect, QColor(theme_tokens.ELEVATED))
         cover = data.get('_cover') or data.get('thumbnail') or data.get('photo_cache')
         from .images import image_cache
-        ratio=self.parent().devicePixelRatioF();pixmap=image_cache().request(cover,image_rect.size()*ratio)
+        ratio = self.parent().devicePixelRatioF()
+        target_size = image_rect.size() * ratio
+        pixmap = image_cache().request(cover, target_size)
+        image = QPixmap()
+        image_origin = QPoint()
+        title = data.get('title') or data.get('name', '')
         if not pixmap.isNull():
-            image = pixmap.scaled(image_rect.size()*ratio, Qt.AspectRatioMode.KeepAspectRatioByExpanding, Qt.TransformationMode.SmoothTransformation);image.setDevicePixelRatio(ratio)
-            painter.drawPixmap(round(image_rect.x()+(image_rect.width()-image.width()/ratio)/2),round(image_rect.y()+(image_rect.height()-image.height()/ratio)/2),image)
+            image = pixmap.scaled(target_size, Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+                                  Qt.TransformationMode.SmoothTransformation)
+            image.setDevicePixelRatio(ratio)
+            image_origin = QPoint(round(image_rect.x() + (image_rect.width() - image.width() / ratio) / 2),
+                                  round(image_rect.y() + (image_rect.height() - image.height() / ratio) / 2))
+            painter.drawPixmap(image_origin, image)
+        elif catalog:
+            gradient = QLinearGradient(image_rect.topLeft(), image_rect.bottomRight())
+            gradient.setColorAt(0, QColor(theme_tokens.ACCENT_SURFACE))
+            gradient.setColorAt(1, QColor(theme_tokens.ELEVATED))
+            painter.fillRect(image_rect, gradient)
+            font = QFont(option.font)
+            font.setPixelSize(theme_tokens.SPACE_48)
+            font.setWeight(QFont.Weight.Medium)
+            painter.setFont(font)
+            painter.setPen(QColor(theme_tokens.TEXT_SECONDARY))
+            painter.drawText(image_rect, Qt.AlignmentFlag.AlignCenter, title.strip()[:1].upper() or '·')
         else:
-            painter.setPen(QColor('#777777'))
-            painter.setFont(QFont('Segoe UI', 16))
-            painter.drawText(image_rect.adjusted(18,18,-18,-18), Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap, data.get('title') or data.get('name','暂无封面'))
-        if hover:
-            painter.fillRect(image_rect, QColor(0,0,0,100))
-            if data.get('files'):
-                center = image_rect.center()
-                painter.setBrush(QColor('#00a4dc'))
-                painter.setPen(Qt.PenStyle.NoPen)
-                painter.drawEllipse(center, 26, 26)
-                icon('play','#ffffff',True).paint(painter,QRect(center.x()-12,center.y()-14,28,28))
-        files = data.get('files',[])
-        unfinished = data.get('_resume') or next((f for f in files if f.get('position',0)>0 and not f.get('completed')),None)
-        if unfinished and unfinished.get('duration'):
-            progress = min(1,unfinished['position']/unfinished['duration'])
-            painter.fillRect(QRect(image_rect.x(),image_rect.bottom()-4,image_rect.width(),5), QColor(0,0,0,160))
-            painter.fillRect(QRect(image_rect.x(),image_rect.bottom()-4,int(image_rect.width()*progress),5), QColor('#00a4dc'))
-        if data.get('kind')=='series' and files:
-            badge=QRect(image_rect.x()+8,image_rect.y()+8,48,25)
-            painter.setPen(Qt.PenStyle.NoPen);painter.setBrush(QColor(0,0,0,180));painter.drawRoundedRect(badge,12,12)
-            painter.setPen(QColor('white'));painter.setFont(QFont('Segoe UI',9));painter.drawText(badge,Qt.AlignmentFlag.AlignCenter,f'{len(files)} 集')
-        if data.get('kind'):
-            _,actions=poster_regions(option.rect)
-            for key,name,color in [('favorite','heart','#f4779b'),('watchlist','bookmark','#65d3ed')]:
-                if hover or data.get(key):
-                    area=actions[key]
-                    icon(name,color if data.get(key) else '#eeeeee',bool(data.get(key))).paint(painter,area.adjusted(6,6,-6,-6))
-        painter.setClipping(False)
-        if selected:
-            painter.setPen(QColor('#00a4dc'))
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.drawRoundedRect(image_rect,3,3)
-        painter.setPen(QColor('#eeeeee'));painter.setFont(QFont('Segoe UI',11))
-        title=data.get('title') or data.get('name','')
-        painter.drawText(QRect(rect.x(),image_rect.bottom()+8,rect.width(),23),Qt.AlignmentFlag.AlignLeft|Qt.AlignmentFlag.AlignVCenter,painter.fontMetrics().elidedText(title,Qt.TextElideMode.ElideRight,rect.width()-2))
-        painter.setPen(QColor('#9999a3'));painter.setFont(QFont('Segoe UI',9))
-        subtitle=data.get('_subtitle') or str(data.get('year') or '')
-        source=next((source for source in data.get('sources',[]) if source.get('rating') is not None),None)
-        meta=QRect(rect.x(),image_rect.bottom()+33,rect.width()-(54 if source else 0),19)
-        painter.drawText(meta,Qt.AlignmentFlag.AlignLeft|Qt.AlignmentFlag.AlignVCenter,painter.fontMetrics().elidedText(subtitle,Qt.TextElideMode.ElideRight,meta.width()))
-        if source:
-            star=QRect(rect.right()-47,image_rect.bottom()+35,14,14);icon('star','#e7c567',True).paint(painter,star)
-            painter.setPen(QColor('#e7c567'));painter.drawText(QRect(rect.right()-29,image_rect.bottom()+33,30,19),Qt.AlignmentFlag.AlignLeft|Qt.AlignmentFlag.AlignVCenter,f"{source['rating']:.1f}")
-        if data.get('kind') and data.get('rating') is not None:
-            painter.setPen(QColor('#adb8c8'));painter.drawText(QRect(rect.x(),image_rect.bottom()+53,rect.width(),18),Qt.AlignmentFlag.AlignLeft|Qt.AlignmentFlag.AlignVCenter,f"我的评分  {data['rating']}")
+            font = QFont(option.font)
+            font.setPixelSize(theme_tokens.SECTION_TITLE)
+            font.setWeight(QFont.Weight.Medium)
+            painter.setFont(font)
+            painter.setPen(QColor(theme_tokens.TEXT_TERTIARY))
+            inset = theme_tokens.SPACE_12
+            painter.drawText(image_rect.adjusted(inset, inset, -inset, -inset),
+                             Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap, title or '暂无封面')
+        if progress:
+            scrim = QColor(theme_tokens.OVERLAY)
+            scrim.setAlpha(round(theme_tokens.POSTER_SCRIM_ALPHA * progress))
+            painter.fillRect(image_rect, scrim)
         painter.restore()
+
+        if hover and data.get('files'):
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(theme_tokens.ACCENT))
+            painter.drawEllipse(center, theme_tokens.SPACE_24, theme_tokens.SPACE_24)
+            size = theme_tokens.SPACE_24
+            icon('play', theme_tokens.ON_ACCENT, True).paint(
+                painter, QRect(center.x() - size // 2, center.y() - size // 2, size, size))
+        files = data.get('files', [])
+        unfinished = data.get('_resume') or next(
+            (file for file in files if file.get('position', 0) > 0 and not file.get('completed')), None)
+        if unfinished and unfinished.get('duration'):
+            fraction = min(1, unfinished['position'] / unfinished['duration'])
+            bar_height = theme_tokens.SPACE_4
+            bar = QRect(image_rect.x(), image_rect.bottom() - bar_height + 1, image_rect.width(), bar_height)
+            painter.save()
+            painter.setClipPath(shape, Qt.ClipOperation.IntersectClip)
+            painter.fillRect(bar, QColor(theme_tokens.OVERLAY))
+            bar.setWidth(round(bar.width() * fraction))
+            painter.fillRect(bar, QColor(theme_tokens.ACCENT))
+            painter.restore()
+        font = QFont(option.font)
+        font.setPixelSize(theme_tokens.AUXILIARY)
+        font.setWeight(QFont.Weight.Normal)
+        painter.setFont(font)
+        if data.get('kind') == 'series' and files:
+            badge = QRect(image_rect.x() + theme_tokens.SPACE_8, image_rect.y() + theme_tokens.SPACE_8,
+                          theme_tokens.SPACE_48, theme_tokens.SPACE_24)
+            background = QColor(theme_tokens.OVERLAY)
+            background.setAlpha(theme_tokens.POSTER_BADGE_ALPHA)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(background)
+            radius = min(theme_tokens.PILL_RADIUS, badge.height() / 2)
+            painter.drawRoundedRect(badge, radius, radius)
+            painter.setPen(QColor(theme_tokens.TEXT_PRIMARY))
+            painter.drawText(badge, Qt.AlignmentFlag.AlignCenter, f'{len(files)} 集')
+        if data.get('kind'):
+            for key, name in [('favorite', 'heart'), ('watchlist', 'bookmark')]:
+                active = bool(data.get(key))
+                if hover or active:
+                    if catalog or key == 'favorite' and view.frosted_favorite:
+                        self.draw_frosted_plate(painter, actions[key], image, image_origin, ratio)
+                    padding = (theme_tokens.CONTROL_HEIGHT - theme_tokens.ICON_SIZE) // 2
+                    area = actions[key].adjusted(padding, padding, -padding, -padding)
+                    icon(name, theme_tokens.ACCENT_TEXT if active else theme_tokens.TEXT_PRIMARY, active).paint(painter, area)
+        if selected or focused:
+            painter.setPen(QColor(theme_tokens.ACCENT_TEXT))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRoundedRect(image_rect, theme_tokens.CARD_RADIUS, theme_tokens.CARD_RADIUS)
+
+        compact = view.compact_caption
+        gap = theme_tokens.SPACE_4 if compact else theme_tokens.SPACE_8
+        title_height = theme_tokens.AUXILIARY_LINE if compact else theme_tokens.BODY_LINE
+        caption = QRect(image_rect.x(), image_rect.bottom() + gap, image_rect.width(), title_height)
+        source = next((entry for entry in data.get('sources', []) if entry.get('rating') is not None), None)
+        title_bounds = self.draw_score(painter, caption, source['rating']) if source and view.score_in_title else caption
+        title_font = QFont(option.font)
+        title_font.setPixelSize(theme_tokens.CARD_TITLE)
+        title_font.setWeight(QFont.Weight.Medium)
+        painter.setFont(title_font)
+        painter.setPen(QColor(theme_tokens.TEXT_PRIMARY))
+        alignment = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+        painter.drawText(title_bounds, alignment,
+                         painter.fontMetrics().elidedText(title, Qt.TextElideMode.ElideRight, title_bounds.width()))
+        painter.setFont(font)
+        painter.setPen(QColor(theme_tokens.TEXT_SECONDARY if compact or view.score_in_title else theme_tokens.TEXT_TERTIARY))
+        subtitle = data.get('_subtitle') or str(data.get('year') or '')
+        caption.moveTop(caption.bottom() + 1)
+        caption.setHeight(theme_tokens.AUXILIARY_LINE - theme_tokens.SPACE_4 if compact else theme_tokens.AUXILIARY_LINE)
+        if source and compact:
+            score = f"★{source['rating']:.1f}"
+            subtitle = f'{subtitle} · {score}' if subtitle else score
+        elif source and not view.score_in_title:
+            caption = self.draw_score(painter, caption, source['rating'])
+        painter.drawText(caption, alignment,
+                         painter.fontMetrics().elidedText(subtitle, Qt.TextElideMode.ElideRight, caption.width()))
+        if data.get('kind') and data.get('rating') is not None:
+            caption.moveTop(caption.bottom() + 1)
+            caption.setWidth(image_rect.width())
+            painter.setPen(QColor(theme_tokens.TEXT_SECONDARY))
+            painter.drawText(caption, alignment, f"我的评分  {data['rating']}")
+        painter.restore()
+
+    @staticmethod
+    def draw_frosted_plate(painter, area, image, origin, ratio):
+        bounds = area.adjusted(1, 1, -1, -1)
+        shape = QPainterPath()
+        shape.addEllipse(bounds)
+        painter.save()
+        painter.setClipPath(shape, Qt.ClipOperation.IntersectClip)
+        if not image.isNull():
+            region = QRect((bounds.topLeft() - origin) * ratio, bounds.size() * ratio)
+            sample = image.copy(region).scaled(theme_tokens.SPACE_4, theme_tokens.SPACE_4,
+                                                Qt.AspectRatioMode.IgnoreAspectRatio,
+                                                Qt.TransformationMode.SmoothTransformation)
+            sample.setDevicePixelRatio(1)
+            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+            painter.drawPixmap(bounds, sample, sample.rect())
+        tint = QColor(theme_tokens.OVERLAY)
+        tint.setAlpha(theme_tokens.POSTER_SCRIM_ALPHA)
+        painter.fillPath(shape, tint)
+        painter.restore()
+
+    @staticmethod
+    def draw_score(painter, caption, rating):
+        painter.save()
+        font = QFont(painter.font())
+        font.setPixelSize(theme_tokens.AUXILIARY)
+        font.setWeight(QFont.Weight.Medium)
+        painter.setFont(font)
+        painter.setPen(QColor(theme_tokens.TEXT_SECONDARY))
+        value = f'{rating:.1f}'
+        score_width = painter.fontMetrics().horizontalAdvance(value)
+        score = QRect(caption.right() - score_width + 1, caption.top(), score_width, caption.height())
+        size = theme_tokens.AUXILIARY
+        star = QRect(score.left() - theme_tokens.SPACE_4 - size, score.top() + (score.height() - size) // 2, size, size)
+        icon('star', theme_tokens.TEXT_SECONDARY, True).paint(painter, star)
+        painter.drawText(score, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, value)
+        painter.restore()
+        remaining = QRect(caption)
+        remaining.setRight(star.left() - theme_tokens.SPACE_8)
+        return remaining
 
     def sizeHint(self, option, index):
         data = index.data(Qt.ItemDataRole.UserRole) or {}
-        width=data.get('_card_width',280 if data.get('_landscape') else 190)
-        return QSize(width,round((width-16)*(9/16 if data.get('_landscape') else 3/2))+90)
+        width = data.get('_card_width', theme_tokens.THUMBNAIL_WIDTH if data.get('_landscape') else theme_tokens.POSTER_WIDTH)
+        if isinstance(self.parent(), CatalogPosters):
+            width = self.parent().cell_width(width)
+        inset = theme_tokens.SPACE_8 * 2
+        aspect = 9 / 16 if data.get('_landscape') else 3 / 2
+        return QSize(width, round((width - inset) * aspect) + inset + self.parent().caption_height)
 
 
 class TagCompleter(QCompleter):
@@ -337,7 +565,7 @@ class FilterCombo(QComboBox):
         self.completer().setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
         self.completer().setFilterMode(Qt.MatchFlag.MatchContains)
         self.completer().setCompletionMode(QCompleter.CompletionMode.PopupCompletion)
-        self.completer().popup().setStyleSheet('QAbstractItemView { background: #222228; color: #eeeeee; selection-background-color: #214655; border: 1px solid #46464f; padding: 4px; outline: 0; } QAbstractItemView::item { padding: 7px 10px; }')
+        self.completer().popup().setObjectName('filterSuggestions')
         self.completer().popup().setMaximumWidth(600)
         self.lineEdit().setPlaceholderText('输入搜索或下拉选择' + ('，可多选' if multiple else ''))
         self.setMaxVisibleItems(10)
@@ -431,7 +659,7 @@ class FilterDialog(QDialog):
         for title,value in [('全部观看状态',''),('未开始','unwatched'),('观看中','progress'),('已完成','completed')]:self.watched.addItem(title,value)
         self.watched.setCurrentIndex(max(0,self.watched.findData(filters.get('watch_state',''))))
         status_row=QHBoxLayout();field('观看状态',self.watched,status_row)
-        self.favorite=ActionButton('仅看已收藏','heart',checked=bool(filters.get('favorite')),accent='#f4779b');self.favorite.setObjectName('favoriteAction');field('收藏',self.favorite,status_row);layout.addLayout(status_row)
+        self.favorite=ActionButton('仅看已收藏','heart',checked=bool(filters.get('favorite')));self.favorite.setObjectName('favoriteAction');field('收藏',self.favorite,status_row);layout.addLayout(status_row)
         self.disliked=ActionButton('仅看不喜欢','ban',checked=bool(filters.get('disliked')));self.disliked.setObjectName('dislikedFilter');field('不喜欢',self.disliked)
         self.disliked.toggled.connect(lambda checked:self.favorite.setChecked(False) if checked else None)
         self.favorite.toggled.connect(lambda checked:self.disliked.setChecked(False) if checked else None)
@@ -559,56 +787,94 @@ class Details(QWidget):
         w = self.work
         self.setWindowTitle(w['title'])
         self.resize(1050, 800)
-        # A portrait cover is never enlarged into the background.
+        self.poster_path=self.library.setting(f'artwork_{work_id}',{}).get('poster') or w['thumbnail']
+        from .artwork import poster_path
+        try:
+            self.backdrop_path = poster_path(self.library, w, probe=False, cache_only=False)
+        except (OSError, ValueError):
+            self.backdrop_path = None
         self.backdrop = QPixmap()
-        self.backdrop_paths=[w['metadata'].get('nfo_backdrop')]
-        self.backdrop_paths.extend(str(self.library.directory/'cache'/(file['digest']+'.jpg')) for file in w['files'])
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(24, 20, 24, 20)
-        outer.setSpacing(16)
-        outer.addWidget(ActionButton('返回上一页','back',self.accept),alignment=Qt.AlignmentFlag.AlignLeft)
+        outer.setContentsMargins(theme_tokens.SPACE_24, theme_tokens.DETAIL_HERO_TOP_PADDING,
+                                 theme_tokens.SPACE_24, theme_tokens.SPACE_48)
+        outer.setSpacing(theme_tokens.SPACE_32)
         self.setMinimumWidth(0)
-        top = self.header_layout = QBoxLayout(QBoxLayout.Direction.LeftToRight);top.setSpacing(20)
+        hero = self.hero = QWidget()
+        top = self.header_layout = QBoxLayout(QBoxLayout.Direction.LeftToRight, hero)
+        top.setContentsMargins(0, 0, 0, 0)
+        top.setSpacing(theme_tokens.SPACE_24)
         poster = self.poster = CoverImage()
-        poster_width=min(210,self.library.setting('poster_width',190)+20)
+        poster_width=min(theme_tokens.DETAIL_POSTER_WIDTH,self.library.setting('poster_width',theme_tokens.POSTER_WIDTH)+theme_tokens.SPACE_16)
         poster.setFixedSize(poster_width, round(poster_width*1.5))
         poster.setAlignment(Qt.AlignmentFlag.AlignCenter)
         poster.setScaledContents(False)
-        poster.setStyleSheet('background: #181818; border: none;')
-        self.poster_path=self.library.setting(f'artwork_{work_id}',{}).get('poster') or w['thumbnail']
+        poster.setObjectName('detailCover')
+        poster.setText(w['title'].strip()[:1].upper())
         poster.activated.connect(self.view_cover)
         poster.stepped.connect(self.step_cover)
         top.addWidget(poster,0,Qt.AlignmentFlag.AlignTop)
-        info = QVBoxLayout();info.setSpacing(12)
-        heading=label(w['title'],'detailTitle');heading.setMinimumWidth(0);heading.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Preferred);heading.setTextFormat(Qt.TextFormat.PlainText);heading.setWordWrap(True)
+        info_panel = self.hero_text = QWidget()
+        info_panel.setMaximumWidth(theme_tokens.DETAIL_TEXT_WIDTH)
+        info = QVBoxLayout(info_panel)
+        info.setContentsMargins(0, 0, 0, 0)
+        info.setSpacing(theme_tokens.SPACE_12)
+        heading = DetailPreview(w['title'], 2, 'detailTitle')
+        heading.setToolTip(w['title'])
+        heading.setAccessibleName(w['title'])
         heading.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse | Qt.TextInteractionFlag.TextSelectableByKeyboard)
         heading.setFocusPolicy(Qt.FocusPolicy.StrongFocus);info.addWidget(heading)
-        facts=FlowLayout(spacing=12)
-        if w['kind']!='fans':facts.addWidget(label(str(w['year'] or '年份待补充'),'subtitle'))
-        facts.addWidget(label('Fans · 作者文件夹' if w['kind']=='fans' else KINDS[w['kind']],'subtitle'))
+        facts=[]
+        if w['kind']!='fans':facts.append(str(w['year'] or '年份待补充'))
+        facts.append('Fans · 作者文件夹' if w['kind']=='fans' else KINDS[w['kind']])
         duration=sum(file['duration'] for file in w['files']) if w['kind']=='fans' else max((file['duration'] for file in w['files']),default=0)
-        if w['kind']=='fans':facts.addWidget(label(f"{len(w['files'])} 个视频",'subtitle'))
-        if duration:facts.addWidget(label(f'{duration/60:.0f} 分钟','subtitle'))
+        if w['kind']=='fans':facts.append(f"{len(w['files'])} 个视频")
+        if duration:facts.append(f'{duration/60:.0f} 分钟')
         source=next((source for source in w['sources'] if source.get('rating') is not None),None)
-        if source:facts.addWidget(label(f"★ {source['rating']:.1f}",'sourceScore'))
-        info.addLayout(facts)
-        actions=FlowLayout(spacing=8)
-        play=button('播放' if not any(file['position'] for file in w['files']) else '继续播放',lambda:window.play_work(work_id),True)
-        play.setIcon(icon('play','#ffffff',True));play.setMinimumHeight(46);play.setMinimumWidth(170);play.setEnabled(bool(w['files']));actions.addWidget(play)
-        self.favorite_action=ActionButton('已收藏' if w['favorite'] else '收藏','heart',checked=bool(w['favorite']),accent='#f4779b');self.favorite_action.setObjectName('favoriteAction')
-        self.favorite_action.clicked.connect(lambda value:self.personal(favorite=value));actions.addWidget(self.favorite_action)
-        self.watchlist_action=ActionButton('已想看' if w['watchlist'] else '想看','bookmark',checked=bool(w['watchlist']))
-        self.watchlist_action.clicked.connect(lambda value:self.personal(watchlist=value));actions.addWidget(self.watchlist_action)
-        self.rating_action=ActionButton(f"{w['rating']} 分" if w['rating'] else '评分','star',self.choose_rating,accent='#e7c567');self.rating_action.setVisible(w['kind']!='other');self.rating_action.setToolTip('我的评分');self.rating_action.setAccessibleName('我的评分');actions.addWidget(self.rating_action)
-        more=ActionButton('更多操作','more');self.management_menu=QMenu(more)
-        playback=self.management_menu.addMenu('播放与观看')
+        if source:facts.append(f"★ {source['rating']:.1f}")
+        facts_label = label(' · '.join(facts), 'secondaryText')
+        facts_label.setWordWrap(True)
+        info.addWidget(facts_label)
+        actions = QHBoxLayout()
+        actions.setSpacing(theme_tokens.SPACE_8)
+        play = self.play_action = button('播放' if not any(file['position'] for file in w['files']) else '继续播放',
+                                         lambda: window.play_work(work_id), True)
+        if w['files']:
+            from .continuation import resume_target
+            resume = resume_target(self.library, w)
+            if resume['duration'] > resume['position'] > 0:
+                from math import ceil
+                play.setText(f"继续播放 · 剩余 {ceil((resume['duration'] - resume['position']) / 60)} 分钟")
+        play.setIcon(icon('play',theme_tokens.ON_ACCENT,True));play.setEnabled(bool(w['files']))
+        play.setFixedHeight(theme_tokens.PRIMARY_HEIGHT)
+        actions.addWidget(play)
+        self.favorite_action=ActionButton('已收藏' if w['favorite'] else '收藏','heart',checked=bool(w['favorite']),
+                                          inactive=theme_tokens.TEXT_SECONDARY)
+        self.favorite_action.clicked.connect(lambda value:self.personal(favorite=value))
+        self.watchlist_action=ActionButton('已想看' if w['watchlist'] else '想看','bookmark',checked=bool(w['watchlist']),
+                                           inactive=theme_tokens.TEXT_SECONDARY)
+        self.watchlist_action.clicked.connect(lambda value:self.personal(watchlist=value))
+        self.rating_action = ActionButton('评分', 'star', self.choose_rating)
+        self.rating_action.setVisible(w['kind']!='other')
+        self.rating_action.setToolTip('我的评分')
+        self.rating_action.setAccessibleName('我的评分')
+        for control in (self.favorite_action, self.watchlist_action, self.rating_action):
+            control.setObjectName('detailSecondary')
+            control.setFixedSize(theme_tokens.DETAIL_PREFERENCE_WIDTH, theme_tokens.CONTROL_HEIGHT)
+            actions.addWidget(control)
+        self.sync_rating_action()
+        more = self.more_action = ActionButton('更多操作','more').icon_only('更多操作')
+        more.setObjectName('detailMore')
+        self.management_menu=QMenu(more)
+        playback = self.playback_menu = QMenu('播放与观看', self.management_menu)
+        self.management_menu.addMenu(playback)
         playback.addAction('从头播放',lambda:window.catalog_restart(work_id))
         playback.addAction('加入电脑播放队列',lambda:window.library.edit_queue([*window.library.setting('queue',{'ids':[]})['ids'],work_id]))
         playback.addSeparator()
         playback.addAction('整部标记已看',lambda:window.catalog_watch(work_id,'completed'))
-        playback.addAction('整部重置进度',lambda:window.catalog_watch(work_id,'unwatched'))
+        playback.addAction('整部重置进度',lambda:self.set_watched('unwatched'))
         self.dislike_action=playback.addAction(icon('ban'),'不感兴趣');self.dislike_action.setCheckable(True);self.dislike_action.setChecked(bool(w['disliked']));self.dislike_action.triggered.connect(lambda value:self.personal(disliked=value))
-        metadata=self.management_menu.addMenu('资料与图片')
+        metadata = QMenu('资料与图片', self.management_menu)
+        self.management_menu.addMenu(metadata)
         if w['kind'] in {'movie','series','vr'}:
             metadata.addAction(icon('search'),'刮削匹配…',self.scrape)
             metadata.addAction('编辑资料 / 锁定…',self.edit)
@@ -620,7 +886,8 @@ class Details(QWidget):
         metadata.addAction('重新截取封面…',self.recapture)
         metadata.addAction('选择海报 / 缩略图…',self.choose_artwork)
         metadata.addAction('恢复默认海报 / 缩略图',self.reset_artwork)
-        files_menu=self.management_menu.addMenu('文件与版本')
+        files_menu = QMenu('文件与版本', self.management_menu)
+        self.management_menu.addMenu(files_menu)
         files_menu.addAction(icon('folder'),'整理文件…',self.organize)
         if w['kind'] in {'movie','vr'}:files_menu.addAction('版本对比 / 默认播放…',lambda:window.compare_versions([work_id]))
         if w['files']:files_menu.addAction('扫描本地文件变化…',self.refresh_files)
@@ -632,17 +899,40 @@ class Details(QWidget):
         self.management_menu.addSeparator()
         self.management_menu.addAction('仅移出媒体库…',lambda:window.remove_catalog_work(work_id))
         if w['files']:self.management_menu.addAction('删除本地文件…',lambda:window.delete_work_files(work_id))
-        more.setMenu(self.management_menu);actions.addWidget(more);info.addLayout(actions)
-        metadata_info=QVBoxLayout();metadata_info.setSpacing(8)
-        def links(values,field):
+        more.setMenu(self.management_menu);actions.addWidget(more)
+        actions.addStretch()
+        metadata_info=QVBoxLayout();metadata_info.setSpacing(theme_tokens.SPACE_32)
+        def links(entries, field):
             # Keep the navigation signal available for keyboard and assistive actions.
-            widget=MetadataLinks();flow=FlowLayout(widget)
-            if field=='actor' and values:
-                caption=label('主演','eyebrow');caption.setMinimumHeight(30);flow.addWidget(caption)
+            actors = field == 'actor'
+            values = [entry['name'] for entry in entries] if actors else entries
+            widget=MetadataLinks()
+            column=QVBoxLayout(widget)
+            column.setContentsMargins(0, 0, 0, 0)
+            column.setSpacing(theme_tokens.SPACE_12)
+            heading_row = QHBoxLayout()
+            heading_row.addWidget(label('主演' if actors else '标签', 'detailSectionTitle'), 1)
+            editable = w['kind'] in {'movie','series','vr'}
+            if editable:
+                from .metadata_ui import edit_metadata_lists
+                key = 'actors' if actors else 'tags'
+                edit = ActionButton('编辑演员' if actors else '编辑标签', 'more',
+                                    lambda: edit_metadata_lists(window, work_id, key))
+                edit.setObjectName('editWork'+key.title())
+                edit.setProperty('detailSectionAction', True)
+                heading_row.addWidget(edit)
+            column.addLayout(heading_row)
+            flow = FlowLayout(spacing=theme_tokens.SPACE_8)
+            column.addLayout(flow)
             controls=[]
-            limit=6 if field=='actor' else 8
+            limit=6 if actors else 8
             for index,value in enumerate(values):
-                control=chip(value,lambda checked=False,index=index:widget.linkActivated.emit(str(index)));flow.addWidget(control);controls.append(control)
+                if actors:
+                    control = ActorTile(value, entries[index].get('photo_cache'))
+                    control.clicked.connect(lambda checked=False,index=index:widget.linkActivated.emit(str(index)))
+                else:
+                    control = chip(value,lambda checked=False,index=index:widget.linkActivated.emit(str(index)))
+                flow.addWidget(control);controls.append(control)
                 control.setVisible(index<limit)
             if len(values)>limit:
                 expand=chip(f'展开全部 {len(values)} 位演员' if field=='actor' else f'展开全部 {len(values)} 个标签');expand.setCheckable(True)
@@ -651,47 +941,52 @@ class Details(QWidget):
                     expand.setText('收起' if checked else (f'展开全部 {len(values)} 位演员' if field=='actor' else f'展开全部 {len(values)} 个标签'))
                 expand.toggled.connect(toggle);flow.addWidget(expand)
             widget.linkActivated.connect(lambda index:window.search_metadata(field,values[int(index)]))
-            metadata_info.addWidget(widget);widget.setVisible(bool(values));return widget
+            metadata_info.addWidget(widget);widget.setVisible(bool(values) or editable);return widget
         self.tag_links=links(w['metadata'].get('tags',[]),'tags_all')
-        self.actor_links=links([actor['name'] for actor in w['metadata'].get('actors',[])],'actor')
-        if w['kind'] in {'movie','series','vr'}:
-            from .metadata_ui import edit_metadata_lists
-            editors=QHBoxLayout()
-            for title,field in [('编辑标签','tags'),('编辑演员','actors')]:
-                control=button(title,lambda checked=False,field=field:edit_metadata_lists(window,work_id,field))
-                control.setObjectName('editWork'+field.title());editors.addWidget(control)
-            editors.addStretch();metadata_info.addLayout(editors)
-        if w['metadata'].get('released'):info.addWidget(label('上映 / 首播  '+str(w['metadata']['released']),'subtitle'))
-        description=label(('按作者归组，包含此作者文件夹及下级目录的视频。多个目录属于同一作者时，可在“更多操作”中合并，原始文件保留。' if w['kind']=='fans' else w['metadata'].get('overview','暂无简介，可通过刮削补充。')) if w['kind']!='other' else '保留原始目录结构。')
-        description.setWordWrap(True);description.setMinimumWidth(0);description.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Preferred)
-        full_description=description.text()
-        if len(full_description)>100:
-            description.setText(full_description[:100].rstrip()+'…')
-            expand_description=button('展开简介',lambda:None);expand_description.setCheckable(True);expand_description.setObjectName('quietAction')
-            def toggle_description(expanded):
-                description.setText(full_description if expanded else full_description[:100].rstrip()+'…')
-                expand_description.setText('收起简介' if expanded else '展开简介')
-            expand_description.toggled.connect(toggle_description)
-            info.addWidget(description);info.addWidget(expand_description,alignment=Qt.AlignmentFlag.AlignLeft)
-        else:info.addWidget(description)
+        self.actor_links=links(w['metadata'].get('actors',[]),'actor')
+        description = {
+            'fans': '按作者归组，包含此作者文件夹及下级目录的视频。多个目录属于同一作者时，可在“更多操作”中合并，原始文件保留。',
+            'other': '保留原始目录结构。',
+        }.get(w['kind'], w['metadata'].get('overview') or '暂无简介，可通过刮削补充。')
+        info.addWidget(Synopsis(description))
+        info.addLayout(actions)
         info.addStretch()
         recommended=next((item for item in window.current_items if item.get('id')==work_id and item.get('reasons')),None)
         if recommended:
             reasons=label('推荐原因：'+'；'.join(recommended['reasons']),'subtitle');reasons.setWordWrap(True);info.addWidget(reasons)
-        top.addLayout(info,1);outer.addLayout(top)
-        divider=QFrame();divider.setObjectName('personalBar');divider.setFixedHeight(1);outer.addWidget(divider)
-        self.files = QListWidget()
+        top.addWidget(info_panel, 1)
+        top.addStretch()
+        outer.addWidget(hero)
+        video_section = QVBoxLayout()
+        video_section.setSpacing(theme_tokens.SPACE_12)
+        self.files = VideoFileList()
+        sizes = dict(self.library.db.execute('SELECT c.file_id,c.size FROM import_cache c JOIN files f ON f.id=c.file_id WHERE f.work_id=?',
+                                             (work_id,)))
         for f in w['files']:
             title = ((f"S{f['season']:02} E{f['episode']:02}  ·  " if f['season'] is not None and f['episode'] is not None else '待补充季集  ·  ') if w['kind'] == 'series' else '') + (f.get('title') or Path(f['path']).name)
             duration_text = f"{f['duration']/60:.1f} 分钟" if f['duration'] > 0 else "时长待补充"
-            item = QListWidgetItem(f"{title}   ·   {duration_text}   ·   上次 {f['position']/60:.1f} 分钟")
+            size = sizes.get(f['id'])
+            facts = [duration_text]
+            if size:
+                facts.append(f'{size / 2**30:.1f} GiB' if size >= 2**30 else f'{size / 2**20:.1f} MiB')
+            if f['position'] and f['duration']:
+                facts.append(f"已看 {f['position']/60:.1f} / {f['duration']/60:.1f} 分钟")
+            progress = min(1, f['position'] / f['duration']) if f['duration'] else None
+            if f['completed']:
+                facts.append('已看完');progress = 1
+            metadata = ' · '.join(facts)
+            item = QListWidgetItem(f'{title} · {metadata}')
             item.setToolTip(f['path'])
             item.setData(Qt.ItemDataRole.UserRole, f)
+            item.setData(Qt.ItemDataRole.UserRole + 1, (title, metadata, progress))
             self.files.addItem(item)
         if self.files.count():self.files.setCurrentRow(0)
-        self.files.itemDoubleClicked.connect(lambda item: window.play_file(item.data(Qt.ItemDataRole.UserRole)))
-        self.files_heading=label('作者视频 · 双击播放' if w['kind']=='fans' else '视频文件 / 季与集 · 双击播放', 'subtitle')
-        outer.addWidget(self.files_heading)
+        self.files.playRequested.connect(lambda item: window.play_file(item.data(Qt.ItemDataRole.UserRole)))
+        self.files_heading=label('作者视频' if w['kind']=='fans' else '视频文件 / 季与集', 'detailSectionTitle')
+        self.files_heading.setToolTip('双击文件或按 Enter 播放')
+        video_header = QHBoxLayout()
+        video_header.addWidget(self.files_heading, 1)
+        video_section.addLayout(video_header)
         if w['kind']=='series':
             self.season_filter=QComboBox();self.season_filter.addItem('全部季',None)
             for season in sorted({f['season'] for f in w['files'] if f['season'] is not None}):self.season_filter.addItem('特别篇' if season==0 else f'第 {season} 季',season)
@@ -699,7 +994,7 @@ class Details(QWidget):
                 for i in range(self.files.count()):self.files.item(i).setHidden(self.season_filter.currentData() is not None and self.files.item(i).data(Qt.ItemDataRole.UserRole)['season']!=self.season_filter.currentData())
                 for i in range(self.files.count()):
                     if not self.files.item(i).isHidden():self.files.setCurrentRow(i);break
-            self.season_filter.currentIndexChanged.connect(choose_season);outer.addWidget(self.season_filter)
+            self.season_filter.currentIndexChanged.connect(choose_season);video_header.addWidget(self.season_filter)
             self.files.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
             episode_actions=FlowLayout(spacing=8)
             self.remove_episodes_action=button('移除选中集…',lambda:self.remove_selected_episodes(False));episode_actions.addWidget(self.remove_episodes_action)
@@ -709,44 +1004,53 @@ class Details(QWidget):
             delete_menu.addAction('删除选中集的本地视频…',lambda:self.delete_selected_episode_files(False))
             delete_menu.addAction('删除整季的本地视频…',lambda:self.delete_selected_episode_files(True))
             self.delete_episode_files_action.setMenu(delete_menu);episode_actions.addWidget(self.delete_episode_files_action)
-            outer.addLayout(episode_actions)
-        watch_row=QHBoxLayout()
-        def mark_episode(state):
-            item=self.files.currentItem()
-            if item:self.library.set_watched(self.work_id,state,item.data(Qt.ItemDataRole.UserRole)['id'],media_library_id=self.media_library_id);self.window.open_details(self.work_id,fetch=False)
-        watch_row.addWidget(button('当前视频标为已看',lambda:mark_episode('completed')));watch_row.addWidget(button('重置当前视频进度',lambda:mark_episode('unwatched')));outer.addLayout(watch_row)
-        outer.addWidget(self.files)
+            video_section.addLayout(episode_actions)
+        video_section.addWidget(self.files)
+        self.episode_overview=label('', 'secondaryText')
+        self.episode_overview.setWordWrap(True)
+        video_section.addWidget(self.episode_overview)
+        outer.addLayout(video_section)
         outer.addLayout(metadata_info)
-        bookmark_row=QHBoxLayout();self.bookmark_heading=label('时间点书签 · 双击跳转','subtitle');bookmark_row.addWidget(self.bookmark_heading,1)
-        self.add_bookmark_action=ActionButton('添加时间点书签','bookmark',self.add_bookmark);self.add_bookmark_action.setVisible(bool(w['files']));bookmark_row.addWidget(self.add_bookmark_action);outer.addLayout(bookmark_row)
-        self.bookmark_empty=label('还没有时间点书签，可在此添加，或播放时点击“书签”。','subtitle');self.bookmark_empty.setWordWrap(True);outer.addWidget(self.bookmark_empty)
-        self.bookmark_list=QListWidget();self.bookmark_list.setIconSize(QSize(144,81));self.bookmark_list.setMaximumHeight(260);outer.addWidget(self.bookmark_list)
+        bookmarks = QVBoxLayout()
+        bookmarks.setSpacing(theme_tokens.SPACE_12)
+        bookmark_row=QHBoxLayout();self.bookmark_heading=label('时间点书签','detailSectionTitle');self.bookmark_heading.setToolTip('双击书签跳转');bookmark_row.addWidget(self.bookmark_heading,1)
+        self.add_bookmark_action=ActionButton('添加时间点书签','bookmark',self.add_bookmark);self.add_bookmark_action.setVisible(bool(w['files']));bookmark_row.addWidget(self.add_bookmark_action);bookmarks.addLayout(bookmark_row)
+        self.bookmark_empty=label('还没有时间点书签，可在此添加，或播放时点击“书签”。','insetHint');self.bookmark_empty.setWordWrap(True);bookmarks.addWidget(self.bookmark_empty)
+        self.bookmark_list=QListWidget();self.bookmark_list.setIconSize(QSize(144,81));self.bookmark_list.setMaximumHeight(260);bookmarks.addWidget(self.bookmark_list)
+        outer.addLayout(bookmarks)
         self.bookmark_list.itemDoubleClicked.connect(lambda row:window.play_file(row.data(Qt.ItemDataRole.UserRole)));self.refresh_bookmarks()
-        self.files.setFixedHeight(min(200,max(56,len(w['files'])*44+12)))
+        self.files.setFixedHeight(min(3, max(1, len(w['files']))) * theme_tokens.FILE_ROW_HEIGHT)
         self.files.setVisible(bool(w['files']))
         self.files_heading.setVisible(bool(w['files']))
-        self.episode_overview=label('')
-        self.episode_overview.setWordWrap(True)
-        outer.addWidget(self.episode_overview)
+        self.episode_overview.hide()
         self.files.itemClicked.connect(self.select_episode)
         self.files.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.files.customContextMenuRequested.connect(self.episode_menu)
-        sources = QVBoxLayout()
+        self.files.moreRequested.connect(self.episode_menu)
+        sources = DetailSection('资料来源')
+        cover_choice = ActionButton('选择海报/缩略图', 'grid', self.choose_artwork)
+        cover_choice.setProperty('detailSectionAction', True)
+        sources.header.addWidget(cover_choice)
         for source in w['sources']:
+            score = f"{source['rating']:.1f}" if source['rating'] is not None else '未知'
             if source['plugin'] == 'local-nfo':
-                sources.addWidget(label(f"本地 NFO · 来源评分 {source['rating'] if source['rating'] is not None else '未知'}"))
+                sources.body.addWidget(label(f'本地 NFO · 来源评分 {score}', 'detailSecondaryText'))
                 continue
-            title = f"{source['site']} · {source['source_id']} · 来源评分 {source['rating'] if source['rating'] is not None else '未知'}"
-            control = button(title + '  ↗', lambda checked=False, url=source['url']: self.open_source(url))
+            title = f"{source['site']} · {source['source_id']} · 来源评分 {score}"
+            control = ActionButton(title + '  ↗', 'library', lambda checked=False, url=source['url']: self.open_source(url))
+            control.setProperty('detailSourceLink', True)
             control.setToolTip(f"默认使用无痕 / 隐私窗口\n{source['url']}\n元数据更新：{source['updated']}\n站点收录：{source['site_added'] or '未知'}")
-            sources.addWidget(control)
+            sources.body.addWidget(control, alignment=Qt.AlignmentFlag.AlignLeft)
+        if w['metadata'].get('released'):
+            sources.body.addWidget(label('上映 / 首播 · '+str(w['metadata']['released']), 'detailSecondaryText'))
         if w['discovered']:
-            sources.addWidget(label('首次发现：' + w['discovered'], 'subtitle'))
-        outer.addLayout(sources)
+            sources.body.addWidget(label('首次发现：' + w['discovered'], 'detailSecondaryText'))
+        if not sources.body.count():
+            sources.body.addWidget(label('暂无资料来源', 'detailSecondaryText'))
+        outer.addWidget(sources)
         from .artwork import still_paths
-        # The section is always part of the layout, even if an episode or refresh supplies images later.
-        self.gallery_heading=label('剧照','sectionTitle')
-        outer.addWidget(self.gallery_heading)
+        gallery = DetailSection('剧照')
+        self.gallery_heading = gallery.heading
         self.still_gallery = StillGallery()
         self.still_gallery.setViewMode(QListWidget.ViewMode.IconMode)
         self.still_gallery.setFlow(QListWidget.Flow.LeftToRight)
@@ -754,62 +1058,90 @@ class Details(QWidget):
         still_width=self.library.setting('thumbnail_width',280)+8
         still_height=round(still_width*9/16)
         self.still_gallery.setIconSize(QSize(still_width,still_height))
-        self.still_gallery.setGridSize(QSize(still_width+20,still_height+30))
+        self.still_gallery.setGridSize(QSize(still_width+theme_tokens.SPACE_32,still_height+theme_tokens.SPACE_24))
         self.still_gallery.setResizeMode(QListWidget.ResizeMode.Adjust)
-        self.still_gallery.setFixedHeight(still_height+56)
+        self.still_gallery.setFixedHeight(still_height+theme_tokens.SPACE_32)
+        self.still_gallery.setMouseTracking(True)
+        self.still_gallery.setFrameShape(QFrame.Shape.NoFrame)
+        self.still_gallery.setItemDelegate(StillPreviewDelegate(self.still_gallery))
         self.still_gallery.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.still_gallery.horizontalScrollBar().valueChanged.connect(self.render_artwork)
-        outer.addWidget(self.still_gallery)
+        gallery.body.addWidget(self.still_gallery)
         self.still_gallery.itemClicked.connect(self.show_still)
         self.still_gallery.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.still_gallery.customContextMenuRequested.connect(self.still_artwork_menu)
-        self.set_stills(still_paths(w))
-        outer.addWidget(button('选择图片设为海报 / 缩略图…',self.choose_artwork))
+        self.gallery_empty = QWidget()
+        empty_row = QHBoxLayout(self.gallery_empty)
+        empty_row.setContentsMargins(0, 0, 0, 0)
+        empty_row.setSpacing(theme_tokens.SPACE_12)
+        symbol = label('')
+        symbol.setPixmap(icon('image', theme_tokens.TEXT_TERTIARY).pixmap(theme_tokens.SPACE_32, theme_tokens.SPACE_32))
+        empty_row.addWidget(symbol)
+        empty_text = QVBoxLayout()
+        empty_text.setSpacing(theme_tokens.SPACE_12)
+        empty_text.addWidget(label('暂无剧照','detailEmptyTitle'))
+        empty_text.addWidget(label('可从来源加载详情，或导入本地 NFO / extrafanart', 'detailSecondaryText'))
+        empty_row.addLayout(empty_text, 1)
+        self.refresh_stills = button('刷新剧照', lambda:window.refresh_source_details(self.work_id))
+        empty_row.addWidget(self.refresh_stills)
+        gallery.body.addWidget(self.gallery_empty)
         self.gallery_status=label('','subtitle')
         self.gallery_status.setWordWrap(True)
-        outer.addWidget(self.gallery_status)
-        requested=len(w['metadata'].get('stills',[]))
-        shown=self.still_gallery.count()
-        self.gallery_status.setText(f'已载入 {shown} 张剧照 · 点击放大，横向滚动查看更多' if shown else
-            '剧照尚未缓存，可点击“刷新剧照与下载资源”重试。' if requested else '暂无剧照，可从来源加载详情，或导入本地 NFO / extrafanart。')
-        self.resources_heading=label('下载资源','sectionTitle')
-        outer.addWidget(self.resources_heading)
+        gallery.body.addWidget(self.gallery_status)
+        self.set_gallery_status('')
+        self.set_stills(still_paths(w))
+        outer.addWidget(gallery)
+        resources = DetailSection('下载资源')
+        self.resources_heading = resources.heading
         from .downloads import download_folder
         film_download=w['kind'] in {'movie','series','vr'}
-        self.download_directory_label=label('保存位置：'+str(download_folder(self.library,self.work_id)) if film_download else '')
-        self.download_directory_label.setWordWrap(True)
-        outer.addWidget(self.download_directory_label)
-        directory_actions=QHBoxLayout()
+        self.download_directory_label = QLineEdit(str(download_folder(self.library,self.work_id)) if film_download else '')
+        self.download_directory_label.setObjectName('detailDownloadPath')
+        self.download_directory_label.setReadOnly(True)
+        self.download_directory_label.setFixedHeight(theme_tokens.CONTROL_HEIGHT)
+        path_row = QHBoxLayout()
+        path_row.setSpacing(theme_tokens.SPACE_12)
+        path_label = label('保存位置','detailSecondaryText')
+        path_label.setBuddy(self.download_directory_label)
+        path_row.addWidget(path_label)
+        path_row.addWidget(self.download_directory_label, 1)
+        path_row.addWidget(ActionButton('复制', 'copy', self.copy_download_folder).icon_only('复制下载路径'))
+        path_row.addWidget(ActionButton('打开所在文件夹', 'folder', self.open_download_folder).icon_only())
+        resources.body.addLayout(path_row)
         download_options=ActionButton('下载选项','more');download_menu=QMenu(download_options)
         download_menu.addAction('更改本片下载目录…',self.choose_download_folder)
         download_menu.addAction('恢复分类默认目录',self.reset_download_folder)
         download_menu.addSeparator();download_menu.addAction('检查下载文件并入库',self.import_downloads)
-        download_options.setMenu(download_menu);directory_actions.addWidget(download_options);directory_actions.addStretch()
-        outer.addLayout(directory_actions)
-        self.download_directory_label.setVisible(film_download);download_options.setVisible(film_download);self.resources_heading.setVisible(film_download)
+        download_options.setMenu(download_menu)
+        download_options.setProperty('detailSectionAction', True)
+        resources.header.addWidget(download_options)
         self.resource_buttons=[]
         for entry in w['metadata'].get('download_url',[]):
             method=entry.get('method',w['metadata'].get('download_method'))
             text=entry.get('description') or ('磁力下载' if method=='magnet' else '直接下载')
             control=button(('磁力 · ' if method=='magnet' else '直链 · ')+text,
                            lambda checked=False,entry=entry:self.start_download(entry))
-            control.setObjectName('resourceAction');control.setIcon(icon('folder'));self.resource_buttons.append(control);outer.addWidget(control)
+            control.setObjectName('resourceAction');control.setIcon(icon('folder'));self.resource_buttons.append(control)
+            resources.body.addWidget(control, alignment=Qt.AlignmentFlag.AlignLeft)
         if not self.resource_buttons and film_download:
-            outer.addWidget(label('来源尚未提供下载资源；可刷新来源详情。','subtitle'))
-        self.refresh_resources=button('刷新剧照与下载资源',lambda:self.window.refresh_source_details(self.work_id))
-        outer.addWidget(self.refresh_resources);self.refresh_resources.setVisible(film_download)
-        if w['kind']=='fans':self.gallery_status.hide()
+            resources.body.addWidget(label('来源尚未提供下载资源','subtitle'))
+        self.refresh_resources=button('刷新剧照与下载资源',lambda:window.refresh_source_details(self.work_id))
+        self.refresh_resources.setIcon(icon('refresh'))
+        resources.body.addWidget(self.refresh_resources, alignment=Qt.AlignmentFlag.AlignRight)
+        resources.setVisible(film_download)
+        self.refresh_resources.setVisible(film_download)
+        self.resources_heading.setVisible(film_download)
+        outer.addWidget(resources)
         if not self.work['files']:
-            outer.addWidget(label('此影片尚未入库。查看剧照和下载资源无需先导入视频。','subtitle'))
-        bottom = QHBoxLayout()
-        bottom.addStretch()
-        bottom.addWidget(button('返回上一页', self.accept))
-        outer.addLayout(bottom)
+            outer.addWidget(label('此影片尚未入库。查看剧照和下载资源无需先导入视频。','insetHint'))
+        for shortcut in ('Alt+Left', 'Esc'):
+            QShortcut(QKeySequence(shortcut), self, activated=self.accept)
         from .images import image_cache
         image_cache().changed.connect(self.render_artwork)
         for text in self.findChildren(QLabel):
             if text is not self.poster:
-                text.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse | Qt.TextInteractionFlag.TextSelectableByKeyboard)
+                text.setTextInteractionFlags(text.textInteractionFlags() | Qt.TextInteractionFlag.TextSelectableByMouse |
+                                             Qt.TextInteractionFlag.TextSelectableByKeyboard)
         self.render_artwork()
 
     def scoped_work(self):
@@ -840,11 +1172,10 @@ class Details(QWidget):
         poster_key=(image.cacheKey(),self.poster.width(),self.poster.height())
         if not image.isNull() and getattr(self,'_poster_key',None)!=poster_key:
             self.poster.setPixmap(image.scaled(self.poster.size(),Qt.AspectRatioMode.KeepAspectRatio,Qt.TransformationMode.SmoothTransformation));self._poster_key=poster_key
-        for path in self.backdrop_paths:
-            image=cache.request(path,QSize(1400,800))
-            if not image.isNull() and image.width()>image.height():
-                if self.backdrop.cacheKey()!=image.cacheKey():self.backdrop=image;self.update(QRect(0,0,self.width(),500))
-                break
+        backdrop = cache.request(self.backdrop_path, QSize(420, 630))
+        if self.backdrop.cacheKey() != backdrop.cacheKey():
+            self.backdrop = backdrop
+            self.update(QRect(0, 0, self.width(), self.hero.geometry().bottom() + 1))
         visible=self.still_gallery.viewport().rect();near=visible.adjusted(-visible.width(),0,visible.width(),0)
         for index in range(self.still_gallery.count()):
             item=self.still_gallery.item(index)
@@ -925,18 +1256,24 @@ class Details(QWidget):
         for path in dict.fromkeys(paths):
             item=QListWidgetItem(f'{prefix} {self.still_gallery.count()+1}')
             item.setData(Qt.ItemDataRole.UserRole,path)
+            item.setToolTip(item.text() + ' · 点击查看大图')
             self.still_gallery.addItem(item)
         visible=bool(self.still_gallery.count())
-        self.gallery_heading.setVisible(visible)
         self.still_gallery.setVisible(visible)
-        if hasattr(self,'poster_path'):self.render_artwork()
+        self.gallery_empty.setVisible(not visible)
+        if visible:self.render_artwork()
+
+    def set_gallery_status(self, message):
+        self.gallery_status.setText(message)
+        self.gallery_status.setVisible(bool(message))
 
     def select_episode(self, item):
         from .artwork import still_paths
         file=item.data(Qt.ItemDataRole.UserRole)
         self.episode_overview.setText(file.get('overview',''))
+        self.episode_overview.setVisible(bool(self.episode_overview.text()))
         self.set_stills(file.get('stills') or still_paths(self.work),'单集剧照' if file.get('stills') else '剧照')
-        self.gallery_status.setText(f'已载入 {self.still_gallery.count()} 张剧照 · 点击放大' if self.still_gallery.count() else '此集暂无可显示的剧照。')
+        self.set_gallery_status('')
 
     def show_still(self, item):
         self.fullscreen_stills(item)
@@ -947,11 +1284,23 @@ class Details(QWidget):
         path=existing_directory(self,'选择此作品的下载目录',str(download_folder(self.library,self.work_id)))
         if path:
             directory=set_download_folder(self.library,self.work_id,path)
-            self.download_directory_label.setText('保存位置：'+directory)
+            self.download_directory_label.setText(directory)
 
     def reset_download_folder(self):
         from .downloads import set_download_folder
-        self.download_directory_label.setText('保存位置：'+set_download_folder(self.library,self.work_id,''))
+        self.download_directory_label.setText(set_download_folder(self.library,self.work_id,''))
+
+    def copy_download_folder(self):
+        QApplication.clipboard().setText(self.download_directory_label.text())
+        self.window.status.setText('已复制下载路径')
+
+    def open_download_folder(self):
+        directory = Path(self.download_directory_label.text())
+        if not directory.is_dir():
+            self.window.status.setText('下载目录尚未创建或不可访问')
+            return
+        if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(directory))):
+            self.window.status.setText('无法打开下载目录')
 
     def download_selection(self, *, external=False):
         from .downloads import download_choices, download_target, external_download_target
@@ -1003,7 +1352,7 @@ class Details(QWidget):
                     message+='\n'+result['message']+' 已复制目录路径。'
                 message+='\n外部下载完成后，点击“检查下载文件并入库”。'
                 if self.window.detail_page is not None and self.window.detail_page.work_id==work_id:
-                    self.window.detail_page.gallery_status.setText(message)
+                    self.window.detail_page.set_gallery_status(message)
                 self.window.status.setText('磁力下载任务已交给外部工具')
             self.window.run_job('启动磁力下载器',lambda lib,p:launch_magnet(lib,work_id,index,expected_url=entry['url'],**target),launched)
         else:
@@ -1019,35 +1368,33 @@ class Details(QWidget):
             self.close()
 
     def resizeEvent(self,event):
-        available=self.width()-48
+        available=self.width()-theme_tokens.SPACE_24 * 2
         stacked=available<610
         self.header_layout.setDirection(QBoxLayout.Direction.TopToBottom if stacked else QBoxLayout.Direction.LeftToRight)
-        width=min(150 if stacked else 210,max(120,round(available*.26)),self.library.setting('poster_width',190)+20)
+        width=min(150 if stacked else theme_tokens.DETAIL_POSTER_WIDTH,max(120,round(available*.26)),
+                  self.library.setting('poster_width',theme_tokens.POSTER_WIDTH)+theme_tokens.SPACE_16)
         if self.poster.width()!=width:self.poster.setFixedSize(width,round(width*1.5))
         super().resizeEvent(event)
 
     def paintEvent(self, event):
         super().paintEvent(event)
         painter = QPainter(self)
-        painter.fillRect(self.rect(), QColor('#101010'))
+        painter.fillRect(self.rect(), QColor(theme_tokens.BASE))
         if not self.backdrop.isNull():
-            area = QRect(0, 0, self.width(), min(500, self.height()))
-            painter.save()
-            painter.setClipRect(area)
-            key=(self.backdrop.cacheKey(),area.width(),area.height())
-            if getattr(self,'_backdrop_key',None)!=key:
-                ratio=area.width()/max(1,area.height());width=self.backdrop.width();height=self.backdrop.height()
-                crop_width=min(width,max(1,round(height*ratio)));crop_height=min(height,max(1,round(width/ratio)))
-                cropped=self.backdrop.copy((width-crop_width)//2,(height-crop_height)//2,crop_width,crop_height)
-                self._backdrop_image=cropped.scaled(area.size(),Qt.AspectRatioMode.IgnoreAspectRatio,Qt.TransformationMode.SmoothTransformation);self._backdrop_key=key
-            image=self._backdrop_image
-            painter.drawPixmap((area.width()-image.width())//2, (area.height()-image.height())//2, image)
-            painter.fillRect(area, QColor(0, 0, 0, 165))
-            fade = QLinearGradient(0, 100, 0, area.height())
-            fade.setColorAt(0, QColor(16,16,16,0))
-            fade.setColorAt(1, QColor('#101010'))
-            painter.fillRect(area, fade)
-            painter.restore()
+            size = QSize(self.width(), max(1, min(self.height(), self.hero.geometry().bottom() + 1)))
+            text_left = self.hero_text.mapTo(self, QPoint()).x()
+            key = (self.backdrop.cacheKey(), size.width(), size.height(), text_left)
+            if getattr(self, '_backdrop_key', None) != key:
+                self._backdrop_image = detail_backdrop(self.backdrop, size, text_left)
+                self._backdrop_key = key
+            painter.drawPixmap(0, 0, self._backdrop_image)
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.BackButton:
+            self.accept()
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
 
     def choose_rating(self):
         menu=QMenu(self.rating_action)
@@ -1061,8 +1408,19 @@ class Details(QWidget):
         self.work=self.scoped_work()
         self.favorite_action.setChecked(bool(self.work['favorite']));self.favorite_action.setText('已收藏' if self.work['favorite'] else '收藏')
         self.watchlist_action.setChecked(bool(self.work['watchlist']));self.watchlist_action.setText('已想看' if self.work['watchlist'] else '想看')
-        self.rating_action.setText(f"{self.work['rating']} 分" if self.work['rating'] else '评分')
+        self.sync_rating_action()
         self.dislike_action.setChecked(bool(self.work['disliked']))
+
+    def sync_rating_action(self):
+        score = self.work['rating']
+        rated = score is not None
+        control = self.rating_action
+        control.setText(f'{score} 分' if rated else '评分')
+        control.setIcon(icon('star', theme_tokens.ACCENT_TEXT if rated else theme_tokens.TEXT_SECONDARY, rated))
+        if control.property('rated') != rated:
+            control.setProperty('rated', rated)
+            control.style().unpolish(control)
+            control.style().polish(control)
 
     def personal(self, **fields):
         try:self.library.update_personal(self.work_id,**fields)
@@ -1275,13 +1633,32 @@ class Details(QWidget):
         if not item:return
         file=item.data(Qt.ItemDataRole.UserRole)
         menu=QMenu(self)
-        menu.addAction('在系统文件夹中显示',lambda:self.window.reveal_file_path(file['path']))
+        menu.addAction(icon('play'), '播放', lambda: self.window.play_file(file))
+        menu.addAction(icon('check'), '标为已看', lambda: self.set_watched('completed', file))
+        menu.addAction('重置进度', lambda: self.set_watched('unwatched', file))
+        menu.addSeparator()
+        menu.addAction('打开所在文件夹',lambda:self.window.reveal_file_path(file['path']))
+        menu.addAction('复制路径', lambda: QApplication.clipboard().setText(file['path']))
+        menu.addSeparator()
         menu.addAction('移除此集的媒体库记录（保留文件）',lambda:self.remove_episode_records([file['id']]))
         if file.get('season') is not None:
             season=file['season']
             menu.addAction(f'移除第 {season} 季的全部记录（保留文件）' if season else '移除特别篇的全部记录（保留文件）',
                            lambda:self.remove_episode_records([f['id'] for f in self.work['files'] if f['season']==season]))
-        menu.exec(self.files.mapToGlobal(position))
+        menu.exec(self.files.viewport().mapToGlobal(position))
+
+    def set_watched(self, state, file=None):
+        if state == 'unwatched':
+            target = Path(file['path']).name if file else self.work['title']
+            answer = QMessageBox.question(self, '重置播放进度', f'要重置「{target}」的播放进度吗？',
+                                          QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+                                          QMessageBox.StandardButton.Cancel)
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+        self.library.set_watched(self.work_id, state, file['id'] if file else None,
+                                 media_library_id=self.media_library_id)
+        self.window.reload_details(self.work_id)
+        self.window.refresh()
 
     def selected_episode_ids(self,whole_season=False):
         selected=[item.data(Qt.ItemDataRole.UserRole) for item in self.files.selectedItems() if not item.isHidden()]
@@ -1356,7 +1733,7 @@ class MainWindow(QMainWindow):
         self.lan_server = desktop_client.lan_server if desktop_client is not None else None
         self.setWindowTitle('Lumen · 私人光影库')
         self.resize(1400, 900)
-        self.setMinimumSize(1024, 700)
+        self.setMinimumSize(1024, 640)
         self.setStyleSheet(STYLE)
         self.setAcceptDrops(True)
         self._auxiliary_jobs=set()
@@ -1386,64 +1763,67 @@ class MainWindow(QMainWindow):
         root.setSpacing(0)
         header = QFrame()
         header.setObjectName('header')
-        header.setFixedHeight(68)
+        header.setFixedHeight(theme_tokens.HEADER_HEIGHT)
         header_layout = QHBoxLayout(header)
-        header_layout.setContentsMargins(20, 8, 26, 8)
-        self.drawer = QScrollArea();self.drawer.setWidgetResizable(True);self.drawer.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.drawer.setObjectName('sidebar');self.drawer.setFixedWidth(180)
-        drawer_content=QWidget();self.drawer.setWidget(drawer_content)
-        menu_button = button('☰', lambda: self.drawer.setVisible(not self.drawer.isVisible()))
-        menu_button.setObjectName('headerButton')
-        menu_button.setToolTip('媒体库与工具')
-        header_layout.addWidget(menu_button)
+        header_layout.setContentsMargins(theme_tokens.HEADER_LEFT_INSET, 0, theme_tokens.SPACE_24, 0)
+        header_layout.setSpacing(theme_tokens.SPACE_12)
+        self.drawer = Sidebar()
+        menu_button = ActionButton('展开或折叠侧栏', 'menu', self.toggle_sidebar).icon_only()
+        menu_button.setObjectName('sidebarToggle')
+        brand_row = QHBoxLayout()
+        brand_row.setSpacing(theme_tokens.NAV_TEXT_START - theme_tokens.HEADER_LEFT_INSET - theme_tokens.CONTROL_HEIGHT)
+        brand_row.addWidget(menu_button)
+        brand_row.addWidget(label('Lumen', 'brand'))
+        header_layout.addLayout(brand_row)
         self.navigation_back=ActionButton('返回上一页','back',self.back_navigation).icon_only()
         self.navigation_back.hide();header_layout.addWidget(self.navigation_back)
-        header_layout.addWidget(label('Lumen', 'brand'))
         header_layout.addStretch()
-        self.search = QLineEdit()
-        self.search.setPlaceholderText('搜索媒体库')
-        self.search.setClearButtonEnabled(True)
-        self.search.setMaximumWidth(240)
-        self.search.returnPressed.connect(self.search_all)
-        header_layout.addWidget(self.search)
-        for title,caption,symbol,callback in [('电脑播放队列','队列','play',self.show_queue),('任务中心','任务','check',self.show_tasks),('媒体管理','管理','folder',self.media_management)]:
+        self.header_search = HeaderSearch(self.search_all)
+        self.search = self.header_search.field
+        self.search_shortcut = QShortcut(QKeySequence('Ctrl+K'), self, activated=self.header_search.focus_search)
+        header_layout.addWidget(self.header_search, 2)
+        for title,caption,symbol,callback in [('电脑播放队列','队列','playlist',self.show_queue),('任务中心','任务','tasks',self.show_tasks)]:
             control=ActionButton(title,symbol,callback);control.setText(caption);control.setToolTip(title);header_layout.addWidget(control)
         header_layout.addWidget(ActionButton('设置','settings',self.settings).icon_only())
         root.addWidget(header)
         body = QHBoxLayout()
         body.setContentsMargins(0, 0, 0, 0)
+        body.setSpacing(0)
         root.addLayout(body, 1)
-        nav = QVBoxLayout(drawer_content);nav.setContentsMargins(6,10,6,10);nav.setSpacing(2)
-        self.nav_buttons = {}
-        def nav_item(key,title,action):
-            control=button(title,action);control.setObjectName('nav');control.setCheckable(True)
-            control.setStyleSheet('padding: 8px 12px; text-align: left;');self.nav_buttons[key]=control;nav.addWidget(control)
-        nav_item('home','首页',lambda:self.navigate('home'))
-        nav.addWidget(label('媒体库','eyebrow'))
-        for key,title in KINDS.items():nav_item(key,title,lambda checked=False,key=key:self.navigate(key))
-        nav_item('actors','女演员',self.open_actresses)
-        nav_item('discover','影片发现',lambda:self.navigate('discover'))
-        nav.addWidget(label('我的','eyebrow'))
-        nav_item('favorites','收藏',self.open_favorites)
-        nav_item('watchlist','想看',self.open_watchlist)
-        nav_item('lists','智能片单',self.load_list)
-        nav_item('stats','历史与统计',lambda:self.navigate('stats'))
-        nav.addStretch()
-        nav.addWidget(label('管理','eyebrow'))
-        nav.addWidget(button('媒体库管理',lambda:self.media_management('libraries')))
-        nav.addWidget(button('媒体管理',self.media_management))
-        nav.addWidget(button('任务中心',self.show_tasks))
+        self.nav_buttons = self.drawer.buttons
+        nav_item = self.drawer.add_entry
+        nav_item('home','首页','home',lambda:self.navigate('home'))
+        self.drawer.add_group('媒体库')
+        kind_icons = dict(movie='movie', series='series', vr='vr', fans='fans', other='video')
+        for key, title in KINDS.items():
+            nav_item(key,title,kind_icons[key],lambda checked=False,key=key:self.navigate(key))
+        nav_item('actors','女演员','people',self.open_actresses)
+        nav_item('discover','影片发现','compass',lambda:self.navigate('discover'))
+        self.drawer.add_group('我的')
+        nav_item('favorites','收藏','heart',self.open_favorites)
+        nav_item('watchlist','想看','bookmark',self.open_watchlist)
+        nav_item('lists','智能片单','playlist',self.load_list)
+        nav_item('stats','历史与统计','stats',lambda:self.navigate('stats'))
+        self.drawer.navigation.addStretch()
+        self.drawer.add_group('管理')
+        nav_item('libraryManager','媒体库管理','library',lambda:self.media_management('libraries'),selectable=False)
+        nav_item('mediaManager','媒体管理','folder',self.media_management,selectable=False)
+        nav_item('taskManager','任务中心','tasks',self.show_tasks,selectable=False)
         body.addWidget(self.drawer)
         self.pages = QStackedWidget()
         self.browse_page = QWidget()
+        self.browse_page.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         self.pages.addWidget(self.browse_page)
         self.detail_page = None
         self.details_scroll = None
         body.addWidget(self.pages, 1)
         main = QVBoxLayout(self.browse_page)
-        main.setContentsMargins(24, 16, 24, 12)
+        self.browse_layout = main
+        main.setContentsMargins(theme_tokens.SPACE_24, theme_tokens.SPACE_16,
+                               theme_tokens.SPACE_24, theme_tokens.SPACE_12)
         main.setSpacing(10)
         tools_row = QHBoxLayout()
+        self.browse_tools = tools_row
         self.import_control = ActionButton('添加媒体','plus',self.import_dialog)
         self.filter_control = ActionButton('筛选','filter',self.filter_dialog)
         self.heading = ElidedLabel();self.heading.setObjectName('heading');self.heading.setFixedHeight(44)
@@ -1467,26 +1847,43 @@ class MainWindow(QMainWindow):
         from .home import HomePage
         self.home_page = HomePage(self)
         self.home_page.hide()
-        self.toolbar = FlowLayout(spacing=8)
-        self.shuffle_action=ActionButton('随机播放','shuffle',self.shuffle);self.toolbar.addWidget(self.shuffle_action)
-        lists=ActionButton('片单','bookmark');list_menu=QMenu(lists);list_menu.addAction('保存当前筛选为片单…',self.save_list);list_menu.addAction('打开片单…',self.load_list);lists.setMenu(list_menu);self.toolbar.addWidget(lists)
-        self.toolbar.addWidget(button('打开智能片单', self.load_list))
-        self.toolbar.addWidget(button('刷新新片', self.discover))
-        self.view_mode = QComboBox()
-        self.view_mode.addItem('海报', 'poster')
-        self.view_mode.addItem('缩略图', 'thumbnail')
-        self.view_mode.setCurrentIndex(max(0, self.view_mode.findData(self.library.setting('view_mode', 'poster'))))
+        self.toolbar = CatalogToolbar()
+        self.view_mode = ViewMode(self.library.setting('view_mode', 'poster'))
         self.view_mode.currentIndexChanged.connect(self.change_view_mode)
         self.toolbar.addWidget(self.view_mode)
-        self.list_more=ActionButton('更多','more');self.list_menu=QMenu(self.list_more);self.list_more.setMenu(self.list_menu)
-        self.artwork_size_action=self.list_menu.addAction('全局显示大小…',self.choose_artwork_sizes)
         self.catalog_sort=QComboBox()
+        self.catalog_sort.setAccessibleName('排序字段')
         for text,key in [('入库时间','added'),('名称','title'),('年份','year'),('个人评分','rating'),('时长','duration')]:self.catalog_sort.addItem(text,key)
         self.catalog_sort.setCurrentIndex(max(0,self.catalog_sort.findData(self.library.setting('catalog_sort','added'))))
         self.catalog_sort.currentIndexChanged.connect(self.change_catalog_sort);self.toolbar.addWidget(self.catalog_sort)
-        self.catalog_direction=QPushButton('降序' if self.library.setting('catalog_descending',True) else '升序')
+        self.catalog_direction=QPushButton()
         self.catalog_direction.clicked.connect(self.flip_catalog_sort);self.toolbar.addWidget(self.catalog_direction)
-        self.batch_select=QPushButton('多选');self.batch_select.setCheckable(True);self.batch_select.toggled.connect(self.select_catalog_mode);self.toolbar.addWidget(self.batch_select)
+        self.catalog_size = QSlider(Qt.Orientation.Horizontal)
+        self.catalog_size.setAccessibleName('卡片显示大小')
+        self.catalog_size.setFixedSize(theme_tokens.CATALOG_SIZE_WIDTH, theme_tokens.CONTROL_HEIGHT)
+        self.catalog_size.setTracking(False)
+        self.catalog_size.valueChanged.connect(self.change_catalog_size)
+        self.catalog_size_control = QWidget()
+        size_row = QHBoxLayout(self.catalog_size_control)
+        size_row.setContentsMargins(0, 0, 0, 0)
+        size_row.setSpacing(theme_tokens.SPACE_8)
+        size_row.addWidget(label('大小', 'subtitle'))
+        size_row.addWidget(self.catalog_size)
+        self.toolbar.addWidget(self.catalog_size_control)
+        self.catalog_filter = ActionButton('筛选', 'filter', self.filter_dialog)
+        self.toolbar.add_action(self.catalog_filter)
+        self.batch_select=QPushButton('多选');self.batch_select.setCheckable(True);self.batch_select.toggled.connect(self.select_catalog_mode);self.toolbar.add_action(self.batch_select)
+        self.shuffle_action = ActionButton('随机播放', 'shuffle', self.shuffle)
+        self.toolbar.add_action(self.shuffle_action)
+        self.discover_refresh = ActionButton('刷新新片', 'refresh', self.discover)
+        self.toolbar.add_action(self.discover_refresh)
+        self.list_more = ActionButton('更多', 'more')
+        self.list_menu = QMenu(self.list_more)
+        self.list_more.setMenu(self.list_menu)
+        self.list_menu.addAction('打开智能片单…', self.load_list)
+        self.list_menu.addAction('保存当前筛选为片单…', self.save_list)
+        self.list_menu.addSeparator()
+        self.artwork_size_action = self.list_menu.addAction('全局显示大小…', self.choose_artwork_sizes)
         from .catalog_ui import batch_menu,relocate
         self.batch_action=button('批量操作',lambda:batch_menu(self))
         self.relocate_action=self.list_menu.addAction('修复当前分类路径…',lambda:relocate(self))
@@ -1504,7 +1901,7 @@ class MainWindow(QMainWindow):
         self.toolbar.addWidget(self.actor_photo_action)
         self.actor_batch_action=button('批量获取头像…',self.batch_actor_photos)
         self.toolbar.addWidget(self.actor_batch_action)
-        self.toolbar.addWidget(self.list_more)
+        self.toolbar.add_action(self.list_more)
         self.source_filter = QComboBox()
         self.category_filter = QComboBox()
         self.category_filter.addItem('全部分类', '')
@@ -1512,8 +1909,8 @@ class MainWindow(QMainWindow):
         self.discovery_panel=DiscoveryPanel(self)
         main.addWidget(self.discovery_panel)
         main.addLayout(self.toolbar)
-        self.batch_bar=QWidget();batch_layout=FlowLayout(self.batch_bar,spacing=8)
-        self.batch_count=label('已选 0 部');batch_layout.addWidget(self.batch_count);batch_layout.addWidget(self.batch_action)
+        self.batch_bar=QWidget();batch_layout=FlowLayout(self.batch_bar,spacing=theme_tokens.SPACE_8)
+        self.batch_count=label('已选 0 部','selectionCount');batch_layout.addWidget(self.batch_count);batch_layout.addWidget(self.batch_action)
         self.batch_export=button('导出选中影片 NFO…',self.export_selected_nfo);batch_layout.addWidget(self.batch_export)
         batch_layout.addWidget(button('退出多选',lambda:self.batch_select.setChecked(False)))
         self.batch_bar.hide();main.addWidget(self.batch_bar)
@@ -1523,7 +1920,7 @@ class MainWindow(QMainWindow):
         self.tree.setHeaderLabel('文件夹')
         self.tree.itemClicked.connect(self.folder_selected)
         self.splitter.addWidget(self.tree)
-        self.cards = PosterList(self.play_work)
+        self.cards = CatalogPosters(self.play_work)
         self.cards.favoriteRequested.connect(self.toggle_favorite)
         self.cards.actorPortraitDropped.connect(self.replace_actor_portrait)
         self.cards.watchlistRequested.connect(lambda work_id:self.toggle_card_personal(work_id,'watchlist'))
@@ -1531,7 +1928,8 @@ class MainWindow(QMainWindow):
         self.cards.setViewMode(QListWidget.ViewMode.IconMode)
         self.cards.setResizeMode(QListWidget.ResizeMode.Adjust)
         self.cards.setMovement(QListWidget.Movement.Static)
-        self.cards.setSpacing(4)
+        self.cards.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.cards.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
         self.cards.setMouseTracking(True)
         self.cards.setUniformItemSizes(True)
         self.cards.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
@@ -1551,27 +1949,44 @@ class MainWindow(QMainWindow):
         self.stats_scroll.setWidgetResizable(True)
         self.stats_widget = QWidget()
         self.stats_layout = QVBoxLayout(self.stats_widget)
+        self.stats_layout.setContentsMargins(theme_tokens.SPACE_8, theme_tokens.SPACE_12, theme_tokens.SPACE_8, theme_tokens.SPACE_24)
+        self.stats_layout.setSpacing(theme_tokens.SPACE_12)
         self.stats_scroll.setWidget(self.stats_widget)
         main.addWidget(self.stats_scroll, 1)
-        self.empty = label('')
-        self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.empty.setWordWrap(True)
-        main.addWidget(self.empty, 1)
-        self.job_area=QWidget();self.job_area.setFixedHeight(40);self.job_area.hide()
-        job_row=QHBoxLayout(self.job_area);job_row.setContentsMargins(42,0,42,0);job_row.setSpacing(12)
-        self.job_progress = QProgressBar();self.job_progress.setFixedHeight(8);self.job_progress.setTextVisible(False);self.job_progress.setMinimumWidth(0)
-        self.job_progress.hide()
-        job_row.addWidget(self.job_progress,1)
-        self.job_counter=ElidedLabel();self.job_counter.setFixedWidth(100);self.job_counter.hide();job_row.addWidget(self.job_counter)
-        self.cancel_job = button('停止处理队列',self.stop_jobs)
-        self.cancel_job.setFixedWidth(150);self.cancel_job.setStyleSheet('padding: 3px 10px; min-height: 22px;')
-        self.cancel_job.hide()
+        self.catalog_state = CatalogState()
+        self.catalog_state.hide()
+        main.addWidget(self.catalog_state, 1)
+        self.status_row = QHBoxLayout()
+        self.status_row.setContentsMargins(self.drawer.width() + theme_tokens.SPACE_24,
+                                           0, theme_tokens.SPACE_24, 0)
+        self.status_row.setSpacing(theme_tokens.SPACE_12)
+        self.task_summary = label('就绪', 'subtitle')
+        self.status_row.addWidget(self.task_summary)
+        self.job_area = QWidget()
+        self.job_area.hide()
+        job_row = QHBoxLayout(self.job_area)
+        job_row.setContentsMargins(0, 0, 0, 0)
+        job_row.setSpacing(theme_tokens.SPACE_8)
+        self.job_progress = QProgressBar()
+        self.job_progress.setObjectName('statusProgress')
+        self.job_progress.setFixedSize(theme_tokens.TASK_PROGRESS_WIDTH, theme_tokens.SPACE_4)
+        self.job_progress.setTextVisible(False)
+        self.job_progress.setAccessibleName('后台任务进度')
+        job_row.addWidget(self.job_progress, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.cancel_job = button('停止处理队列', self.stop_jobs)
+        self.cancel_job.setObjectName('statusStop')
+        self.cancel_job.setFixedHeight(theme_tokens.SPACE_24)
         job_row.addWidget(self.cancel_job)
-        root.addWidget(self.job_area)
-        self.status = ElidedLabel('就绪');self.status.setObjectName('subtitle')
-        self.status.setContentsMargins(42,0,42,0)
-        root.addWidget(self.status)
+        self.status_row.addWidget(self.job_area)
+        self.status = ElidedLabel()
+        self.status.setObjectName('subtitle')
+        self.status_row.addWidget(self.status, 1)
+        root.addLayout(self.status_row)
+        QShortcut(QKeySequence('Ctrl+,'), self, activated=self.settings)
+        QShortcut(QKeySequence('F5'), self, activated=self.refresh)
+        QShortcut(QKeySequence('Esc'), self.browse_page, activated=lambda: self.batch_select.setChecked(False))
         self.navigate('home')
+        self.browse_page.setFocus(Qt.FocusReason.OtherFocusReason)
         config = self.library.setting('lan', {})
         if desktop_client is None and config.get('enabled'):
             try:
@@ -1683,6 +2098,7 @@ class MainWindow(QMainWindow):
             row=self.library.db.execute('SELECT payload FROM tasks WHERE id=?',(identifier,)).fetchone() if identifier else None
             if row:self.task_journal.record(identifier,'background','paused' if paused else 'running',json.loads(row['payload']))
         if not paused:self.start_queued_jobs()
+        self.update_job_status()
 
     def sync_playback_budget(self):
         if self._closing:return
@@ -1693,6 +2109,33 @@ class MainWindow(QMainWindow):
         changed=self.task_budget.playback!=bool(playing)
         self.task_budget.set_playback(playing)
         if changed:self.start_queued_jobs()
+        self.update_job_status()
+
+    def update_job_status(self):
+        active = [job for job in self.jobs
+                  if not job.paused.is_set() and not (job.background and self.task_budget.playback)]
+        count = 0 if self.jobs_paused else self.task_budget.active
+        pending = len(self.jobs) + len(self.job_queue)
+        if count:
+            summary = f'{count} 个任务进行中'
+            measures = [job.ui_progress for job in active if job.ui_progress is not None]
+            if len(measures) == count:
+                progress = round(sum(measures) / count * 100)
+                self.job_progress.setRange(0, 100)
+                self.job_progress.setValue(progress)
+                self.job_progress.setToolTip(f'{summary} · {progress}%')
+            else:
+                self.job_progress.setRange(0, 0)
+                self.job_progress.setToolTip(summary)
+        elif pending:
+            summary = f'{pending} 个任务' + ('已暂停' if self.jobs_paused else '等待中')
+        else:
+            summary = '就绪'
+        if self.task_summary.text() != summary:
+            self.task_summary.setText(summary)
+        self.job_progress.setVisible(bool(count))
+        self.cancel_job.setVisible(bool(pending))
+        self.job_area.setVisible(bool(count or pending))
 
     def job_capacity_used(self):
         return sum(not (getattr(job,'background',False) and self.task_budget.playback) for job in self.jobs)
@@ -1809,6 +2252,23 @@ class MainWindow(QMainWindow):
     def open_actresses(self):
         self.navigate('movie');self.tabs.setCurrentIndex(1);self.heading.setText('女演员');self.set_nav_selection('actors')
 
+    def toggle_sidebar(self):
+        self.drawer.toggle()
+        self.status_row.setContentsMargins(self.drawer.width()+theme_tokens.SPACE_24,0,theme_tokens.SPACE_24,0)
+
+    def open_home_shelf(self, title, index=2, kind=None):
+        self._remember_navigation()
+        self.tabs.blockSignals(True)
+        self.tabs.setCurrentIndex(index)
+        self.tabs.blockSignals(False)
+        self.subtab = index
+        self.filters = {'kinds': [kind]} if kind else {}
+        self.search.clear()
+        if index == 2:
+            self.filters.update(sort='added', descending=True)
+        self.heading.setText(title)
+        self.refresh()
+
     def set_nav_selection(self,key):
         for name,control in self.nav_buttons.items():control.setChecked(name==key)
 
@@ -1839,7 +2299,6 @@ class MainWindow(QMainWindow):
             self.discovery_panel.reset_view()
         else:self.discovery_panel.token+=1
         self.discovery_panel.setVisible(section=='discover')
-        self.search.setVisible(section!='discover')
         self.refresh()
 
     def tab_changed(self, index):
@@ -1875,18 +2334,36 @@ class MainWindow(QMainWindow):
 
     def flip_catalog_sort(self):
         value=not self.effective_filters().get('descending',True);self.library.set_setting('catalog_descending',value)
-        self.catalog_direction.setText('降序' if value else '升序');self.filters.pop('descending',None);self.refresh()
+        self.filters.pop('descending',None);self.refresh()
 
     def sync_catalog_sort(self):
         effective=self.effective_filters()
         self.catalog_sort.blockSignals(True)
         self.catalog_sort.setCurrentIndex(max(0,self.catalog_sort.findData(effective.get('sort','added'))))
         self.catalog_sort.blockSignals(False)
-        self.catalog_direction.setText('降序' if effective.get('descending',True) else '升序')
+        descending = effective.get('descending', True)
+        self.catalog_direction.setText('降序' if descending else '升序')
+        self.catalog_direction.setIcon(icon('arrow-down' if descending else 'arrow-up', theme_tokens.ACCENT_TEXT))
+        key, minimum, maximum, default = self.catalog_size_setting()
+        blocked = self.catalog_size.blockSignals(True)
+        self.catalog_size.setRange(minimum, maximum)
+        self.catalog_size.setValue(self.library.setting(key, default))
+        self.catalog_size.blockSignals(blocked)
+        self.catalog_size.setToolTip(f'卡片显示大小 · {self.catalog_size.value()} px')
+
+    def catalog_size_setting(self):
+        if self.view_mode.currentData() == 'thumbnail':
+            return 'thumbnail_width', 200, 480, theme_tokens.THUMBNAIL_WIDTH
+        return 'poster_width', 120, 300, theme_tokens.POSTER_WIDTH
+
+    def change_catalog_size(self, width):
+        key, _, _, _ = self.catalog_size_setting()
+        self.library.set_setting(key, width)
+        self.refresh()
 
     def select_catalog_mode(self,enabled):
         self.cards.setProperty('batchMode',enabled)
-        self.cards.setSelectionMode(QAbstractItemView.SelectionMode.MultiSelection if enabled else QAbstractItemView.SelectionMode.SingleSelection)
+        self.cards.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection if enabled else QAbstractItemView.SelectionMode.SingleSelection)
         self.cards.clearSelection();self.update_batch_actions()
 
     def update_batch_actions(self):
@@ -1912,7 +2389,9 @@ class MainWindow(QMainWindow):
         poster=QSpinBox();poster.setRange(120,300);poster.setSuffix(' px');poster.setValue(self.library.setting('poster_width',190))
         thumb=QSpinBox();thumb.setRange(200,480);thumb.setSuffix(' px');thumb.setValue(self.library.setting('thumbnail_width',280))
         layout.addRow('海报卡片宽度（2:3）',poster);layout.addRow('缩略图卡片宽度（16:9）',thumb)
-        layout.addRow(QLabel('应用于整个媒体库；详情封面会按可用空间缩小，保存后立即生效。'))
+        advice = label('设置卡片的基准宽度。列表会按窗口宽度重新分列，详情封面也会适应可用空间。', 'secondaryText')
+        advice.setWordWrap(True)
+        layout.addRow(advice)
         reset=button('恢复默认大小',lambda:(poster.setValue(190),thumb.setValue(280)));layout.addRow(reset)
         buttons=QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
         buttons.button(QDialogButtonBox.StandardButton.Save).setText('保存')
@@ -1964,6 +2443,13 @@ class MainWindow(QMainWindow):
                 self._browse_pending=(self._browse_epoch,request)
                 self.shuffle_action.setEnabled(False)
                 self.subtitle.setText('正在后台读取媒体库…')
+                destination = (self.section, self.subtab, self.media_library_id)
+                if self.is_catalog_page() and destination != getattr(self, '_catalog_destination', None):
+                    self.splitter.hide()
+                    self.home_page.hide()
+                    self.stats_scroll.hide()
+                    self.subtitle.show()
+                    self.catalog_state.loading(self.catalog_size_setting()[3], self.view_mode.currentData() == 'thumbnail')
                 if not self.jobs:self.status.setText('正在后台读取媒体库，页面仍可操作…')
                 self._start_browse_read()
                 return
@@ -1984,19 +2470,31 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(0,lambda:self.cards.verticalScrollBar().setValue(state['scroll']) if not self._closing and epoch==self._browse_epoch else None)
             QTimer.singleShot(0,lambda:self.home_page.verticalScrollBar().setValue(state['home_scroll']) if not self._closing and epoch==self._browse_epoch else None)
 
+    def is_catalog_page(self):
+        return self.section != 'stats' and (self.section, self.subtab) != ('home', 0)
+
     def render_browse_data(self,_data):
         self.sync_catalog_sort()
         actresses = self.section == 'movie' and self.subtab == 1
         home=self.section=='home' and self.subtab==0
-        for index in range(4):
-            self.toolbar.itemAt(index).widget().setVisible((self.section == 'discover') if index == 3 else index!=2 and self.section not in {'discover','stats'})
-        self.shuffle_action.setVisible(not actresses and self.section not in {'discover','stats'} and not home)
-        self.view_mode.setVisible(not actresses and self.section != 'stats' and not home)
-        self.artwork_size_action.setVisible(not actresses and self.section != 'stats')
-        self.list_more.setVisible(not actresses and self.section!='stats' and not home)
-        self.tabs.setVisible(self.tabs.count()>1)
-        for control in [self.catalog_sort,self.catalog_direction]:control.setVisible(not actresses and self.section not in {'stats','discover','recommend'} and not home)
-        self.batch_select.setVisible(not actresses and self.section not in {'stats','discover'} and not home)
+        discover = self.section == 'discover'
+        catalog = self.is_catalog_page()
+        edge = theme_tokens.SPACE_24
+        self.browse_layout.setContentsMargins(edge, theme_tokens.SPACE_16,
+                                              0 if home else edge, theme_tokens.SPACE_12)
+        self.browse_tools.setContentsMargins(0, 0, edge + theme_tokens.HOME_SCROLLBAR_WIDTH if home else 0, 0)
+        self.filter_control.setVisible(home)
+        self.catalog_filter.setVisible(catalog)
+        self.shuffle_action.setVisible(catalog and not actresses and not discover)
+        self.view_mode.setVisible(catalog and not actresses)
+        self.catalog_size_control.setVisible(catalog and not actresses)
+        self.artwork_size_action.setVisible(not actresses)
+        self.list_more.setVisible(catalog and not actresses)
+        self.discover_refresh.setVisible(discover)
+        self.tabs.setVisible(self.section!='home' and self.tabs.count()>1)
+        for control in (self.catalog_sort, self.catalog_direction):
+            control.setVisible(catalog and not actresses and not discover and self.section != 'recommend')
+        self.batch_select.setVisible(catalog and not actresses and not discover)
         self.update_batch_actions()
         self.relocate_action.setVisible(self.section in KINDS)
         self.actor_min.setVisible(actresses)
@@ -2005,27 +2503,26 @@ class MainWindow(QMainWindow):
         self.actor_batch_action.setVisible(actresses)
         self.cards.setProperty('actorPortraitDrop',actresses)
         self.cards.setAcceptDrops(True);self.cards.viewport().setAcceptDrops(True)
-        self.source_filter.setVisible(self.section == 'discover')
-        self.category_filter.setVisible(self.section == 'discover')
-        self.discovery_panel.setVisible(self.section=='discover')
+        self.source_filter.setVisible(discover)
+        self.category_filter.setVisible(discover)
+        self.discovery_panel.setVisible(discover)
         self.tree.setVisible(self.section == 'other')
         self.stats_scroll.setVisible(self.section == 'stats')
         self.home_page.setVisible(home)
         self.subtitle.setVisible(not home)
+        self.catalog_state.hide()
+        if not catalog:
+            self._catalog_destination = None
         if home:
             self.splitter.hide()
-            self.empty.hide()
-            self.subtitle.hide()
-            for index in range(4):
-                self.toolbar.itemAt(index).widget().hide()
             self.home_page.refresh(_data['home'],_data['recommendations'],_data.get('media_libraries'))
             self.current_items = _data['recommendations']
             return
         if self.section == 'stats':
             self.splitter.hide()
             self.render_stats(_data['stats'],_data.get('report'),_data.get('history'))
-            self.empty.hide()
             return
+        self._catalog_destination = (self.section, self.subtab, self.media_library_id)
         if actresses:
             items = _data['items']
             for a in items:
@@ -2053,11 +2550,43 @@ class MainWindow(QMainWindow):
         count=min(len(items),max(60,self.display_count) if preserve else 60)
         update_poster_items(self.cards,[self.card_data(item) for item in items[:count]],preserve)
         self.display_count=self.cards.count()
-        self.subtitle.setText(f"{len(items)} {'位女演员' if actresses else '部作品'}  ·  " + ('拖入图片到演员卡片可替换头像 · 未评分不计入均分' if actresses else '点击查看详情 · 右键快速播放'))
-        self.empty.setText('这里还没有内容\n\n拖入真实视频文件夹，或点击“导入文件夹”开始。\n影片发现需先在设置中安装并配置插件。' if not items else '')
-        self.empty.setVisible(not items)
+        self.subtitle.setText(f"{len(items)} {'位女演员' if actresses else '部作品'}")
+        self.subtitle.setToolTip('拖入图片到演员卡片可替换头像 · 未评分不计入均分' if actresses else '')
         self.splitter.setVisible(bool(items))
+        if not items:
+            self.show_catalog_empty()
         self.discovery_images.refresh_visible()
+
+    def show_catalog_empty(self):
+        filters = self.effective_filters()
+        title = self.heading.text()
+        if title == '收藏':
+            filters.pop('favorite', None)
+        elif title == '想看':
+            filters.pop('watchlist', None)
+        if 'kinds' not in self.filters:
+            filters.pop('kinds', None)
+        discover_filtered = self.section == 'discover' and (
+            self.discovery_panel.online_results() or any(self.discovery_panel.request_fields().values()))
+        if filter_tokens(filters) or discover_filtered:
+            self.catalog_state.present('search', '没有符合条件的作品', '清空筛选后可以重新浏览。',
+                                       '清空筛选', self.clear_empty_catalog_filters)
+        elif self.section == 'discover':
+            self.catalog_state.present('compass', '还没有发现的影片', '配置站点来源后，可以搜索或刷新新片。',
+                                       '安装 / 更新站点来源…', self.discovery_panel.setup_source)
+        elif title in {'收藏', '想看', '继续观看', '女演员'}:
+            self.catalog_state.present('library', f'{title}暂无内容', '')
+        else:
+            self.catalog_state.present('folder', '这里还没有内容', '拖入视频或文件夹，或点击添加媒体。',
+                                       '添加媒体', self.import_dialog)
+
+    def clear_empty_catalog_filters(self):
+        if self.section == 'discover':
+            self.discovery_panel.clear()
+            return
+        self.filters = {'favorite': True} if self.heading.text() == '收藏' else {}
+        self.search.clear()
+        self.refresh()
 
     def _start_browse_read(self):
         if self._browse_job is not None or self._browse_pending is None or self._closing:return
@@ -2075,10 +2604,14 @@ class MainWindow(QMainWindow):
             if epoch==self._browse_epoch:
                 if 'data' in outcome:
                     self.refresh(_data=outcome['data'])
-                    if self.status.text().startswith('正在后台读取媒体库'):self.status.setText('就绪')
+                    if self.status.text().startswith('正在后台读取媒体库'):self.status.setText('')
                 else:
                     self.status.setText('读取媒体库失败：'+outcome.get('error','未知错误'))
                     self.cards.setEnabled(True);self.home_page.setEnabled(True)
+                    if self.is_catalog_page() and not self.splitter.isVisibleTo(self.browse_page):
+                        self.subtitle.setText('读取媒体库失败')
+                        self.catalog_state.present('refresh', '读取媒体库失败', outcome.get('error', '未知错误'),
+                                                   '重试', self.refresh)
             self._start_browse_read()
         job.finished.connect(complete);job.start()
 
@@ -2113,6 +2646,7 @@ class MainWindow(QMainWindow):
         self.details_scroll.setWidget(self.detail_page)
         self.pages.addWidget(self.details_scroll)
         self.pages.setCurrentWidget(self.details_scroll)
+        self.navigation_back.show()
         if fetch:
             QTimer.singleShot(0,lambda:self.refresh_source_details(work_id,automatic=True))
 
@@ -2137,15 +2671,15 @@ class MainWindow(QMainWindow):
         from .artwork import detail_sources
         sources=detail_sources(self.library,work_id)
         if not sources:
-            if not automatic:self.detail_page.gallery_status.setText('没有可用的详情插件。请安装并启用此影片来源对应、支持 detail 的插件。')
+            if not automatic:self.detail_page.set_gallery_status('没有可用的详情插件。请安装并启用此影片来源对应、支持 detail 的插件。')
             return
         stamp=self.library.setting('detail_refresh:'+str(work_id),0)
         if automatic and time.time()-stamp<3600:
             return
         if any(job.isRunning() for job in self.jobs):
-            if not automatic:self.detail_page.gallery_status.setText('当前后台任务尚未结束，请稍后刷新。')
+            if not automatic:self.detail_page.set_gallery_status('当前后台任务尚未结束，请稍后刷新。')
             return
-        self.detail_page.gallery_status.setText('正在加载来源详情、剧照与下载资源…')
+        self.detail_page.set_gallery_status('正在加载来源详情、剧照与下载资源…')
         self.library.set_setting('detail_refresh:'+str(work_id),time.time())
         def fetch(library,progress):
             from .artwork import refresh_details
@@ -2155,7 +2689,7 @@ class MainWindow(QMainWindow):
                 position=self.details_scroll.verticalScrollBar().value()
                 self.open_details(work_id,fetch=False,remember=False)
                 self.details_scroll.verticalScrollBar().setValue(position)
-                if result.get('errors'):self.detail_page.gallery_status.setText('部分来源未能更新：'+'；'.join(result['errors']))
+                if result.get('errors'):self.detail_page.set_gallery_status('部分来源未能更新：'+'；'.join(result['errors']))
         self.run_job('加载剧照与下载资源',fetch,complete)
 
     def _close_details(self):
@@ -2182,7 +2716,7 @@ class MainWindow(QMainWindow):
 
     def back_navigation(self):
         if not self.navigation_history:
-            self._close_details();return
+            self._close_details();self.navigation_back.hide();return
         state=self.navigation_history.pop()
         # A normal detail -> list return keeps the actual poster widgets and selection.
         same=(self.media_library_id==state.get('media_library_id') and self.section==state['section'] and self.subtab==state['subtab'] and self.filters==state['filters'] and self.search.text()==state['search'])
@@ -2256,6 +2790,8 @@ class MainWindow(QMainWindow):
         if data.get('kind') and data['kind']!='fans':menu.addAction('从本地 NFO 补充图片…',lambda:self.import_nfo_artwork(data['id']))
         if data.get('kind'):
             menu.addAction('取消收藏' if data.get('favorite') else '收藏', lambda: self.toggle_favorite(data['id']))
+            menu.addAction('移出想看' if data.get('watchlist') else '加入想看',
+                           lambda: self.toggle_card_personal(data['id'], 'watchlist'))
         if data.get('files'):
             menu.addAction('播放 / 继续观看', lambda: self.play_work(data['id']))
             menu.addAction('在系统文件夹中显示…',lambda:self.reveal_work_file(data['id']))
@@ -2379,7 +2915,10 @@ class MainWindow(QMainWindow):
                 else:record[field]=int(value);item.setData(Qt.ItemDataRole.UserRole,record)
         if remove:
             self.current_items=[item for item in self.current_items if item.get('id')!=work_id]
-            self.subtitle.setText(f'{len(self.current_items)} 部作品');self.empty.setText('暂无符合条件的作品，可调整筛选。');self.empty.setVisible(not self.current_items)
+            self.subtitle.setText(f'{len(self.current_items)} 部作品')
+            if not self.current_items:
+                self.splitter.hide()
+                self.show_catalog_empty()
         name='收藏' if field=='favorite' else '想看'
         self.status.setText(('已加入' if value else '已移出')+name+' · '+work['title'])
 
@@ -2403,8 +2942,9 @@ class MainWindow(QMainWindow):
         for key,value,text in tokens:self.filter_flow.addWidget(chip(text,lambda checked=False,key=key,value=value:self.remove_filter(key,value),True))
         if tokens:self.filter_flow.addWidget(ActionButton('清空筛选','close',self.clear_filters))
         self.filter_chips.setVisible(bool(tokens) and self.section!='stats')
-        self.filter_control.setText('筛选'+(f' · {len(tokens)}' if tokens else ''))
-        self.filter_control.setIcon(icon('filter','#75d5ef' if tokens else '#dedee3'))
+        for control in (self.filter_control, self.catalog_filter):
+            control.setText('筛选'+(f' · {len(tokens)}' if tokens else ''))
+            control.setIcon(icon('filter', theme_tokens.ACCENT_TEXT if tokens else theme_tokens.TEXT_PRIMARY))
 
     def remove_filter(self,key,value=None):
         if key=='years':self.filters.pop('year_min',None);self.filters.pop('year_max',None)
@@ -2473,13 +3013,18 @@ class MainWindow(QMainWindow):
 
     def load_list(self):
         dialog=QDialog(self);dialog.setWindowTitle('智能片单');dialog.resize(560,420)
-        layout=QVBoxLayout(dialog);note=label('片单保存筛选条件，媒体库更新后会自动显示符合条件的影片。');note.setWordWrap(True);layout.addWidget(note)
+        layout=QVBoxLayout(dialog)
+        layout.setContentsMargins(theme_tokens.SPACE_24, theme_tokens.SPACE_24, theme_tokens.SPACE_24, theme_tokens.SPACE_24)
+        layout.setSpacing(theme_tokens.SPACE_12)
+        layout.addWidget(label('智能片单', 'panelTitle'))
+        note=label('片单保存筛选条件，媒体库更新后会自动显示符合条件的影片。','secondaryText');note.setWordWrap(True);layout.addWidget(note)
         choices=QListWidget();choices.setObjectName('smartListChoices');layout.addWidget(choices,1)
-        state=label('');state.setWordWrap(True);layout.addWidget(state)
-        row=FlowLayout(spacing=8);layout.addLayout(row)
-        opening=button('打开选中片单',lambda:None);opening.setObjectName('openSmartList');row.addWidget(opening)
-        save=button('保存当前列表为片单…',lambda:None);row.addWidget(save)
-        remove=button('删除选中片单',lambda:None);row.addWidget(remove)
+        state=label('', 'subtitle');state.setWordWrap(True);layout.addWidget(state)
+        row=CatalogToolbar();layout.addLayout(row)
+        save=ActionButton('保存当前列表为片单…','plus');row.addWidget(save)
+        remove=ActionButton('删除选中片单','close');row.addWidget(remove)
+        opening=QPushButton('打开选中片单');opening.setObjectName('openSmartList');row.add_action(opening)
+        row.add_action(ActionButton('关闭','close',dialog.reject))
         save.setEnabled(self.detail_page is None and self.section not in {'stats'} and not (self.section=='movie' and self.subtab==1))
         if not save.isEnabled():save.setToolTip('请先返回影片列表并设置筛选条件。')
         def reload():
@@ -2505,7 +3050,7 @@ class MainWindow(QMainWindow):
                 reload()
         opening.clicked.connect(open_selected);choices.itemDoubleClicked.connect(lambda _:open_selected())
         save.clicked.connect(save_current);remove.clicked.connect(delete_selected)
-        layout.addWidget(button('关闭',dialog.reject));reload();dialog.exec();dialog.deleteLater()
+        reload();dialog.exec();dialog.deleteLater()
 
     def import_nfo_artwork(self, work_id=None):
         from .dialogs import existing_directory
@@ -2657,6 +3202,7 @@ class MainWindow(QMainWindow):
             self.task_journal.record(identifier,'background','cancelled',{'title':title},error='队列已停止')
             self._job_resources.pop(identifier,None)
         self.job_queue.clear()
+        self.update_job_status()
 
     def run_job(self, title, function, callback=None, _identifier=None, quiet=False, resource='disk', background=False):
         if self._closing:
@@ -2672,32 +3218,23 @@ class MainWindow(QMainWindow):
             self.job_queue.append((title,function,callback,identifier,quiet))
             if not quiet:self.task_journal.record(identifier,'background','queued',{'title':title})
             self.status.setText(f'已排队：{title} · 等待 {len(self.job_queue)} 项')
+            self.update_job_status()
             return
         if not quiet:self.task_journal.record(identifier,'background','running',{'title':title})
         if not quiet:self.status.setText(title + '…')
-        self.job_progress.setRange(0, 0)
-        if not quiet:self.job_area.show();self.job_progress.show();self.job_counter.show();self.job_counter.setText('准备中')
         self.cancel_job.setEnabled(True)
-        self.cancel_job.setVisible(not quiet)
         job = Job(self.library.directory, function, self)
         job.task_identifier=identifier
         job.budget=self.task_budget
         job.resource=resource;job.background=background
         self.jobs.append(job)
+        self.update_job_status()
         last_refresh = [time.monotonic()]
         started=time.monotonic();last_saved=[0];last_counter=[started,0]
         def show_progress(done, total, message):
             if job not in self.jobs:return
-            self.job_area.show();self.job_progress.show();self.job_counter.show();self.cancel_job.show()
-            if total>2147483647:
-                self.job_progress.setRange(0,10000)
-                self.job_progress.setValue(min(10000,int(done*10000//total)))
-                self.job_progress.setFormat('%p%')
-            else:
-                self.job_progress.setRange(0,total)
-                self.job_progress.setValue(done if total else 0)
-                self.job_progress.setFormat('%v / %m · %p%')
-            self.job_counter.setText(f'{done} / {total}' if total else '扫描中')
+            job.ui_progress = max(0, min(1, done / total)) if total > 0 else None
+            self.update_job_status()
             self.status.setText(title + ' · ' + message)
             if not quiet and time.monotonic()-last_saved[0]>=1:
                 current=time.monotonic();elapsed=max(.001,current-last_counter[0]);speed=max(0,done-last_counter[1])/elapsed;last_counter[:]=[current,done]
@@ -2715,8 +3252,7 @@ class MainWindow(QMainWindow):
         def finished():
             self.jobs.remove(job)
             self._job_resources.pop(identifier,None)
-            # Keep the fixed task strip in place while completion callbacks and
-            # the next queued job run; hiding it between jobs resizes the page.
+            # Hand off to the next queued worker before updating the status.
             job.deleteLater()
             if self._closing:
                 if not self.jobs and self._browse_job is None:
@@ -2741,9 +3277,7 @@ class MainWindow(QMainWindow):
                 if callback:
                     callback(outcome.get('value'))
             self.start_queued_jobs()
-            busy=bool(self.jobs or self.job_queue)
-            for control in (self.job_progress,self.job_counter,self.cancel_job):control.setVisible(busy)
-            self.job_area.setVisible(busy)
+            self.update_job_status()
         job.finished.connect(finished)
         job.start()
 
@@ -2832,32 +3366,39 @@ class MainWindow(QMainWindow):
             self.tasks_dialog.show();self.tasks_dialog.raise_();return
         from .background import run_background
         from . import tasks
-        dialog = QDialog(self);self.tasks_dialog=dialog
+        from .management_widgets import EmptyPanel, ManagementDialog, ManagementTable, STATUS_COLOR, Switch, action, text_label
+        dialog = ManagementDialog(self, '任务中心')
+        self.tasks_dialog=dialog
         dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         dialog.destroyed.connect(lambda:setattr(self,'tasks_dialog',None) if self.tasks_dialog is dialog else None)
         dialog.finished.connect(lambda _code:setattr(self,'tasks_dialog',None) if self.tasks_dialog is dialog else None)
         dialog.resize(950, 650)
-        dialog.setWindowTitle('任务中心')
-        layout = QVBoxLayout(dialog)
+        layout = dialog.content
         log_row=QHBoxLayout();log_path=ElidedLabel('日志目录：'+str(self.library.directory))
+        log_path.setObjectName('managementHint')
         log_path.setToolTip(str(self.library.directory));log_row.addWidget(log_path,1)
-        log_row.addWidget(button('复制日志路径',lambda:QApplication.clipboard().setText(str(self.library.directory))))
-        log_row.addWidget(button('打开日志目录',lambda:QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.library.directory)))))
+        log_row.addWidget(ActionButton('复制日志路径','copy',lambda:QApplication.clipboard().setText(str(self.library.directory))).icon_only('复制日志路径'))
+        log_row.addWidget(ActionButton('打开日志目录','folder',lambda:QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.library.directory)))).icon_only('打开日志目录'))
         layout.addLayout(log_row)
         task_scope=QComboBox();task_scope.setObjectName('taskScope')
         for title,key in [('全部任务','all'),('进行中 / 已暂停','active'),('待确认 / 等待重试','pending'),('失败 / 部分完成','failed'),('已完成 / 已停止','history')]:task_scope.addItem(title,key)
-        layout.addWidget(task_scope)
-        table = QTableWidget(0, 4)
-        table.setHorizontalHeaderLabels(['类型','状态','更新时间','详情 / 失败原因'])
-        table.setWordWrap(False);table.setTextElideMode(Qt.TextElideMode.ElideRight)
-        table.verticalHeader().setDefaultSectionSize(32)
+        task_scope.setFixedHeight(theme_tokens.CONTROL_HEIGHT)
+        toolbar = QHBoxLayout()
+        toolbar.setSpacing(theme_tokens.SPACE_8)
+        layout.addLayout(toolbar)
+        table = ManagementTable(['类型','状态','更新时间','详情 / 失败原因'])
+        table.setTextElideMode(Qt.TextElideMode.ElideRight)
         table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         for column,width in enumerate((180,100,180)):table.setColumnWidth(column,width)
         table.horizontalHeader().setStretchLastSection(True)
-        table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        table_stack = QStackedWidget()
+        task_empty = EmptyPanel('tasks', '正在后台读取任务…', '导入、扫描和资料更新的进度会显示在这里。')
+        task_message = task_empty.title
+        table_stack.addWidget(task_empty)
+        table_stack.addWidget(table)
+        layout.addWidget(table_stack, 1)
         rows=[];page=[0]
-        page_status=label('每页显示 100 条任务')
+        page_status=text_label('第 1 页','managementMuted')
         loading=[False];closed=[False]
         dialog.finished.connect(lambda _code:closed.__setitem__(0,True))
         def reload():
@@ -2868,43 +3409,69 @@ class MainWindow(QMainWindow):
                 if not closed[0]:apply_records(records)
             def failed(error):
                 loading[0]=False
-                if not closed[0]:table.setToolTip('任务暂未读出，可稍后自动重试：'+error)
+                if not closed[0]:
+                    message = '任务暂未读出，稍后将自动重试。'
+                    table.setToolTip(message + '\n' + error)
+                    if not rows:
+                        task_message.setText(message)
             offset=page[0]*100;only_pending=task_scope.currentData()
             run_background(self,lambda job:tasks.snapshot(self.library.directory,offset,only_pending),ready,failed)
         def apply_records(records):
             if page[0]>0 and not records:page[0]-=1;reload();return
-            previous_page.setEnabled(page[0]>0);next_page.setEnabled(len(records)==100);page_status.setText(f'第 {page[0]+1} 页 · 每页 100 条')
+            previous_page.setEnabled(page[0]>0);next_page.setEnabled(len(records)==100);page_status.setText(f'第 {page[0]+1} 页')
             selected=rows[table.currentRow()]['id'] if 0<=table.currentRow()<len(rows) else None
             bar=table.verticalScrollBar();position=bar.value();table.setUpdatesEnabled(False)
             rows[:]=records
+            task_message.setText('暂无任务' if task_scope.currentData() == 'all' else '没有符合条件的任务')
+            table_stack.setCurrentWidget(table if rows else task_empty)
             table.setRowCount(len(rows))
             for index,task in enumerate(rows):
                 payload=json.loads(task['payload']);progress=payload.get('progress',{})
                 if not progress and 'bytes' in payload:progress={'completed':payload['bytes'],'total':payload.get('total',0),'stage':payload.get('message','下载'),'path':payload.get('target',payload.get('path','')),'unit':'bytes','units_per_second':payload.get('bytes_per_second',0)}
                 quantity=(f"{progress.get('completed',0)/1048576:.1f} / {progress.get('total',0)/1048576:.1f} MiB" if progress.get('unit')=='bytes' else f"{progress.get('completed',0)} / {progress.get('total',0)}")
-                detail=task['error'] or (f"{quantity} · {progress.get('stage','')} · {progress.get('path','')}" if progress else task['result'])
+                result = task['result']
+                if isinstance(result, str) and result.startswith('{'):
+                    try:
+                        decoded = json.loads(result)
+                        result = decoded.get('message') or (result if decoded else '')
+                    except (ValueError, AttributeError):
+                        pass
+                detail = task['error'] or (' · '.join(str(value) for value in
+                    (quantity, progress.get('stage'), progress.get('path')) if value) if progress else result) or '—'
                 if progress.get('units_per_second') is not None:detail+=(f" · {progress['units_per_second']/1048576:.2f} MiB/s" if progress.get('unit')=='bytes' else f" · {progress['units_per_second']} 项/秒")
                 state=task['status']
                 if self.lan_server and self.lan_server.downloads.paused.is_set() and task['kind']=='download-library' and state in {'running','queued','importing'}:state='paused'
-                states={'pending':'待确认','retry':'等待自动重试','queued':'排队中','running':'进行中','paused':'已暂停','importing':'入库中','failed':'失败','partial':'部分完成','done':'已完成','cancelled':'已停止','external':'外部工具处理'}
+                states={'pending':'待确认','retry':'等待自动重试','queued':'排队中','running':'进行中','paused':'已暂停','importing':'入库中','failed':'失败','partial':'部分完成','done':'成功','cancelled':'已停止','external':'外部工具处理'}
                 kinds={'ingest':'自动入库','import':'导入','media':'补充媒体','scrape':'刮削','download':'HTTP 下载','download-library':'下载并入库','match':'匹配确认','move':'文件整理','background':'后台处理'}
-                for column,text in enumerate([payload.get('title',kinds.get(task['kind'],task['kind'])),states.get(state,state),task['updated'][:19],detail]):
+                timestamp = task['updated'][:19].replace('T', ' ')
+                for column,text in enumerate([payload.get('title',kinds.get(task['kind'],task['kind'])),states.get(state,state),timestamp,detail]):
                     text=str(text).replace('\n',' ')[:2000]
                     item=table.item(index,column)
                     if item is None:item=QTableWidgetItem();table.setItem(index,column,item)
                     if item.text()!=text:item.setText(text);item.setToolTip(text)
-                    if column==1:item.setForeground(QColor('#e98383' if state in {'failed','partial'} else '#6bc9a5' if state=='done' else '#00a4dc' if state in {'running','importing'} else '#e7c567' if state=='paused' else '#cccccc'))
+                    if column == 1:
+                        color = {
+                            'failed': theme_tokens.DANGER, 'partial': theme_tokens.DANGER,
+                            'done': theme_tokens.SUCCESS, 'running': theme_tokens.ACCENT_TEXT,
+                            'importing': theme_tokens.ACCENT_TEXT, 'paused': theme_tokens.WARNING,
+                        }.get(state, theme_tokens.TEXT_SECONDARY)
+                        item.setData(STATUS_COLOR, color)
                 if task['id']==selected:table.selectRow(index)
             bar.setValue(position);table.setUpdatesEnabled(True)
         task_scope.currentIndexChanged.connect(lambda _: (page.__setitem__(0,0),reload()))
-        reload();timer=QTimer(dialog);timer.setInterval(1000);timer.timeout.connect(reload);timer.start()
-        layout.addWidget(table)
         def turn_page(direction):
             if loading[0]:return
             page[0]=max(0,page[0]+direction);table.clearSelection();table.setCurrentCell(-1,-1);reload()
-        pagination=QHBoxLayout();previous_page=button('上一页',lambda:turn_page(-1));next_page=button('下一页',lambda:turn_page(1))
-        pagination.addWidget(previous_page);pagination.addWidget(page_status,1);pagination.addWidget(next_page);layout.addLayout(pagination)
-        paused=QCheckBox('暂停后台队列（在安全点暂停处理，播放与浏览继续）');paused.setChecked(self.jobs_paused);paused.toggled.connect(self.pause_jobs);layout.addWidget(paused)
+        previous_page=ActionButton('上一页','chevron-left',lambda:turn_page(-1)).icon_only()
+        next_page=ActionButton('下一页','chevron-right',lambda:turn_page(1)).icon_only()
+        previous_page.setEnabled(False);next_page.setEnabled(False)
+        dialog.footer.addWidget(text_label('每页 100 条任务','managementMuted'))
+        dialog.footer.addStretch()
+        dialog.footer.addWidget(previous_page)
+        dialog.footer.addWidget(page_status)
+        dialog.footer.addWidget(next_page)
+        paused=Switch('暂停后台队列');paused.setChecked(self.jobs_paused);paused.toggled.connect(self.pause_jobs)
+        paused.setToolTip('在安全点暂停处理，播放与浏览继续')
         def cancel_selected():
             index=table.currentRow()
             if not 0<=index<len(rows):return
@@ -2914,14 +3481,14 @@ class MainWindow(QMainWindow):
                 if getattr(job,'task_identifier',None)==identifier:job.requestInterruption();return
             for queued in list(self.job_queue):
                 if queued[3]==identifier:self.job_queue.remove(queued);self._job_resources.pop(identifier,None);self.task_journal.record(identifier,'background','cancelled',{'title':queued[0]});reload();return
-        layout.addWidget(button('停止选中后台任务',cancel_selected))
+        stop_action = ActionButton('停止选中','close',cancel_selected)
         def inspect_task():
             from .dialogs import save_file_name
             index=table.currentRow()
             if not 0<=index<len(rows):return
             identifier=rows[index]['id']
-            detail=QDialog(dialog);detail.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose);detail.resize(850,600);detail.setWindowTitle('任务详情')
-            content=QVBoxLayout(detail);text=QPlainTextEdit('正在后台读取任务详情…');text.setReadOnly(True);text.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap);content.addWidget(text)
+            detail=ManagementDialog(dialog, '任务详情');detail.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose);detail.resize(850,600)
+            text=QPlainTextEdit('正在后台读取任务详情…');text.setReadOnly(True);text.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap);detail.content.addWidget(text)
             alive=[True];detail.finished.connect(lambda _code:alive.__setitem__(0,False))
             def ready(data):
                 if alive[0]:text.setPlainText(('记录较大，此处显示预览；可导出完整 JSON。\n\n' if data['truncated'] else '')+data['text'])
@@ -2929,8 +3496,11 @@ class MainWindow(QMainWindow):
             def export():
                 destination=save_file_name(detail,'导出完整任务记录',identifier+'.json','JSON (*.json)')
                 if destination:run_background(self,lambda job:tasks.export(self.library.directory,identifier,destination,job.isInterruptionRequested),lambda path:text.appendPlainText('\n已导出：'+path) if alive[0] else None)
-            content.addWidget(button('导出完整 JSON',export));content.addWidget(button('关闭',detail.accept));detail.show()
-        layout.addWidget(button('查看完整进度 / 结果 / 错误', inspect_task))
+            detail.footer.addWidget(action('关闭',detail.accept))
+            detail.footer.addStretch()
+            detail.footer.addWidget(action('导出完整 JSON',export,primary=True))
+            detail.show()
+        inspect_action = ActionButton('查看详情','tasks',inspect_task)
         def retry():
             index=table.currentRow()
             if not 0<=index<len(rows):return
@@ -2986,7 +3556,24 @@ class MainWindow(QMainWindow):
                 self.open_global_details(payload['work_id'])
             elif task['kind'] == 'scrape':
                 QMessageBox.information(dialog, '重试刮削', '请在影片详情中重新刮削，或在发现页刷新；搜索结果仍需确认匹配。')
-        layout.addWidget(button('恢复 / 重试选中任务', retry, True))
+        retry_action = action('恢复 / 重试', retry, primary=True)
+        toolbar.addWidget(stop_action)
+        toolbar.addWidget(inspect_action)
+        toolbar.addWidget(task_scope)
+        toolbar.addStretch()
+        toolbar.addWidget(text_label('暂停后台队列','settingName'))
+        toolbar.addWidget(paused)
+        toolbar.addSpacing(theme_tokens.SPACE_8)
+        toolbar.addWidget(retry_action)
+        def update_actions(*_):
+            selected = any(index.isValid() for index in table.selectionModel().selectedRows())
+            for control in (stop_action, inspect_action, retry_action):
+                control.setEnabled(selected)
+        table.itemSelectionChanged.connect(update_actions)
+        update_actions()
+        reload()
+        timer=QTimer(dialog);timer.setInterval(1000);timer.timeout.connect(reload);timer.start()
+        task_scope.setFocus()
         dialog.show()
 
     def render_stats(self,stats=None,report=None,history=None):
@@ -2995,12 +3582,18 @@ class MainWindow(QMainWindow):
         self.subtitle.setText('真实播放会话 · 严格超过 600 秒计一次有效播放 · 暂停和跳转不累计')
         if self.subtab == 0:
             grid = QGridLayout()
+            grid.setSpacing(theme_tokens.SPACE_12)
             for i, (title, value) in enumerate([('实际观看时长',f"{stats['seconds']/3600:.1f} 小时"),('有效播放',str(stats['valid'])),('播放会话',str(stats['sessions'])),('看过的电影',str(stats['movies'])),('看过的电视剧',str(stats['series']))]):
                 panel = QFrame()
+                panel.setObjectName('statPanel')
                 column = QVBoxLayout(panel)
+                column.setContentsMargins(theme_tokens.SPACE_16, theme_tokens.SPACE_12, theme_tokens.SPACE_16, theme_tokens.SPACE_12)
+                column.setSpacing(theme_tokens.SPACE_4)
                 column.addWidget(label(title, 'subtitle'))
                 column.addWidget(label(value, 'metric'))
                 grid.addWidget(panel, i//3, i%3)
+            for column in range(3):
+                grid.setColumnStretch(column, 1)
             self.stats_layout.addLayout(grid)
             self.bar_section('重复观看最多', stats['repeat'])
             self.bar_section('最常观看演员', stats['actors'], True)
@@ -3036,7 +3629,7 @@ class MainWindow(QMainWindow):
         self.stats_layout.addStretch()
 
     def bar_section(self, title, values, hours=False, chronological=False):
-        self.stats_layout.addWidget(label(title, 'heading'))
+        self.stats_layout.addWidget(label(title, 'sectionTitle'))
         items = sorted(values.items(), key=lambda pair: pair[0])[-30:] if chronological else sorted(values.items(), key=lambda pair:-pair[1])[:12]
         maximum = max(values.values(), default=1) or 1
         if not items:

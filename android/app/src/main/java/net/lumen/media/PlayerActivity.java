@@ -7,6 +7,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
@@ -52,12 +53,32 @@ public final class PlayerActivity extends Activity {
     private BeautySettings beauty=new BeautySettings(null);
     private boolean beautyUnavailable=false;
     private boolean usesGlVideo(){return vrEnabled||beauty.enabled&&!beautyUnavailable;}
-    private FrameLayout root,overlay;
+    private FrameLayout root,overlay,bottomDock,seekPreview,volumePopup;
+    private PlaybackBackdrop backdrop;
+    private PlaybackIconButton playbackFeedback;
+    private com.google.android.material.progressindicator.CircularProgressIndicator loadingIndicator;
+    private TextView previewTime;
+    private ImageView previewImage;
+    private ImageRequests previewRequests;
+    private SeekBar volumeSlider;
+    private Button volumeAction,fullscreenAction;
+    private LinearLayout rightActions;
+    private Boolean chromePlaying;
+    private boolean showLandscapeLabels, pointerOverVolume, trackingVolume;
+    private long lastTapTime;
+    private float lastTapX,lastTapY;
+    private String previewPath="";
+    private final Runnable hideVolume=()->showVolume(false);
+    private final Runnable endFeedback=()->{
+        playbackFeedback.animate().alpha(0).setDuration(200)
+            .withEndAction(()->playbackFeedback.setVisibility(View.GONE)).start();
+    };
+    private final Runnable sampleBackdrop=this::updateBackdrop;
     private LinearLayout topBar,bottomBar,vrBar,playbackRow,transportControls;
-    private boolean compactTransport=false,portraitControls=false,holdActivated=false,holdControlsVisible=true,vrToolbarFits=false,centerTransportFits=true;
+    private boolean compactTransport=false,portraitControls=false,holdActivated=false,holdControlsVisible=true,vrToolbarFits=false;
     private int controlWidth=-1,controlHeight=-1;
     private float controlFont=-1;
-    private LinearLayout personalRow,quickRow,portraitInfo,bottomActions,timelineRow;
+    private LinearLayout personalRow,landscapePersonal,quickRow,portraitInfo,bottomActions,timelineRow;
     private View quickSpacer;
     private TextView portraitTitle,portraitMeta,portraitHoldHint;
     private Button topBookmark,railBookmark,railMore,rotate;
@@ -82,14 +103,14 @@ public final class PlayerActivity extends Activity {
     private boolean controlsVisible=true,immersive=true;
     private int orientationMode=0,videoOrientation=PlaybackPolicy.UNKNOWN;
     private int lastRequestedOrientation=Integer.MIN_VALUE;
-    private final Runnable hideControls=()->showControls(false);
+    private final Runnable hideControls=()->{if(canHideChrome())showControls(false,true);};
     private final Runnable refreshSurfaces=()->{if(player!=null&&!usesGlVideo())player.updateVideoSurfaces();};
-    private SeekBar seek;
+    private PlaybackSeekBar seek;
     private TextView time;
     private Button pause,previousVideo,nextVideo;
     private Button beautyControl;
     private int playbackDialogs=0;
-    private Button personalRating,personalFavorite,personalDisliked;
+    private Button personalRating,personalFavorite,personalLike,personalDisliked;
     private boolean personalDialogOpen=false;
     private final java.util.Set<Long> personalPending=new java.util.HashSet<>();
     private boolean navigationPending=false;
@@ -174,7 +195,9 @@ public final class PlayerActivity extends Activity {
         control.setOnClickListener(v->{showControls(true);action.run();scheduleHide();});return control;
     }
     private PlaybackIconButton addIcon(LinearLayout row,String symbol,String description,Runnable action){
-        PlaybackIconButton control=iconButton(symbol,description,action);row.addView(control,new LinearLayout.LayoutParams(0,dp(48),1));return control;
+        PlaybackIconButton control=iconButton(symbol,description,action);
+        control.setBackground(PlayerChrome.ghostTransportBackground(this));
+        row.addView(control,new LinearLayout.LayoutParams(0,dp(48),1));return control;
     }
     private Button addQuickAction(String name,String symbol,Runnable action){
         Button control=button(name,action);PlayerChrome.quiet(control,symbol,true);quickRow.addView(control,new LinearLayout.LayoutParams(0,dp(56),1));return control;
@@ -182,14 +205,21 @@ public final class PlayerActivity extends Activity {
     private Button addVrAction(String name,String symbol,String description,Runnable action){
         Button control=button(name,action);control.setContentDescription(description);PlayerChrome.quiet(control,symbol,true);vrBar.addView(control,new LinearLayout.LayoutParams(0,dp(64),1));return control;
     }
-    private void refreshQuickSpeed(){if(quickSpeed!=null){String value=PlaybackPolicy.speedLabel(getSharedPreferences("player",0).getFloat("speed",1))+"×\n倍速";if(!value.contentEquals(quickSpeed.getText()))quickSpeed.setText(value);}}
+    private void refreshQuickSpeed(){
+        if(quickSpeed==null)return;
+        String rate=PlaybackPolicy.speedLabel(getSharedPreferences("player",0).getFloat("speed",1))+"×";
+        String value=portraitControls?rate+"\n倍速":showLandscapeLabels?"倍速":"";
+        if(!value.contentEquals(quickSpeed.getText()))quickSpeed.setText(value);
+        quickSpeed.setContentDescription("倍速 · "+rate);
+        quickSpeed.setTooltipText("倍速 · "+rate);
+    }
     private void refreshVrToolbar(){
         if(projection!=null){projection.setText(vrFish?"鱼眼投影":"标准投影");PlayerChrome.quiet(projection,"projection",true);}
         if(eyeMode!=null){eyeMode.setText(vrHeadset?"双眼":"单眼");eyeMode.setSelected(vrHeadset);PlayerChrome.quiet(eyeMode,"eyes",true);}
     }
-    private GradientDrawable shade(boolean top){
+    private GradientDrawable shade(boolean top,boolean stronger){
         return new GradientDrawable(top?GradientDrawable.Orientation.TOP_BOTTOM:GradientDrawable.Orientation.BOTTOM_TOP,
-            new int[]{PlayerChrome.alpha(NativeActionTokens.scrim(true),230),PlayerChrome.alpha(NativeActionTokens.scrim(true),120),android.graphics.Color.TRANSPARENT});
+            new int[]{PlayerChrome.alpha(NativeActionTokens.scrim(true),230),PlayerChrome.alpha(NativeActionTokens.scrim(true),stronger?184:120),android.graphics.Color.TRANSPARENT});
     }
     private void buildPlayerUi(android.content.SharedPreferences prefs){
         root=new FrameLayout(this){@Override protected void onMeasure(int ws,int hs){arrangePlayerControls(View.MeasureSpec.getSize(ws),View.MeasureSpec.getSize(hs));super.onMeasure(ws,hs);}};root.setBackgroundColor(NativeActionTokens.background(true));
@@ -202,9 +232,14 @@ public final class PlayerActivity extends Activity {
             public void tap(){videoTap();}public void zoom(float fov){saveFov(fov);}public void viewChanged(){saveVrPreferences();}public boolean gesture(View view,MotionEvent event){return playbackTouch(view,event);}
         });vrVideo.setSwipeSeeking(vrSwipeSeek);vrVideo.setFov(prefs.getInt("vr_fov",90));vrVideo.setVisibility(View.GONE);root.addView(vrVideo,new FrameLayout.LayoutParams(-1,-1));
         overlay=new FrameLayout(this);root.addView(overlay,new FrameLayout.LayoutParams(-1,-1));
-        topBar=new LinearLayout(this);topBar.setGravity(Gravity.CENTER_VERTICAL);topBar.setPadding(0,dp(8),0,dp(8));topBar.setBackground(shade(true));
+        topBar=new LinearLayout(this);topBar.setGravity(Gravity.CENTER_VERTICAL);topBar.setPadding(0,dp(8),0,dp(8));topBar.setBackground(shade(true,false));
         topBar.addView(iconButton("back","返回影片详情",this::finish),new LinearLayout.LayoutParams(dp(48),dp(48)));
         title=label("正在载入…",NativeActionTokens.titleMediumSp());title.setSingleLine(true);title.setTypeface(android.graphics.Typeface.DEFAULT,android.graphics.Typeface.BOLD);title.setEllipsize(TextUtils.TruncateAt.END);topBar.addView(title,new LinearLayout.LayoutParams(0,-2,1));
+        landscapePersonal=new LinearLayout(this);
+        landscapePersonal.setTag("landscapePersonalActions");
+        landscapePersonal.setGravity(Gravity.CENTER_VERTICAL);
+        landscapePersonal.setVisibility(View.GONE);
+        topBar.addView(landscapePersonal,new LinearLayout.LayoutParams(-2,dp(48)));
         topBookmark=iconButton("bookmark","时间点书签",this::bookmarkMenu);topBar.addView(topBookmark,new LinearLayout.LayoutParams(dp(48),dp(48)));
         noticePause=iconButton("play","播放 / 暂停",()->performAction(ControllerBindings.Action.TOGGLE));noticePause.setTag("playerNoticePause");noticePause.setVisibility(View.GONE);topBar.addView(noticePause,new LinearLayout.LayoutParams(dp(48),dp(48)));
         rotate=iconButton("fullscreen","横屏观看",()->{orientationMode=PlaybackPolicy.LANDSCAPE;applyOrientation();});topBar.addView(rotate,new LinearLayout.LayoutParams(dp(48),dp(48)));
@@ -215,26 +250,60 @@ public final class PlayerActivity extends Activity {
         portraitMeta=label("",NativeActionTokens.labelMediumSp());portraitMeta.setTextColor(PlayerChrome.muted());portraitMeta.setMaxLines(2);portraitMeta.setEllipsize(TextUtils.TruncateAt.END);portraitInfo.addView(portraitMeta);overlay.addView(portraitInfo);
         portraitHoldHint=label("长按 2×",NativeActionTokens.labelMediumSp());portraitHoldHint.setTextColor(PlayerChrome.accent());portraitHoldHint.setGravity(Gravity.CENTER);portraitHoldHint.setPadding(dp(16),dp(6),dp(16),dp(6));portraitHoldHint.setBackground(MediaStyle.surface(this,NativeActionTokens.surfaceContainerHigh(true),0,20));portraitHoldHint.setTag("playerHoldHint");overlay.addView(portraitHoldHint);
         personalRow=new LinearLayout(this);personalRow.setGravity(Gravity.CENTER);personalRow.setTag("playerPersonalActions");
-        personalRating=button("评分",this::choosePersonalRating);personalRating.setContentDescription("我的评分");personalFavorite=button("收藏",()->togglePersonal("favorite"));
+        personalRating=button("评分",this::choosePersonalRating);personalRating.setContentDescription("我的评分");personalRating.setTag("playerRating");
+        personalFavorite=button("收藏",()->togglePersonal("favorite"));personalFavorite.setTag("playerFavorite");
+        personalLike=button(getString(R.string.player_like),()->togglePersonal("liked"));personalLike.setTag("playerLike");
         railBookmark=button("书签",this::bookmarkMenu);railMore=button("更多",this::playbackSettings);
         for(Button action:new Button[]{personalFavorite,personalRating,railBookmark,railMore})personalRow.addView(action);overlay.addView(personalRow);
         transportControls=new LinearLayout(this);transportControls.setGravity(Gravity.CENTER);transportControls.setTag("playerCenterTransport");
         centerPause=iconButton("play","播放",()->performAction(ControllerBindings.Action.TOGGLE));centerPause.setBackground(MediaStyle.surface(this,PlayerChrome.alpha(NativeActionTokens.scrim(true),145),0,40));transportControls.addView(centerPause,new LinearLayout.LayoutParams(dp(64),dp(64)));overlay.addView(transportControls);
         playbackRow=new LinearLayout(this);playbackRow.setGravity(Gravity.CENTER_VERTICAL);playbackRow.setTag("playbackTransport");
-        previousVideo=addIcon(playbackRow,"previous","上个视频",()->stepVideo(-1));addIcon(playbackRow,"backward","后退 10 秒",()->performAction(ControllerBindings.Action.BACKWARD));pause=addIcon(playbackRow,"play","播放",()->performAction(ControllerBindings.Action.TOGGLE));addIcon(playbackRow,"forward","快进 10 秒",()->performAction(ControllerBindings.Action.FORWARD));nextVideo=addIcon(playbackRow,"next","下个视频",()->stepVideo(1));
+        previousVideo=addIcon(playbackRow,"previous","上个视频",()->stepVideo(-1));
+        addIcon(playbackRow,"backward","后退 10 秒",()->performAction(ControllerBindings.Action.BACKWARD));
+        pause=addIcon(playbackRow,"play","播放",()->performAction(ControllerBindings.Action.TOGGLE));
+        addIcon(playbackRow,"forward","快进 10 秒",()->performAction(ControllerBindings.Action.FORWARD));
+        nextVideo=addIcon(playbackRow,"next","下个视频",()->stepVideo(1));
         vrBar=new LinearLayout(this);vrBar.setGravity(Gravity.CENTER);vrBar.setTag("playerVrToolbar");vrBar.setBackground(MediaStyle.surface(this,PlayerChrome.alpha(NativeActionTokens.surfaceContainerHigh(true),235),0,16));
         addVrAction("回正","recenter","VR 视角回正",()->performAction(ControllerBindings.Action.RECENTER));addVrAction("缩小","zoom-out","VR 视角拉远",()->performAction(ControllerBindings.Action.ZOOM_OUT));addVrAction("放大","zoom-in","VR 视角拉近",()->performAction(ControllerBindings.Action.ZOOM_IN));
         projection=addVrAction(vrFish?"鱼眼投影":"标准投影","projection","切换 VR 投影方式",()->performAction(ControllerBindings.Action.PROJECTION));
         eyeMode=addVrAction(vrHeadset?"双眼":"单眼","eyes","切换 VR 单眼 / 双眼",()->{vrHeadset=!vrHeadset;vrVideo.configure(vrFish,vrHeadset,vrSwap,vrTracking);getSharedPreferences("playback",0).edit().putBoolean("vr_headset",vrHeadset).apply();saveVrPreferences();refreshVrToolbar();});overlay.addView(vrBar);vrBar.setVisibility(View.GONE);
-        bottomBar=new LinearLayout(this);bottomBar.setOrientation(LinearLayout.VERTICAL);bottomBar.setPadding(dp(8),dp(8),dp(8),dp(4));bottomBar.setBackground(shade(false));
+        bottomBar=new LinearLayout(this);bottomBar.setOrientation(LinearLayout.VERTICAL);bottomBar.setPadding(dp(8),dp(8),dp(8),dp(4));bottomBar.setBackground(shade(false,false));
         timelineRow=new LinearLayout(this);timelineRow.setGravity(Gravity.CENTER_VERTICAL);timelineRow.setTag("playerTimeline");
-        seek=new SeekBar(this);seek.setTag("playerSeek");seek.setMax(10000);seek.setContentDescription("播放进度");seek.setPadding(dp(4),0,dp(4),0);seek.setProgressTintList(android.content.res.ColorStateList.valueOf(PlayerChrome.accent()));seek.setThumbTintList(android.content.res.ColorStateList.valueOf(PlayerChrome.text()));seek.setProgressBackgroundTintList(android.content.res.ColorStateList.valueOf(PlayerChrome.alpha(PlayerChrome.muted(),130)));timelineRow.addView(seek,new LinearLayout.LayoutParams(0,dp(48),1));
+        seek=new PlaybackSeekBar(this);seek.setTag("playerSeek");seek.setMax(10000);seek.setContentDescription("播放进度");seek.setPadding(dp(4),0,dp(4),0);seek.setProgressTintList(android.content.res.ColorStateList.valueOf(PlayerChrome.accent()));seek.setThumbTintList(android.content.res.ColorStateList.valueOf(PlayerChrome.text()));seek.setProgressBackgroundTintList(android.content.res.ColorStateList.valueOf(PlayerChrome.alpha(PlayerChrome.muted(),130)));timelineRow.addView(seek,new LinearLayout.LayoutParams(0,dp(48),1));
         time=label("0:00:00 / 0:00:00",NativeActionTokens.labelSmallSp());time.setTag("playerTime");time.setGravity(Gravity.END|Gravity.CENTER_VERTICAL);timelineRow.addView(time,new LinearLayout.LayoutParams(-2,-2));bottomBar.addView(timelineRow);
         seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){public void onStartTrackingTouch(SeekBar bar){cancelHoldSpeed();dragging=true;handler.removeCallbacks(hideControls);}public void onProgressChanged(SeekBar bar,int value,boolean user){if(user)time.setText("跳转到 "+clock(durationMs()*value/10000)+" / "+clock(durationMs()));}public void onStopTrackingTouch(SeekBar bar){dragging=false;seekTo(durationMs()*bar.getProgress()/10000);scheduleHide();}});
         bottomActions=new LinearLayout(this);bottomActions.setGravity(Gravity.CENTER_VERTICAL);bottomActions.addView(playbackRow,new LinearLayout.LayoutParams(-2,dp(56)));quickSpacer=new View(this);bottomActions.addView(quickSpacer,new LinearLayout.LayoutParams(0,1,1));
         quickRow=new LinearLayout(this);quickRow.setGravity(Gravity.CENTER);quickRow.setTag("playerQuickActions");
-        addQuickAction("音轨","audio",()->tracks(false));addQuickAction("字幕","subtitle",this::subtitleOptions);quickSpeed=addQuickAction("倍速",null,this::speedSettings);refreshQuickSpeed();quickFiles=addQuickAction("选集","files",this::chooseFile);bottomActions.addView(quickRow,new LinearLayout.LayoutParams(0,-2,1));bottomBar.addView(bottomActions);
-        status=label("",NativeActionTokens.labelMediumSp());status.setTag("playbackStatus");status.setMaxLines(2);status.setEllipsize(TextUtils.TruncateAt.END);status.setGravity(Gravity.CENTER_VERTICAL);status.setPadding(dp(12),dp(8),dp(12),dp(8));status.setBackground(MediaStyle.surface(this,NativeActionTokens.surfaceContainerHigh(true),0,8));status.setOnClickListener(v->showDialog(new AlertDialog.Builder(this).setTitle("播放状态").setMessage(status.getText()).setPositiveButton("关闭",null)));status.setContentDescription("播放状态，点击查看完整信息");status.setVisibility(View.GONE);bottomBar.addView(status);overlay.addView(bottomBar,new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM));
+        addQuickAction("音轨","audio",()->tracks(false));
+        addQuickAction("字幕","subtitle",this::subtitleOptions);
+        quickSpeed=addQuickAction("倍速",null,this::speedSettings);
+        quickFiles=addQuickAction("选集","files",this::chooseFile);
+        rightActions=new LinearLayout(this);
+        rightActions.setGravity(Gravity.CENTER_VERTICAL|Gravity.END);
+        volumeAction=button(getString(R.string.player_volume),this::toggleMute);
+        volumeAction.setTag("playerVolume");
+        volumeAction.setOnLongClickListener(view->{showVolume(true);return true;});
+        volumeAction.setOnHoverListener((view,event)->volumeHover(event));
+        rightActions.addView(volumeAction);
+        rightActions.addView(quickRow);
+        fullscreenAction=button(getString(R.string.player_fullscreen),this::toggleFullscreen);
+        fullscreenAction.setTag("playerFullscreen");
+        rightActions.addView(fullscreenAction);
+        bottomActions.addView(rightActions,new LinearLayout.LayoutParams(0,-2,1));
+        bottomBar.addView(bottomActions);
+        status=label("",NativeActionTokens.labelMediumSp());status.setTag("playbackStatus");status.setMaxLines(2);status.setEllipsize(TextUtils.TruncateAt.END);status.setGravity(Gravity.CENTER_VERTICAL);status.setPadding(dp(12),dp(8),dp(12),dp(8));status.setBackground(MediaStyle.surface(this,NativeActionTokens.surfaceContainerHigh(true),0,8));status.setOnClickListener(v->showDialog(new AlertDialog.Builder(this).setTitle("播放状态").setMessage(status.getText()).setPositiveButton("关闭",null)));status.setContentDescription("播放状态，点击查看完整信息");status.setVisibility(View.GONE);bottomBar.addView(status);
+        bottomDock=new FrameLayout(this);
+        bottomDock.setTag("playerControlPanel");
+        bottomDock.setOutlineProvider(new android.view.ViewOutlineProvider(){
+            @Override public void getOutline(View view,android.graphics.Outline outline){
+                outline.setRoundRect(0,0,view.getWidth(),view.getHeight(),dp(12));
+            }
+        });
+        backdrop=new PlaybackBackdrop(this);
+        bottomDock.addView(backdrop,new FrameLayout.LayoutParams(-1,-1));
+        bottomDock.addView(bottomBar,new FrameLayout.LayoutParams(-1,-2));
+        overlay.addView(bottomDock,new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM));
+        buildVideoFeedback();
         gestureHint=label("",17);gestureHint.setGravity(Gravity.CENTER);gestureHint.setPadding(dp(16),dp(12),dp(16),dp(12));gestureHint.setBackground(MediaStyle.surface(this,NativeActionTokens.surfaceContainerHigh(true),0,14));gestureHint.setVisibility(View.GONE);overlay.addView(gestureHint,new FrameLayout.LayoutParams(-2,-2,Gravity.CENTER));
         refreshPersonal();
         setContentView(root);
@@ -276,6 +345,238 @@ public final class PlayerActivity extends Activity {
         }).setNegativeButton(R.string.global_shuffle_cancel,null));
         final AlertDialog shown=filePicker;shown.setOnDismissListener(dialog->{if(filePicker==shown)filePicker=null;});
     }
+    private void buildVideoFeedback(){
+        playbackFeedback=new PlaybackIconButton(this,"play","");
+        playbackFeedback.setTag("playerPlaybackFeedback");
+        playbackFeedback.setGlyphSize(32);
+        playbackFeedback.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        playbackFeedback.setClickable(false);
+        playbackFeedback.setFocusable(false);
+        playbackFeedback.setBackground(MediaStyle.surface(this,PlayerChrome.alpha(android.graphics.Color.BLACK,150),0,36));
+        playbackFeedback.setVisibility(View.GONE);
+        overlay.addView(playbackFeedback,new FrameLayout.LayoutParams(dp(72),dp(72),Gravity.CENTER));
+        loadingIndicator=new com.google.android.material.progressindicator.CircularProgressIndicator(
+            new android.view.ContextThemeWrapper(this,R.style.LumenNativeActionsDark));
+        loadingIndicator.setIndicatorColor(android.graphics.Color.WHITE);
+        loadingIndicator.setIndicatorSize(dp(40));
+        loadingIndicator.setContentDescription(getString(R.string.player_buffering));
+        loadingIndicator.setTag("playerBuffering");
+        loadingIndicator.setIndeterminate(true);
+        loadingIndicator.setVisibility(View.GONE);
+        overlay.addView(loadingIndicator,new FrameLayout.LayoutParams(dp(56),dp(56),Gravity.CENTER));
+
+        seekPreview=new FrameLayout(this);
+        seekPreview.setTag("playerSeekPreview");
+        LinearLayout content=new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setGravity(Gravity.CENTER_HORIZONTAL);
+        content.setPadding(dp(8),dp(4),dp(8),dp(4));
+        content.setBackground(PlayerChrome.overlayPanel(this,238));
+        previewImage=new ImageView(this);
+        previewImage.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        previewImage.setVisibility(View.GONE);
+        content.addView(previewImage,new LinearLayout.LayoutParams(-1,dp(80)));
+        previewTime=label("",NativeActionTokens.labelMediumSp());
+        previewTime.setGravity(Gravity.CENTER);
+        previewTime.setMinHeight(dp(24));
+        content.addView(previewTime,new LinearLayout.LayoutParams(-1,-2));
+        seekPreview.addView(content,new FrameLayout.LayoutParams(-1,-1));
+        seekPreview.setVisibility(View.GONE);
+        seekPreview.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        overlay.addView(seekPreview,new FrameLayout.LayoutParams(dp(104),dp(32)));
+        previewRequests=new ImageRequests(new android.util.LruCache<String,android.graphics.Bitmap>(8));
+
+        volumePopup=new FrameLayout(this);
+        volumePopup.setTag("playerVolumeSlider");
+        volumePopup.setBackground(PlayerChrome.overlayPanel(this,238));
+        volumeSlider=new SeekBar(this);
+        volumeSlider.setContentDescription(getString(R.string.player_volume));
+        volumeSlider.setPadding(dp(12),0,dp(12),0);
+        volumeSlider.setOnHoverListener((view,event)->volumeHover(event));
+        volumeSlider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
+            public void onStartTrackingTouch(SeekBar slider){trackingVolume=true;handler.removeCallbacks(hideControls);handler.removeCallbacks(hideVolume);}
+            public void onProgressChanged(SeekBar slider,int value,boolean fromUser){
+                if(!fromUser)return;
+                android.media.AudioManager manager=volumeAudio();
+                int stream=android.media.AudioManager.STREAM_MUSIC;
+                if(value>0&&manager.isStreamMute(stream))manager.adjustStreamVolume(stream,android.media.AudioManager.ADJUST_UNMUTE,0);
+                manager.setStreamVolume(stream,value,0);
+                refreshVolume();
+            }
+            public void onStopTrackingTouch(SeekBar slider){trackingVolume=false;scheduleHide();if(!pointerOverVolume)handler.postDelayed(hideVolume,1000);}
+        });
+        volumePopup.addView(volumeSlider,new FrameLayout.LayoutParams(-1,-1));
+        volumePopup.setVisibility(View.GONE);
+        overlay.addView(volumePopup,new FrameLayout.LayoutParams(dp(160),dp(48)));
+    }
+    private void showSeekPreview(float x,float fraction){
+        if(!controlsVisible||seekPreview==null)return;
+        long duration=durationMs();
+        if(duration<=0&&file!=null)duration=(long)(file.optDouble("duration",0)*1000);
+        if(duration<=0)return;
+        long moment=Math.round(duration*fraction);
+        String path=seekPreviewPath(moment);
+        boolean hasPreview=!path.isEmpty();
+        if(!path.equals(previewPath)){
+            previewRequests.release(previewImage);
+            previewImage.setImageDrawable(null);
+            previewPath=path;
+            if(hasPreview&&api!=null)previewRequests.load(api,previewImage,path);
+        }
+        previewImage.setVisibility(hasPreview?View.VISIBLE:View.GONE);
+        previewTime.setText(clock(moment));
+        positionAbove(seekPreview,seek,x,dp(hasPreview?160:104),dp(hasPreview?112:32));
+        seekPreview.setVisibility(View.VISIBLE);
+    }
+    private String seekPreviewPath(long moment){
+        if(work==null||file==null||api==null)return "";
+        JSONArray bookmarks=work.optJSONArray("bookmarks");
+        if(bookmarks==null)return "";
+        long fileId=file.optLong("id");
+        for(int i=0;i<bookmarks.length();i++){
+            JSONObject item=bookmarks.optJSONObject(i);
+            if(item!=null&&item.optLong("file_id")==fileId&&!item.isNull("image")
+                &&Math.abs(item.optDouble("position",-1000)*1000-moment)<=750)return item.optString("image");
+        }
+        return "";
+    }
+    private void hideSeekPreview(){
+        if(seekPreview==null)return;
+        seekPreview.setVisibility(View.GONE);
+        if(!previewPath.isEmpty()){
+            previewRequests.release(previewImage);
+            previewImage.setImageDrawable(null);
+            previewPath="";
+        }
+    }
+    private void positionAbove(View popup,View anchor,float x,int width,int height){
+        int[] parentAt=new int[2],anchorAt=new int[2];
+        overlay.getLocationInWindow(parentAt);
+        anchor.getLocationInWindow(anchorAt);
+        FrameLayout.LayoutParams size=new FrameLayout.LayoutParams(width,height,Gravity.TOP|Gravity.LEFT);
+        int left=Math.round(anchorAt[0]-parentAt[0]+x-width/2f)-overlay.getPaddingLeft();
+        int limit=overlay.getWidth()-overlay.getPaddingLeft()-overlay.getPaddingRight()-width;
+        size.leftMargin=Math.max(0,Math.min(left,limit));
+        size.topMargin=Math.max(0,anchorAt[1]-parentAt[1]-overlay.getPaddingTop()-height-dp(4));
+        popup.setLayoutParams(size);
+    }
+    private void refreshBufferingIndicator(){
+        if(loadingIndicator==null)return;
+        boolean loading=buffering&&playbackNotice!=Notice.ERROR;
+        if(loading&&playbackFeedback!=null){
+            handler.removeCallbacks(endFeedback);
+            playbackFeedback.animate().cancel();
+            playbackFeedback.setVisibility(View.GONE);
+        }
+        loadingIndicator.setVisibility(loading?View.VISIBLE:View.GONE);
+    }
+    private void showPlaybackFeedback(boolean playing){
+        if(playbackFeedback==null)return;
+        handler.removeCallbacks(endFeedback);
+        playbackFeedback.animate().cancel();
+        playbackFeedback.setSymbol(playing?"play":"pause","");
+        playbackFeedback.setAlpha(0);
+        playbackFeedback.setVisibility(View.VISIBLE);
+        playbackFeedback.animate().alpha(1).setDuration(100).start();
+        handler.postDelayed(endFeedback,400);
+    }
+    private void queueBackdropSample(){
+        handler.removeCallbacks(sampleBackdrop);
+        if(started&&controlsVisible&&!portraitControls)handler.post(sampleBackdrop);
+    }
+    private void updateBackdrop(){
+        if(!started||!controlsVisible||portraitControls||player==null)return;
+        backdrop.sample(usesGlVideo()?vrVideo:video,handler);
+        if(Boolean.TRUE.equals(chromePlaying))handler.postDelayed(sampleBackdrop,400);
+    }
+    private void handleVideoTap(View view,MotionEvent event){
+        long delta=event.getEventTime()-lastTapTime;
+        int slop=android.view.ViewConfiguration.get(this).getScaledDoubleTapSlop();
+        boolean doubleTap=lastTapTime>0&&delta>=40&&delta<=android.view.ViewConfiguration.getDoubleTapTimeout()
+            &&Math.hypot(event.getX()-lastTapX,event.getY()-lastTapY)<=slop;
+        if(doubleTap){lastTapTime=0;toggleFullscreen();return;}
+        lastTapTime=event.getEventTime();
+        lastTapX=event.getX();lastTapY=event.getY();
+        view.performClick();
+    }
+    private android.media.AudioManager volumeAudio(){
+        return audio!=null?audio:(android.media.AudioManager)getSystemService(AUDIO_SERVICE);
+    }
+    private void changeVolume(int direction){
+        volumeAudio().adjustStreamVolume(android.media.AudioManager.STREAM_MUSIC,direction,0);
+        refreshVolume();
+    }
+    private void toggleMute(){
+        changeVolume(android.media.AudioManager.ADJUST_TOGGLE_MUTE);
+    }
+    private boolean volumeHover(MotionEvent event){
+        pointerOverVolume=event.getActionMasked()!=MotionEvent.ACTION_HOVER_EXIT;
+        handler.removeCallbacks(hideVolume);
+        if(pointerOverVolume)showVolume(true);
+        else if(!trackingVolume)handler.postDelayed(hideVolume,250);
+        return false;
+    }
+    private void showVolume(boolean show){
+        if(volumePopup==null)return;
+        handler.removeCallbacks(hideVolume);
+        if(!show||!controlsVisible||volumeAction.getVisibility()!=View.VISIBLE){
+            volumePopup.setVisibility(View.GONE);
+            pointerOverVolume=false;
+            trackingVolume=false;
+            return;
+        }
+        refreshVolume();
+        positionAbove(volumePopup,volumeAction,volumeAction.getWidth()/2f,dp(160),dp(48));
+        volumePopup.setVisibility(View.VISIBLE);
+    }
+    private void refreshVolume(){
+        if(volumeAction==null)return;
+        android.media.AudioManager manager=volumeAudio();
+        int stream=android.media.AudioManager.STREAM_MUSIC;
+        boolean mute=manager.isStreamMute(stream);
+        volumeAction.setText(showLandscapeLabels?getString(R.string.player_volume):"");
+        volumeAction.setContentDescription(getString(mute?R.string.player_unmute:R.string.player_mute));
+        volumeAction.setTooltipText(volumeAction.getContentDescription());
+        PlayerChrome.panelAction(volumeAction,mute?"muted":"volume");
+        if(volumeSlider!=null){
+            volumeSlider.setMax(manager.getStreamMaxVolume(stream));
+            if(!trackingVolume)volumeSlider.setProgress(mute?0:manager.getStreamVolume(stream));
+        }
+    }
+    private void toggleFullscreen(){
+        setPlayerImmersive(!immersive);
+        showControls(true,true);
+    }
+    private void refreshFullscreen(){
+        if(fullscreenAction==null)return;
+        fullscreenAction.setText(showLandscapeLabels?getString(R.string.player_fullscreen):"");
+        fullscreenAction.setContentDescription(getString(immersive?R.string.player_exit_fullscreen:R.string.player_fullscreen));
+        fullscreenAction.setTooltipText(fullscreenAction.getContentDescription()+" · F");
+        PlayerChrome.panelAction(fullscreenAction,immersive?"exit-fullscreen":"fullscreen");
+    }
+    private boolean keyboardShortcut(KeyEvent event){
+        if(!event.isFromSource(android.view.InputDevice.SOURCE_KEYBOARD)
+            ||event.isFromSource(android.view.InputDevice.SOURCE_GAMEPAD)||event.isFromSource(android.view.InputDevice.SOURCE_DPAD))return false;
+        int key=event.getKeyCode();
+        boolean supported=key==KeyEvent.KEYCODE_SPACE||key==KeyEvent.KEYCODE_DPAD_LEFT||key==KeyEvent.KEYCODE_DPAD_RIGHT
+            ||key==KeyEvent.KEYCODE_DPAD_UP||key==KeyEvent.KEYCODE_DPAD_DOWN||key==KeyEvent.KEYCODE_F
+            ||key==KeyEvent.KEYCODE_M||key==KeyEvent.KEYCODE_ESCAPE;
+        if(event.getAction()==KeyEvent.ACTION_DOWN)showControls(true,true);
+        if(!supported||!event.hasNoModifiers())return false;
+        if(event.getAction()!=KeyEvent.ACTION_DOWN)return true;
+        if(event.getRepeatCount()>0&&(key==KeyEvent.KEYCODE_SPACE||key==KeyEvent.KEYCODE_F||key==KeyEvent.KEYCODE_M||key==KeyEvent.KEYCODE_ESCAPE))return true;
+        switch(key){
+            case KeyEvent.KEYCODE_SPACE:performAction(ControllerBindings.Action.TOGGLE);break;
+            case KeyEvent.KEYCODE_DPAD_LEFT:performAction(ControllerBindings.Action.BACKWARD);break;
+            case KeyEvent.KEYCODE_DPAD_RIGHT:performAction(ControllerBindings.Action.FORWARD);break;
+            case KeyEvent.KEYCODE_DPAD_UP:changeVolume(android.media.AudioManager.ADJUST_RAISE);break;
+            case KeyEvent.KEYCODE_DPAD_DOWN:changeVolume(android.media.AudioManager.ADJUST_LOWER);break;
+            case KeyEvent.KEYCODE_F:toggleFullscreen();break;
+            case KeyEvent.KEYCODE_M:toggleMute();break;
+            case KeyEvent.KEYCODE_ESCAPE:if(immersive)setPlayerImmersive(false);break;
+        }
+        return true;
+    }
     private void videoTap(){showControls(!controlsVisible);}
     private void cancelHoldSpeed(){handler.removeCallbacks(beginHoldSpeed);boolean wasActive=holdSpeed.active();boolean restored=holdSpeed.end();if(wasActive){showControls(holdControlsVisible);if(!restored&&status!=null)setPlaybackNotice("恢复原速失败，请重新选择播放速度",Notice.WARNING);}}
     private void arrangePlayerControls(int width,int height){
@@ -284,35 +585,167 @@ public final class PlayerActivity extends Activity {
         if(w==controlWidth&&h==controlHeight&&font==controlFont&&portrait==portraitControls)return;controlWidth=w;controlHeight=h;controlFont=font;portraitControls=portrait;
         boolean shortWindow=h<dp(280),large=font>1.35f;
         topBookmark.setVisibility(View.GONE);rotate.setVisibility(portrait?View.VISIBLE:View.GONE);portraitInfo.setVisibility(portrait&&controlsVisible?View.VISIBLE:View.GONE);portraitHoldHint.setVisibility(portrait&&controlsVisible?View.VISIBLE:View.GONE);
-        boolean compactNotice=playbackNotice!=Notice.NONE&&!portrait&&h<dp(380),tinyNotice=compactNotice&&h<dp(240);int quickHeight=dp(large?80:56),timelineHeight=tinyNotice?0:dp(portrait&&!large?48:80);int noticeHeight=playbackNotice==Notice.NONE?0:dp(large?80:56);int bottomHeight=timelineHeight+(compactNotice?0:shortWindow?dp(48):quickHeight)+dp(12)+noticeHeight;
+        boolean compactNotice=playbackNotice!=Notice.NONE&&!portrait&&h<dp(380);
+        boolean tinyNotice=compactNotice&&h<dp(240);
+        boolean clockAbove=portrait?large:w<dp(460);
+        int panelWidth=portrait?w:Math.min(dp(960),Math.round(w*.92f));
+        showLandscapeLabels=!portrait&&w>=dp(1100);
+        int toolWidth=dp(showLandscapeLabels?64:48);
+        int quickHeight=dp(portrait?(large?80:56):48);
+        boolean showNavigation=!portrait&&panelWidth>=dp(660);
+        boolean showQuickActions=!shortWindow&&(portrait||panelWidth>=dp(500));
+        boolean showBottomActions=!(shortWindow&&portrait||compactNotice);
+        int timelineHeight=tinyNotice?0:dp(clockAbove?72:48);
+        int noticeHeight=playbackNotice==Notice.NONE?0:dp(large?80:56);
+        int panelHeight=timelineHeight+(showBottomActions?quickHeight:0)+dp(portrait?12:4);
+        int bottomHeight=panelHeight+dp(portrait?0:16)+noticeHeight;
+
         noticePause.setVisibility(compactNotice?View.VISIBLE:View.GONE);
-        quickRow.setVisibility(shortWindow||!portrait&&w<dp(480)?View.GONE:View.VISIBLE);quickSpacer.setVisibility(portrait||quickRow.getVisibility()==View.GONE?View.GONE:View.VISIBLE);quickRow.setLayoutParams(new LinearLayout.LayoutParams(portrait?0:dp(large?288:256),-2,portrait?1:0));playbackRow.setVisibility(portrait?View.GONE:View.VISIBLE);
-        bottomActions.setVisibility(shortWindow&&portrait||compactNotice?View.GONE:View.VISIBLE);timelineRow.setVisibility(tinyNotice?View.GONE:View.VISIBLE);
-        for(int i=0;i<quickRow.getChildCount();i++)quickRow.getChildAt(i).setLayoutParams(new LinearLayout.LayoutParams(0,quickHeight,1));
-        timelineRow.setOrientation(portrait&&!large?LinearLayout.HORIZONTAL:LinearLayout.VERTICAL);
-        boolean clockFirst=timelineRow.getOrientation()==LinearLayout.VERTICAL;
-        if((timelineRow.indexOfChild(time)==0)!=clockFirst){timelineRow.removeView(time);timelineRow.addView(time,clockFirst?0:timelineRow.getChildCount());}
-        time.setGravity((clockFirst?Gravity.START:Gravity.END)|Gravity.CENTER_VERTICAL);time.setMaxLines(2);time.setLayoutParams(new LinearLayout.LayoutParams(clockFirst?-1:-2,-2));seek.setLayoutParams(new LinearLayout.LayoutParams(clockFirst?-1:0,dp(48),clockFirst?0:1));
+        quickSpacer.setVisibility(portrait?View.GONE:View.VISIBLE);
+        playbackRow.setVisibility(portrait?View.GONE:View.VISIBLE);
+        ViewGroup.LayoutParams transportSize=playbackRow.getLayoutParams();
+        transportSize.height=quickHeight;
+        playbackRow.setLayoutParams(transportSize);
+        bottomActions.setVisibility(showBottomActions?View.VISIBLE:View.GONE);
+        timelineRow.setVisibility(tinyNotice?View.GONE:View.VISIBLE);
+        arrangeQuickActions(portrait,showQuickActions,toolWidth,quickHeight);
+        topBar.setBackground(shade(true,!portrait));
+        arrangeTimeline(portrait,clockAbove,panelWidth);
+        layoutPlaybackNotice(portrait,panelWidth,panelHeight,noticeHeight);
         int videoHeight=portrait?Math.round(width*9f/16):height;
         int videoTop=portrait?Math.max(overlay.getPaddingTop()+dp(80),Math.round((height-videoHeight)*.30f)):0;
         if(portrait)videoTop=Math.min(videoTop,Math.max(overlay.getPaddingTop()+dp(64),height-videoHeight-bottomHeight-dp(64)));
         FrameLayout.LayoutParams viewport=new FrameLayout.LayoutParams(-1,videoHeight,Gravity.TOP);viewport.topMargin=videoTop;video.setLayoutParams(viewport);FrameLayout.LayoutParams filteredViewport=new FrameLayout.LayoutParams(-1,videoHeight,Gravity.TOP);filteredViewport.topMargin=videoTop;vrVideo.setLayoutParams(filteredViewport);
-        centerTransportFits=portrait||h>=bottomHeight+dp(128);int centerY=portrait?videoTop+videoHeight/2:Math.max(overlay.getPaddingTop()+dp(96),Math.min(height/2,height-overlay.getPaddingBottom()-bottomHeight-dp(40)));FrameLayout.LayoutParams transport=new FrameLayout.LayoutParams(-1,dp(64),Gravity.TOP);transport.topMargin=centerY-dp(32)-overlay.getPaddingTop();transportControls.setLayoutParams(transport);transportControls.setVisibility(controlsVisible&&centerTransportFits?View.VISIBLE:View.GONE);
+        if(portrait){
+            FrameLayout.LayoutParams transport=new FrameLayout.LayoutParams(-1,dp(64),Gravity.TOP);
+            transport.topMargin=videoTop+videoHeight/2-dp(32)-overlay.getPaddingTop();
+            transportControls.setLayoutParams(transport);
+        }
+        transportControls.setVisibility(controlsVisible&&portrait?View.VISIBLE:View.GONE);
         FrameLayout.LayoutParams hint=new FrameLayout.LayoutParams(-2,-2,Gravity.TOP|Gravity.CENTER_HORIZONTAL);hint.topMargin=Math.max(dp(68),videoTop-overlay.getPaddingTop()-dp(60));portraitHoldHint.setLayoutParams(hint);
         int railWidth=dp(large?76:64);FrameLayout.LayoutParams info=new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM);info.leftMargin=dp(4);info.rightMargin=railWidth+dp(8);info.bottomMargin=bottomHeight+dp(8);portraitInfo.setLayoutParams(info);
         personalRow.setOrientation(LinearLayout.VERTICAL);FrameLayout.LayoutParams personal=new FrameLayout.LayoutParams(railWidth,-2,Gravity.BOTTOM|Gravity.END);personal.bottomMargin=bottomHeight+dp(16);personalRow.setLayoutParams(personal);personalRow.setVisibility(portrait&&controlsVisible?View.VISIBLE:View.GONE);
-        railBookmark.setVisibility(large?View.GONE:View.VISIBLE);railMore.setVisibility(View.VISIBLE);stylePlayerPersonal();
-        boolean showNavigation=!portrait&&w>=dp(720)&&!large;
+        railBookmark.setVisibility(large?View.GONE:View.VISIBLE);railMore.setVisibility(View.VISIBLE);
+        arrangePersonalActions(portrait,large,w);
+        stylePlayerPersonal();
         previousVideo.setVisibility(showNavigation?View.VISIBLE:View.GONE);nextVideo.setVisibility(showNavigation?View.VISIBLE:View.GONE);
-        for(int i=0;i<playbackRow.getChildCount();i++)playbackRow.getChildAt(i).setLayoutParams(new LinearLayout.LayoutParams(dp(48),dp(48)));
+        for(int i=0;i<playbackRow.getChildCount();i++){
+            PlaybackIconButton control=(PlaybackIconButton)playbackRow.getChildAt(i);
+            control.setGlyphSize(control==pause?28:22);
+            control.setLayoutParams(new LinearLayout.LayoutParams(dp(48),dp(48)));
+        }
         int vrHeight=dp(large?104:64);vrToolbarFits=h>=bottomHeight+vrHeight+dp(68);for(int i=0;i<vrBar.getChildCount();i++)vrBar.getChildAt(i).setLayoutParams(new LinearLayout.LayoutParams(0,vrHeight,1));FrameLayout.LayoutParams vr=new FrameLayout.LayoutParams(Math.min(dp(430),Math.max(dp(280),w-dp(32))),vrHeight,Gravity.BOTTOM|Gravity.CENTER_HORIZONTAL);vr.bottomMargin=bottomHeight+dp(16);vrBar.setLayoutParams(vr);vrBar.setVisibility(vrEnabled&&controlsVisible&&vrToolbarFits?View.VISIBLE:View.GONE);
-        time.setVisibility(View.VISIBLE);status.setVisibility(playbackNotice==Notice.NONE?View.GONE:View.VISIBLE);status.setLayoutParams(new LinearLayout.LayoutParams(-1,noticeHeight));
+        time.setVisibility(View.VISIBLE);
+        status.setVisibility(controlsVisible&&playbackNotice!=Notice.NONE?View.VISIBLE:View.GONE);
+        if(!portrait&&controlsVisible)queueBackdropSample();
+    }
+    private void arrangeQuickActions(boolean portrait,boolean showQuickActions,int width,int height){
+        int gap=dp(8);
+        rightActions.setLayoutParams(new LinearLayout.LayoutParams(portrait?0:-2,-2,portrait?1:0));
+        quickRow.setVisibility(showQuickActions?View.VISIBLE:View.GONE);
+        LinearLayout.LayoutParams tools=new LinearLayout.LayoutParams(portrait?-1:-2,-2);
+        if(!portrait&&showQuickActions)tools.setMarginStart(gap);
+        quickRow.setLayoutParams(tools);
+        String[] labels={"音轨","字幕","倍速","选集"};
+        String[] icons={"audio","subtitle","speed","files"};
+        for(int i=0;i<quickRow.getChildCount();i++){
+            Button control=(Button)quickRow.getChildAt(i);
+            LinearLayout.LayoutParams size=new LinearLayout.LayoutParams(portrait?0:width,height,portrait?1:0);
+            if(!portrait&&i>0)size.setMarginStart(gap);
+            control.setLayoutParams(size);
+            control.setText(portrait||showLandscapeLabels?labels[i]:"");
+            control.setTooltipText(labels[i]);
+            if(portrait)PlayerChrome.quiet(control,i==2?null:icons[i],true);
+            else PlayerChrome.panelAction(control,icons[i]);
+        }
+        refreshQuickSpeed();
+        volumeAction.setVisibility(portrait?View.GONE:View.VISIBLE);
+        fullscreenAction.setVisibility(portrait?View.GONE:View.VISIBLE);
+        volumeAction.setLayoutParams(new LinearLayout.LayoutParams(width,height));
+        LinearLayout.LayoutParams full=new LinearLayout.LayoutParams(width,height);
+        full.setMarginStart(gap);
+        fullscreenAction.setLayoutParams(full);
+        refreshVolume();
+        refreshFullscreen();
+    }
+
+    private void layoutPlaybackNotice(boolean portrait,int width,int panelHeight,int height){
+        ViewGroup target=portrait?bottomBar:overlay;
+        if(status.getParent()!=target){
+            ((ViewGroup)status.getParent()).removeView(status);
+            target.addView(status);
+        }
+        if(portrait)status.setLayoutParams(new LinearLayout.LayoutParams(-1,height));
+        else {
+            FrameLayout.LayoutParams size=new FrameLayout.LayoutParams(width,height,Gravity.BOTTOM|Gravity.CENTER_HORIZONTAL);
+            size.bottomMargin=panelHeight+dp(24);
+            status.setLayoutParams(size);
+        }
+    }
+
+    private void arrangeTimeline(boolean portrait,boolean clockAbove,int panelWidth){
+        bottomBar.setBackground(portrait?shade(false,false):PlayerChrome.overlayPanel(this,140));
+        bottomBar.setPadding(dp(portrait?8:12),dp(portrait?8:2),dp(portrait?8:12),dp(portrait?4:2));
+        bottomDock.setClipToOutline(!portrait);
+        backdrop.setVisibility(portrait?View.GONE:View.VISIBLE);
+        FrameLayout.LayoutParams dock=new FrameLayout.LayoutParams(portrait?-1:panelWidth,-2,Gravity.BOTTOM|Gravity.CENTER_HORIZONTAL);
+        if(!portrait)dock.bottomMargin=dp(16);
+        bottomDock.setLayoutParams(dock);
+        seek.landscape(!portrait,new PlaybackSeekBar.Preview(){
+            public void position(float x,float fraction){showSeekPreview(x,fraction);}
+            public void hide(){hideSeekPreview();}
+        });
+        timelineRow.setOrientation(clockAbove?LinearLayout.VERTICAL:LinearLayout.HORIZONTAL);
+        if((timelineRow.indexOfChild(time)==0)!=clockAbove){
+            timelineRow.removeView(time);
+            timelineRow.addView(time,clockAbove?0:timelineRow.getChildCount());
+        }
+        time.setTextSize(portrait?NativeActionTokens.labelSmallSp():NativeActionTokens.labelMediumSp());
+        time.setTextColor(portrait?PlayerChrome.text():android.graphics.Color.WHITE);
+        time.setFontFeatureSettings(portrait?null:"'tnum'");
+        time.setGravity((clockAbove?Gravity.START:Gravity.END)|Gravity.CENTER_VERTICAL);
+        time.setMaxLines(portrait?2:1);
+        time.setEllipsize(portrait?null:TextUtils.TruncateAt.END);
+        time.setPaddingRelative(!portrait&&!clockAbove?dp(12):0,0,0,0);
+        time.setLayoutParams(new LinearLayout.LayoutParams(clockAbove?-1:-2,-2));
+        seek.setLayoutParams(new LinearLayout.LayoutParams(clockAbove?-1:0,dp(48),clockAbove?0:1));
+    }
+    private void arrangePersonalActions(boolean portrait,boolean large,int availableWidth){
+        landscapePersonal.setVisibility(!portrait&&!externalPlayback?View.VISIBLE:View.GONE);
+        LinearLayout destination=portrait?personalRow:landscapePersonal;
+        if(personalFavorite.getParent()!=destination){
+            ((LinearLayout)personalFavorite.getParent()).removeView(personalFavorite);
+            ((LinearLayout)personalRating.getParent()).removeView(personalRating);
+            if(!portrait)landscapePersonal.addView(personalLike);
+            else landscapePersonal.removeView(personalLike);
+            destination.addView(personalFavorite,portrait?0:destination.getChildCount());
+            destination.addView(personalRating,portrait?1:destination.getChildCount());
+        }
+        int railHeight=dp(large?72:64);
+        for(Button action:new Button[]{railBookmark,railMore})action.setLayoutParams(new LinearLayout.LayoutParams(-1,railHeight));
+        int width=portrait?-1:dp(availableWidth<dp(360)?48:availableWidth>=dp(600)||large?72:64);
+        int height=portrait?railHeight:dp(large?64:48);
+        LinearLayout.LayoutParams group=new LinearLayout.LayoutParams(-2,dp(large?64:48));
+        group.setMarginEnd(availableWidth>=dp(480)?dp(8):0);
+        landscapePersonal.setLayoutParams(group);
+        for(Button action:new Button[]{personalLike,personalFavorite,personalRating})action.setLayoutParams(new LinearLayout.LayoutParams(width,height));
     }
     private void stylePlayerPersonal(){
         if(personalRow==null)return;
-        String[] symbols={"heart","star","bookmark","more"};
-        boolean large=getResources().getConfiguration().fontScale>1.35f;
-        for(int i=0;i<personalRow.getChildCount();i++){Button action=(Button)personalRow.getChildAt(i);PlayerChrome.quiet(action,symbols[i],true);action.setTextSize(NativeActionTokens.labelSmallSp());action.setMinHeight(dp(large?72:64));action.setMinimumHeight(dp(large?72:64));action.setLayoutParams(new LinearLayout.LayoutParams(-1,dp(large?72:64)));}
+        stylePersonalAction(personalLike,"like");
+        stylePersonalAction(personalFavorite,"heart");
+        stylePersonalAction(personalRating,"star");
+        stylePersonalAction(railBookmark,"bookmark");
+        stylePersonalAction(railMore,"more");
+    }
+    private void stylePersonalAction(Button action,String symbol){
+        boolean landscape=action.getParent()==landscapePersonal;
+        PlayerChrome.quiet(action,symbol,true);
+        action.setTextSize(landscape&&controlWidth>=dp(480)?NativeActionTokens.labelMediumSp():NativeActionTokens.labelSmallSp());
+        if(landscape){
+            action.setPaddingRelative(dp(4),dp(2),dp(4),dp(2));
+            action.setTooltipText(action.getContentDescription());
+        }
     }
     private void updatePortraitInfo(){
         if(portraitTitle==null)return;
@@ -345,24 +778,63 @@ public final class PlayerActivity extends Activity {
             case MotionEvent.ACTION_UP:
                 cancelHoldSpeed();if(holdActivated){holdActivated=false;swipeSeeking=false;scheduleHide();return true;}
                 if(swipeSeeking&&!swipeCancelled){seekTo(swipeTarget);handler.postDelayed(hideGesture,700);showControls(true);}
-                else if(!swipeCancelled&&Math.hypot(event.getX()-swipeX,event.getY()-swipeY)<android.view.ViewConfiguration.get(this).getScaledTouchSlop())view.performClick();
+                else if(!swipeCancelled&&Math.hypot(event.getX()-swipeX,event.getY()-swipeY)<android.view.ViewConfiguration.get(this).getScaledTouchSlop())handleVideoTap(view,event);
                 swipeSeeking=false;scheduleHide();return true;
             case MotionEvent.ACTION_CANCEL:
                 cancelHoldSpeed();swipeCancelled=true;swipeSeeking=false;gestureHint.setVisibility(View.GONE);scheduleHide();return true;
             default:return true;
         }
     }
+    private boolean canHideChrome(){
+        return Boolean.TRUE.equals(chromePlaying)&&playbackNotice!=Notice.ERROR&&!portraitControls
+            &&!holdSpeed.active()&&playbackDialogs==0&&!personalDialogOpen&&personalPending.isEmpty()
+            &&!dragging&&!trackingVolume;
+    }
     private void scheduleHide(){
         handler.removeCallbacks(hideControls);
-        if(playbackNotice!=Notice.ERROR&&!portraitControls&&!holdSpeed.active()&&playbackDialogs==0&&!personalDialogOpen&&personalPending.isEmpty()&&player!=null&&player.isPlaying()&&!dragging)handler.postDelayed(hideControls,4500);
+        if(controlsVisible&&canHideChrome())handler.postDelayed(hideControls,3000);
     }
-    private void showControls(boolean visible){
+    private void showControls(boolean visible){showControls(visible,false);}
+    private void showControls(boolean visible,boolean fade){
+        boolean changed=controlsVisible!=visible;
         controlsVisible=visible;
-        topBar.setVisibility(visible?View.VISIBLE:View.GONE);bottomBar.setVisibility(visible?View.VISIBLE:View.GONE);
-        if(personalRow!=null)personalRow.setVisibility(visible&&portraitControls?View.VISIBLE:View.GONE);if(portraitHoldHint!=null)portraitHoldHint.setVisibility(visible&&portraitControls?View.VISIBLE:View.GONE);if(portraitInfo!=null)portraitInfo.setVisibility(visible&&portraitControls?View.VISIBLE:View.GONE);
-        if(transportControls!=null)transportControls.setVisibility(visible&&centerTransportFits?View.VISIBLE:View.GONE);
+        if(changed||!fade){
+            setChromeView(topBar,visible,fade&&changed);
+            setChromeView(bottomDock,visible,fade&&changed);
+        }
+        if(bottomBar!=null)bottomBar.setVisibility(visible||fade?View.VISIBLE:View.GONE);
+        if(personalRow!=null)personalRow.setVisibility(visible&&portraitControls?View.VISIBLE:View.GONE);
+        if(portraitHoldHint!=null)portraitHoldHint.setVisibility(visible&&portraitControls?View.VISIBLE:View.GONE);
+        if(portraitInfo!=null)portraitInfo.setVisibility(visible&&portraitControls?View.VISIBLE:View.GONE);
+        if(transportControls!=null)transportControls.setVisibility(visible&&portraitControls?View.VISIBLE:View.GONE);
         if(vrBar!=null)vrBar.setVisibility(visible&&vrEnabled&&vrToolbarFits?View.VISIBLE:View.GONE);
-        if(visible)scheduleHide();else handler.removeCallbacks(hideControls);
+        if(status!=null)status.setVisibility(visible&&playbackNotice!=Notice.NONE?View.VISIBLE:View.GONE);
+        if(visible){
+            scheduleHide();
+            if(changed){refreshVolume();queueBackdropSample();}
+        }
+        else {
+            handler.removeCallbacks(hideControls);
+            handler.removeCallbacks(sampleBackdrop);
+            hideSeekPreview();
+            showVolume(false);
+        }
+    }
+    private void setChromeView(View view,boolean visible,boolean fade){
+        if(view==null)return;
+        view.animate().cancel();
+        if(!fade){
+            view.setAlpha(1);
+            view.setVisibility(visible?View.VISIBLE:View.GONE);
+            return;
+        }
+        if(visible){
+            if(view.getVisibility()!=View.VISIBLE)view.setAlpha(0);
+            view.setVisibility(View.VISIBLE);
+        }
+        view.animate().alpha(visible?1:0).setDuration(200).withEndAction(()->{
+            if(!visible&&!controlsVisible)view.setVisibility(View.GONE);
+        }).start();
     }
     private void setPlayerImmersive(boolean enabled){
         immersive=enabled;
@@ -373,19 +845,25 @@ public final class PlayerActivity extends Activity {
         }else getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_STABLE|View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN|View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION|
             (enabled?View.SYSTEM_UI_FLAG_FULLSCREEN|View.SYSTEM_UI_FLAG_HIDE_NAVIGATION|View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY:0));
         root.requestApplyInsets();
+        if(fullscreenAction!=null)refreshFullscreen();
     }
     private void refreshPersonal(){
         if(personalRating==null)return;
-        if(externalPlayback){for(Button control:new Button[]{personalRating,personalFavorite,personalDisliked,railBookmark,topBookmark,quickFiles,previousVideo,nextVideo})if(control!=null){control.setEnabled(false);control.setContentDescription("仅媒体库影片可用");}stylePlayerPersonal();updatePortraitInfo();return;}
+        if(externalPlayback){for(Button control:new Button[]{personalRating,personalFavorite,personalLike,personalDisliked,railBookmark,topBookmark,quickFiles,previousVideo,nextVideo})if(control!=null){control.setEnabled(false);control.setContentDescription("仅媒体库影片可用");}stylePlayerPersonal();updatePortraitInfo();return;}
         boolean available=work!=null&&file!=null;
         boolean enabled=available&&!personalPending.contains(work.optLong("id"));
-        for(Button control:new Button[]{personalRating,personalFavorite,personalDisliked})if(control!=null)control.setEnabled(enabled);
+        for(Button control:new Button[]{personalRating,personalFavorite,personalLike,personalDisliked})if(control!=null)control.setEnabled(enabled);
         if(!available)return;
-        personalRating.setSelected(!work.isNull("rating"));personalRating.setText(work.isNull("rating")?"评分":work.optInt("rating")+" 分");MediaStyle.icon(personalRating,"star",!work.isNull("rating"));
-        personalFavorite.setText(work.optInt("favorite")==1?"已收藏":"收藏");MediaStyle.icon(personalFavorite,"heart",work.optInt("favorite")==1);
+        personalRating.setSelected(!work.isNull("rating"));personalRating.setText(work.isNull("rating")?"评分":work.optInt("rating")+" 分");
+        personalRating.setContentDescription(work.isNull("rating")?getString(R.string.personal_rating_unset):getString(R.string.personal_rating_value,work.optInt("rating")));
+        boolean liked=work.optInt("liked")==1,favorite=work.optInt("favorite")==1;
+        personalLike.setSelected(liked);
+        personalLike.setContentDescription(getString(liked?R.string.player_unlike:R.string.player_like));
+        personalFavorite.setSelected(favorite);
+        personalFavorite.setText(favorite?"已收藏":"收藏");
+        personalFavorite.setContentDescription(favorite?"取消收藏":"收藏");
         if(personalDisliked!=null){personalDisliked.setText("不喜欢");MediaStyle.icon(personalDisliked,"ban",work.optInt("disliked")==1);personalDisliked.setSelected(work.optInt("disliked")==1);personalDisliked.setContentDescription(work.optInt("disliked")==1?"取消不喜欢":"不喜欢");PlayerChrome.quiet(personalDisliked,"ban",false);personalDisliked.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);}
-        personalFavorite.setSelected(work.optInt("favorite")==1);
-        personalFavorite.setContentDescription(work.optInt("favorite")==1?"取消喜欢 / 收藏":"喜欢 / 收藏");stylePlayerPersonal();updatePortraitInfo();
+        stylePlayerPersonal();updatePortraitInfo();
     }
     private void togglePersonal(String field){
         if(!requireLibrary("我的评价"))return;
@@ -405,7 +883,7 @@ public final class PlayerActivity extends Activity {
                     personalPending.remove(id);
                     try{
                         if(saved!=null){for(String key:new String[]{"rating","favorite","watchlist","liked","disliked"})target.put(key,saved.opt(key));}
-                        else {java.util.Iterator<String> keys=fields.keys();while(keys.hasNext()){String key=keys.next();Object value=fields.get(key);target.put(key,value instanceof Boolean?((Boolean)value?1:0):value);}if(fields.optBoolean("liked"))target.put("disliked",0);if(fields.optBoolean("disliked"))target.put("liked",0);}
+                        else {java.util.Iterator<String> keys=fields.keys();while(keys.hasNext()){String key=keys.next();Object value=fields.get(key);target.put(key,value instanceof Boolean?((Boolean)value?1:0):value);}if(fields.optBoolean("liked")||fields.optBoolean("favorite"))target.put("disliked",0);if(fields.optBoolean("disliked"))target.put("liked",0);}
                         if(work!=null&&work.optLong("id")==id){for(String key:new String[]{"rating","favorite","watchlist","liked","disliked"})work.put(key,target.opt(key));refreshPersonal();}
                     }catch(Exception ignored){}
                     Toast.makeText(this,"已保存",Toast.LENGTH_SHORT).show();scheduleHide();
@@ -445,6 +923,14 @@ public final class PlayerActivity extends Activity {
         playbackDialogs++;handler.removeCallbacks(hideControls);dialog.setOnDismissListener(d->{if(heading.equals("我的评价"))personalDisliked=null;playbackDialogs--;scheduleHide();});dialog.show();MediaStyle.sheet(dialog);
         if(root.getWidth()>root.getHeight()&&dialog.getWindow()!=null){dialog.getWindow().setGravity(Gravity.RIGHT);dialog.getWindow().setLayout(Math.min(dp(360),Math.max(dp(300),root.getWidth()/2)),-1);}return dialog;
     }
+    private void showPersonalMenu(){
+        if(personalFavorite.getParent()==landscapePersonal){
+            playerOptions("我的评价",new String[]{"不喜欢"},new Runnable[]{()->togglePersonal("disliked")});
+        }else{
+            playerOptions("我的评价",new String[]{"评分","收藏","不喜欢"},
+                new Runnable[]{this::choosePersonalRating,()->togglePersonal("favorite"),()->togglePersonal("disliked")});
+        }
+    }
     private void playbackSettings(){
         cancelHoldSpeed();LinearLayout content=new LinearLayout(this);content.setOrientation(LinearLayout.VERTICAL);content.setPadding(dp(16),dp(8),dp(16),dp(12));
         LinearLayout tabs=new LinearLayout(this);tabs.setTag("playerSettingTabs");content.addView(tabs);
@@ -458,8 +944,8 @@ public final class PlayerActivity extends Activity {
         page.removeAllViews();String[] names;Runnable[] actions;
         if(externalPlayback&&tab==0){TextView scope=label("外部视频独立播放；评分、书签、选集和队列等操作仅适用于媒体库影片。",NativeActionTokens.bodyMediumSp());scope.setTextColor(PlayerChrome.muted());scope.setPadding(0,0,0,dp(8));page.addView(scope);}
         if(tab==1){names=new String[]{"屏幕方向","VR 设置","实时美颜","切换全屏"};actions=new Runnable[]{this::orientationSettings,this::vrSettings,this::beautySettings,()->setPlayerImmersive(!immersive)};}
-        else if(tab==2){names=new String[]{"解码模式","播放诊断","蓝牙 / 手柄映射"};actions=new Runnable[]{this::decoder,this::diagnostics,()->{if(controller!=null)controller.settings();}};}
-        else {names=new String[]{"音轨","字幕","播放速度","自动播放下一集","选集 / 文件","时间点书签","我的评价","播放队列","上个视频","下个视频"};actions=new Runnable[]{()->tracks(false),this::subtitleOptions,this::speedSettings,this::autoNextSettings,this::chooseFile,this::bookmarkMenu,()->playerOptions("我的评价",new String[]{"评分","收藏","不喜欢"},new Runnable[]{this::choosePersonalRating,()->togglePersonal("favorite"),()->togglePersonal("disliked")}),this::showPlayerQueue,()->stepVideo(-1),()->stepVideo(1)};}
+        else if(tab==2){names=new String[]{"解码模式","播放诊断","蓝牙 / 手柄映射",getString(R.string.player_shortcuts)};actions=new Runnable[]{this::decoder,this::diagnostics,()->{if(controller!=null)controller.settings();},this::showKeyboardShortcuts};}
+        else {names=new String[]{"音轨","字幕","播放速度","自动播放下一集","选集 / 文件","时间点书签","我的评价","播放队列","上个视频","下个视频"};actions=new Runnable[]{()->tracks(false),this::subtitleOptions,this::speedSettings,this::autoNextSettings,this::chooseFile,this::bookmarkMenu,this::showPersonalMenu,this::showPlayerQueue,()->stepVideo(-1),()->stepVideo(1)};}
         LinearLayout card=PlayerChrome.card(this);addSettingGroup(page,card);
         for(int i=0;i<names.length;i++){
             if(names[i].equals("自动播放下一集")){
@@ -471,6 +957,10 @@ public final class PlayerActivity extends Activity {
             if(externalPlayback&&libraryAction(names[i])){choice.setEnabled(false);choice.setContentDescription(names[i]+"，仅媒体库可用");}
             PlayerChrome.row(card,choice,settingSymbol(names[i]),settingSummary(names[i]),true);if(names[i].equals("实时美颜")){beautyControl=choice;refreshBeauty();}
         }
+    }
+    private void showKeyboardShortcuts(){
+        showDialog(new AlertDialog.Builder(this).setTitle(R.string.player_shortcuts)
+            .setMessage(R.string.player_shortcut_list).setPositiveButton(android.R.string.ok,null));
     }
     private void showPlayerQueue(){
         if(!requireLibrary("手机播放队列"))return;
@@ -544,8 +1034,17 @@ public final class PlayerActivity extends Activity {
         }
         if(!vrEnabled||!vrHeadset)showControls(true);
     }
-    @Override public boolean dispatchKeyEvent(KeyEvent event){return controller!=null&&controller.key(event)||super.dispatchKeyEvent(event);}
-    @Override public boolean dispatchGenericMotionEvent(MotionEvent event){return controller!=null&&controller.motion(event)||super.dispatchGenericMotionEvent(event);}
+    @Override public boolean dispatchKeyEvent(KeyEvent event){
+        if(root!=null&&keyboardShortcut(event))return true;
+        return controller!=null&&controller.key(event)||super.dispatchKeyEvent(event);
+    }
+    @Override public boolean dispatchGenericMotionEvent(MotionEvent event){
+        int action=event.getActionMasked();
+        if(root!=null&&event.isFromSource(android.view.InputDevice.SOURCE_MOUSE)
+                &&(action==MotionEvent.ACTION_HOVER_MOVE||action==MotionEvent.ACTION_HOVER_ENTER))
+            showControls(true,true);
+        return controller!=null&&controller.motion(event)||super.dispatchGenericMotionEvent(event);
+    }
     @Override public void onConfigurationChanged(Configuration configuration){
         super.onConfigurationChanged(configuration);if(root!=null){root.requestApplyInsets();handler.post(refreshSurfaces);}
     }
@@ -554,7 +1053,7 @@ public final class PlayerActivity extends Activity {
         if(status==null)return;
         // An asynchronous record/session success must not erase a visible decoding error.
         if(notice==Notice.NONE&&(playbackNotice==Notice.ERROR||playbackNotice==Notice.WARNING))return;
-        playbackNotice=notice;status.setText(text);status.setTextColor(notice==Notice.ERROR?NativeActionTokens.error(true):PlayerChrome.text());status.setContentDescription("播放状态："+text+"。点击查看完整信息");status.setVisibility(notice==Notice.NONE?View.GONE:View.VISIBLE);
+        playbackNotice=notice;refreshBufferingIndicator();status.setText(text);status.setTextColor(notice==Notice.ERROR?NativeActionTokens.error(true):PlayerChrome.text());status.setContentDescription("播放状态："+text+"。点击查看完整信息");status.setVisibility(notice==Notice.NONE?View.GONE:View.VISIBLE);
         controlWidth=-1;if(root!=null)root.requestLayout();if(notice!=Notice.NONE)showControls(true);
     }
     private void showFinalPlaybackError(){
@@ -711,6 +1210,11 @@ public final class PlayerActivity extends Activity {
         });
     }
     private void stopPlayback(boolean completed) {
+        chromePlaying=null;
+        handler.removeCallbacks(hideControls);
+        handler.removeCallbacks(sampleBackdrop);
+        if(backdrop!=null)backdrop.clear();
+        hideSeekPreview();
         cancelHoldSpeed();
         handler.removeCallbacks(heartbeat);handler.removeCallbacks(hideControls);
         if(controller!=null)controller.state(false,false,resumeMs,durationMs(),title.getText().toString());
@@ -736,13 +1240,22 @@ public final class PlayerActivity extends Activity {
         seek.setEnabled(player.isSeekable());renderPlaybackState(player.isPlaying());
         time.setText(clock(position)+" / "+clock(duration));
         if(portraitControls&&!holdSpeed.active())transportControls.setVisibility(controlsVisible?View.VISIBLE:View.GONE);
-        if(buffering&&playbackNotice!=Notice.ERROR){cancelHoldSpeed();gestureHint.setText("正在缓冲…");gestureHint.setVisibility(View.VISIBLE);}else if(!swipeSeeking)gestureHint.setVisibility(View.GONE);
+        if(buffering&&playbackNotice!=Notice.ERROR)cancelHoldSpeed();
+        if(!swipeSeeking)gestureHint.setVisibility(View.GONE);
+        refreshBufferingIndicator();
         if(controller!=null)controller.state(player.isPlaying(),buffering,position,duration,title.getText().toString());
 
     }
     private void renderPlaybackState(boolean playing){
         ((PlaybackIconButton)pause).setSymbol(playing?"pause":"play",playing?"暂停":"播放");if(centerPause!=null)centerPause.setSymbol(playing?"pause":"play",playing?"暂停":"播放");if(noticePause!=null)noticePause.setSymbol(playing?"pause":"play",playing?"暂停":"播放");
-        if(transportControls!=null&&!holdSpeed.active())transportControls.setVisibility(controlsVisible&&centerTransportFits?View.VISIBLE:View.GONE);
+        if(transportControls!=null&&!holdSpeed.active())transportControls.setVisibility(controlsVisible&&portraitControls?View.VISIBLE:View.GONE);
+        Boolean previous=chromePlaying;
+        chromePlaying=playing;
+        if(previous==null||previous!=playing){
+            if(!playing&&previous!=null)showControls(true,true);
+            if(previous!=null&&!buffering&&!holdSpeed.active())showPlaybackFeedback(playing);
+            scheduleHide();
+        }
     }
     private boolean handleClockEvent(MediaPlayer.Event event){
         if(event.type==MediaPlayer.Event.TimeChanged){
@@ -1089,5 +1602,5 @@ public final class PlayerActivity extends Activity {
     @Override protected void onResume(){super.onResume();if(externalPlayback){externalResumed=true;if(externalPlayWhenResumed&&player!=null){externalPlayWhenResumed=false;beginDecoderPlayback();}}if(controller!=null)controller.active(true);if(root!=null){setPlayerImmersive(immersive);showControls(true);}}
     @Override protected void onStop(){if(filePicker!=null)filePicker.dismiss();flushPreferences();started=false;generation++;cancelFileLoad();if(externalPlayback){externalLoading=false;externalPlayWhenResumed=false;}setNavigationPending(false);stopPlayback(false);if(externalPlayback)closeExternalSource();if(usesGlVideo()&&vrVideo!=null)vrVideo.onPause();super.onStop();}
     @Override protected void onSaveInstanceState(Bundle state){if(externalPlayback)state.putLong("external_position",player==null?resumeMs:positionMs());super.onSaveInstanceState(state);}
-    @Override protected void onDestroy(){if(filePicker!=null)filePicker.dismiss();cancelFileLoad();if(externalPlayback){generation++;externalLoading=false;if(player!=null)stopPlayback(false);}if(externalPlayback)closeExternalSource();if(controller!=null)controller.release();handler.removeCallbacksAndMessages(null);network.shutdown();if(vrVideo!=null)vrVideo.release();super.onDestroy();}
+    @Override protected void onDestroy(){if(filePicker!=null)filePicker.dismiss();cancelFileLoad();if(externalPlayback){generation++;externalLoading=false;if(player!=null)stopPlayback(false);}if(externalPlayback)closeExternalSource();if(controller!=null)controller.release();if(previewRequests!=null)previewRequests.close();if(backdrop!=null)backdrop.clear();handler.removeCallbacksAndMessages(null);network.shutdown();if(vrVideo!=null)vrVideo.release();super.onDestroy();}
 }

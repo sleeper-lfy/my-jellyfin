@@ -156,7 +156,7 @@ public class BrowseUiTest {
             Method path=MainActivity.class.getDeclaredMethod("listPath");path.setAccessible(true);
             assertTrue(((String)path.invoke(activity)).contains("tag=Adventure"));
             render.invoke(activity,work);
-            View actor=findText(activity.findViewById(android.R.id.content),"Example actor");assertNotNull(actor);actor.performClick();
+            View actor=findText(activity.findViewById(android.R.id.content),"Example actor");assertNotNull(actor);assertTrue(((View)actor.getParent()).performClick());
             assertTrue(((String)path.invoke(activity)).contains("actor=Example%20actor"));
             activity.onBackPressed();
             Field selected=MainActivity.class.getDeclaredField("detailId");selected.setAccessible(true);assertEquals(42,selected.getLong(activity));
@@ -230,7 +230,7 @@ public class BrowseUiTest {
                 root.layout(0,0,size[0],size[1]);
                 assertNull(root.findViewWithTag("homeCategories"));
                 assertNull(findText(root,"我的媒体"));
-                assertNotNull(findText(root,"推荐"));assertNotNull(findText(root,"最近"));assertNotNull(root.findViewWithTag("globalShuffle"));
+                assertNotNull(findText(root,"推荐"));assertNotNull(findText(root,"最近"));assertNotNull(root.findViewWithTag("homeMore"));
                 assertEquals(4,((com.google.android.material.bottomnavigation.BottomNavigationView)root.findViewWithTag("primaryNavigation")).getMenu().size());
             }
             root.findViewWithTag("nav:library").performClick();

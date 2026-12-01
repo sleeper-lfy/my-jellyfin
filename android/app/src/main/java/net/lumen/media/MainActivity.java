@@ -327,15 +327,44 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
         generation++;catalogCount=null;mineLanding=false;browseRoot=null;continuePanel=null;detailId=0;renderedDetailId=0;detailScroll=null;browseLoading=null;offset=0;restoreOffset=0;restoreScroll=0;browsePositions.clear();browseRecords.clear();base();utilityPage="";if(!mainPage.equals("home"))header(actresses?"女演员":!actorFilter.isEmpty()?"演员作品":favorites?"收藏":watchlistOnly?"想看":!savedList.isEmpty()?savedList:mediaLibraryId>0?mediaLibraryName:"媒体库",false);
         boolean home=mainPage.equals("home")&&kind.isEmpty()&&!favorites&&!watchlistOnly&&!dislikedOnly&&!recommended&&!discovery&&!actresses&&query.isEmpty()&&tagFilter.isEmpty()&&actorFilter.isEmpty()&&yearMinFilter.isEmpty()&&yearMaxFilter.isEmpty()&&ratingMinFilter.isEmpty()&&tagsAllFilter.isEmpty()&&tagsAnyFilter.isEmpty()&&tagsNotFilter.isEmpty()&&watchFilter.isEmpty()&&savedList.isEmpty();
         LinearLayout searchRow=MediaStyle.row(this);searchRow.setGravity(Gravity.CENTER_VERTICAL);searchRow.setPadding(dp(16),0,dp(16),dp(8));if(mainPage.equals("home")){TextView brand=text("Lumen",22,BLUE);brand.setTypeface(android.graphics.Typeface.DEFAULT,android.graphics.Typeface.BOLD);searchRow.addView(brand);}
-        EditText search=new EditText(this);search.setTextColor(Color.WHITE);search.setHintTextColor(MUTED);search.setHint(discovery?"按影片名称搜索":actresses?"搜索女演员":"搜索媒体库");search.setContentDescription(discovery?"发现影片名称搜索":actresses?"女演员搜索":"媒体库搜索");search.setSingleLine(true);search.setText(query);search.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
+        EditText search=new EditText(this);search.setTextColor(Color.WHITE);search.setHintTextColor(MUTED);search.setHint(discovery?"按影片名称搜索":actresses?"搜索女演员":mainPage.equals("home")?getString(R.string.mobile_home_search):"搜索媒体库");search.setContentDescription(discovery?"发现影片名称搜索":actresses?"女演员搜索":"媒体库搜索");search.setSingleLine(true);search.setText(query);search.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
         Runnable applySearch=()->{if(discovery&&discoveryOnline){startDiscoverySearch(search);return;}query=search.getText().toString().trim();showLibrary();};
         search.setOnEditorActionListener((view,action,event)->{if(action==EditorInfo.IME_ACTION_SEARCH){applySearch.run();return true;}return false;});
-        search.setBackground(MediaStyle.surface(this,0xff15212c,0xff2c414f,8));search.setPadding(dp(12),0,dp(8),0);
-        android.graphics.drawable.Drawable glass=getDrawable(R.drawable.design_system_search).mutate();glass.setTint(MUTED);glass.setBounds(0,0,dp(18),dp(18));search.setCompoundDrawables(glass,null,null,null);search.setCompoundDrawablePadding(dp(8));search.setContentDescription(actresses?"女演员搜索":"媒体库搜索");searchRow.addView(search,new LinearLayout.LayoutParams(0,dp(48),1));
+        android.graphics.drawable.StateListDrawable searchShape=new android.graphics.drawable.StateListDrawable();
+        searchShape.addState(new int[]{android.R.attr.state_focused},MediaStyle.surface(this,MediaStyle.SURFACE,BLUE,12));
+        searchShape.addState(new int[0],MediaStyle.surface(this,MediaStyle.SURFACE,net.lumen.media.ui.theme.NativeActionTokens.outlineVariant(true),12));
+        search.setBackground(searchShape);
+        search.setTextSize(14);
+        search.setPadding(dp(12),0,dp(8),0);
+        android.graphics.drawable.Drawable glass=getDrawable(R.drawable.design_system_search).mutate();glass.setTint(MUTED);glass.setBounds(0,0,dp(18),dp(18));search.setCompoundDrawables(glass,null,null,null);search.setCompoundDrawablePadding(dp(8));search.setContentDescription(actresses?"女演员搜索":"媒体库搜索");searchRow.addView(search,new LinearLayout.LayoutParams(0,dp(net.lumen.media.ui.theme.NativeActionTokens.inputHeightDp()),1));
         String activeTag=discovery&&discoveryOnline?discoveryResultTag:tagFilter;
         int count=(watchFilter.isEmpty()?0:1)+(savedList.isEmpty()?0:1)+(activeTag.isEmpty()?0:1)+(actorFilter.isEmpty()?0:1)+(yearMinFilter.isEmpty()?0:1)+(yearMaxFilter.isEmpty()?0:1)+(ratingMinFilter.isEmpty()?0:1)+(tagsAllFilter.isEmpty()?0:1)+(tagsAnyFilter.isEmpty()?0:1)+(tagsNotFilter.isEmpty()?0:1)+(favorites?1:0)+(watchlistOnly?1:0)+(dislikedOnly?1:0);
-        Button filters=button("筛选"+(count>0?" · "+count:""),this::showFilters);filters.setContentDescription("筛选媒体库");MediaStyle.quiet(filters,"filter","筛选媒体库"+(count>0?"，已选 "+count+" 项":""));searchRow.addView(filters,new LinearLayout.LayoutParams(dp(48),dp(48)));root.addView(searchRow);
-        if(mainPage.equals("home")){LinearLayout feed=MediaStyle.row(this);feed.setPadding(dp(16),0,dp(16),0);feed.addView(BiliMainUi.tabs(this,new String[]{"推荐","最近"},recommended?0:1,index->{boolean next=index==0;if(next==recommended)return;resetBrowseFilters();mainPage="home";recommended=next;showLibrary();}),new LinearLayout.LayoutParams(0,-2,1));feed.addView(globalShuffleButton());root.addView(feed);}
+        Button filters=button("",this::showFilters);
+        MediaStyle.quiet(filters,"filter","筛选媒体库"+(count>0?"，已选 "+count+" 项":""));
+        searchRow.addView(filters,new LinearLayout.LayoutParams(dp(48),dp(48)));
+        if(mainPage.equals("home")){
+            Button homeMore=button("",()->{});
+            homeMore.setTag("homeMore");
+            MediaStyle.quiet(homeMore,"more",getString(R.string.mobile_home_more));
+            homeMore.setOnClickListener(anchor->{
+                PopupMenu menu=new PopupMenu(this,anchor);
+                menu.getMenu().add(0,R.id.home_global_shuffle,0,R.string.global_shuffle_action);
+                menu.setOnMenuItemClickListener(item->{showGlobalShuffle();return true;});
+                menu.show();
+            });
+            searchRow.addView(homeMore,new LinearLayout.LayoutParams(dp(48),dp(48)));
+        }
+        root.addView(searchRow);
+        if(mainPage.equals("home")){
+            LinearLayout feed=MediaStyle.row(this);
+            feed.setPadding(dp(16),0,dp(16),0);
+            feed.addView(BiliMainUi.tabs(this,new String[]{"推荐","最近"},recommended?0:1,index->{
+                boolean next=index==0;
+                if(next==recommended)return;
+                resetBrowseFilters();mainPage="home";recommended=next;showLibrary();
+            }),new LinearLayout.LayoutParams(-1,-2));
+            root.addView(feed);
+        }
         if(!discovery&&!favorites&&!watchlistOnly&&savedList.isEmpty()&&actorFilter.isEmpty()){addMediaLibraries();if(!mainPage.equals("home")&&mediaLibraryId==0)browseCategories();}
         ScrollView scroll=new ScrollView(this);browseScroll=scroll;scroll.setOnScrollChangeListener((View.OnScrollChangeListener)(v,x,y,oldX,oldY)->imageRequests.prioritizeVisible());content=new LinearLayout(this);content.setOrientation(LinearLayout.VERTICAL);content.setPadding(dp(16),dp(8),dp(16),dp(16));scroll.addView(content);root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
         ChipLayout selectedFilters=MediaStyle.actionFlow(this);selectedFilters.setTag("activeFilters");selectedFilters.setPadding(0,dp(4),0,dp(8));
@@ -386,7 +415,11 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
             actorFilter=next.actor;yearMinFilter=next.yearMin;yearMaxFilter=next.yearMax;ratingMinFilter=next.ratingMin;tagsAllFilter=next.tagsAll;tagsAnyFilter=next.tagsAny;tagsNotFilter=next.tagsNot;watchFilter=next.watch;favorites=next.favorite;watchlistOnly=next.wanted;dislikedOnly=next.disliked;
             showLibrary();if(discoveryOnline&&(queryChanged||modeChanged||providerChanged||sourceTagChanged)&&(!query.isEmpty()||!tagFilter.isEmpty()))discoveryCoordinator.startSearchWhenReady();
     }
-    private String continueTime(double seconds){long n=(long)Math.max(0,seconds);return String.format(java.util.Locale.ROOT,"%d:%02d:%02d",n/3600,n/60%60,n%60);}
+    private String continueTime(double seconds){
+        long elapsed=(long)Math.max(0,seconds);
+        if(elapsed>=3600)return String.format(java.util.Locale.ROOT,"%d:%02d:%02d",elapsed/3600,elapsed/60%60,elapsed%60);
+        return String.format(java.util.Locale.ROOT,"%d:%02d",elapsed/60,elapsed%60);
+    }
     private void loadContinue() {
         final LinearLayout panel=continuePanel;if(panel==null)return;
         request(()->api.get("/api/continue?limit=24"),result->{
@@ -399,12 +432,28 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
                 FrameLayout artwork=new FrameLayout(this);artwork.setTag("continueArtwork:"+fileId);ImageView cover=new ImageView(this);MediaStyle.artwork(cover);artwork.setClipToOutline(true);artwork.setBackground(MediaStyle.surface(this,MediaStyle.BG,0,8));artwork.addView(cover,new FrameLayout.LayoutParams(-1,-1));card.addView(artwork,new LinearLayout.LayoutParams(dp(132),dp(92)));
                 String thumbnail=resume.optString("thumbnail","");cover.setContentDescription("视频缩略图："+work.optString("title"));loadImage(cover,thumbnail);if(thumbnail.isEmpty()){TextView missing=text("暂无视频缩略图",11,MUTED);missing.setGravity(Gravity.CENTER);missing.setTag("continueThumbnailMissing:"+fileId);artwork.addView(missing,new FrameLayout.LayoutParams(-1,-1));}
                 LinearLayout body=BiliMainUi.vertical(this);card.addView(body,new LinearLayout.LayoutParams(0,-2,1));TextView title=text(work.optString("title"),15,MediaStyle.TEXT);title.setMaxLines(2);title.setEllipsize(android.text.TextUtils.TruncateAt.END);LinearLayout titleRow=MediaStyle.row(this);titleRow.addView(title,new LinearLayout.LayoutParams(0,-2,1));body.addView(titleRow);
-                String filename=resume.optString("name",resume.optString("file_name",resume.optString("label")));TextView description=text(filename,11,MUTED);description.setTag("continueIdentity:"+fileId);description.setMaxLines(1);description.setEllipsize(android.text.TextUtils.TruncateAt.END);description.setOnClickListener(v->showDialog(new AlertDialog.Builder(this).setTitle(work.optString("title")).setMessage(resume.optString("label",filename)).setPositiveButton("关闭",null)));body.addView(description);
-                double duration=resume.optDouble("duration",0),position=resume.optDouble("position",0);TextView times=text("已看 "+continueTime(position)+(duration>0?" / "+continueTime(duration)+"\n剩余 "+continueTime(Math.max(0,duration-position)):" · 时长未知"),11,MUTED);times.setTag("continueTime:"+fileId);body.addView(times);
-                if(duration>0){ProgressBar progress=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);progress.setProgressTintList(android.content.res.ColorStateList.valueOf(BLUE));progress.setMax(1000);progress.setProgress((int)Math.max(0,Math.min(1000,position/duration*1000)));progress.setContentDescription("观看进度");body.addView(progress,new LinearLayout.LayoutParams(-1,dp(3)));}
+                String filename=resume.optString("name",resume.optString("file_name",resume.optString("label")));
+                View.OnLongClickListener identify=view->{
+                    showDialog(new AlertDialog.Builder(this).setTitle(work.optString("title")).setMessage(filename).setPositiveButton("关闭",null));
+                    return true;
+                };
+                surface.setOnLongClickListener(identify);
+                surface.setOnClickListener(view->openDetail(workId));
+                surface.setFocusable(true);
+                double duration=resume.optDouble("duration",0),position=resume.optDouble("position",0);
+                String elapsed=continueTime(position);
+                String resumeTime=duration>0?getString(R.string.mobile_home_resume_time,elapsed,continueTime(duration)):"已看 "+elapsed;
+                TextView times=text(resumeTime,11,MUTED);
+                times.setTag("continueTime:"+fileId);
+                body.addView(times);
+                if(duration>0){
+                    LinearLayout.LayoutParams progressBounds=new LinearLayout.LayoutParams(-1,dp(4));
+                    progressBounds.topMargin=dp(4);
+                    body.addView(DetailPresentation.progress(this,position,duration),progressBounds);
+                }
                 PlaybackIconButton play=new PlaybackIconButton(this,"play",position>0?"继续播放":"播放下一集");play.setTag("continuePlay:"+fileId);play.setOnClickListener(view->{Intent intent=new Intent(this,PlayerActivity.class);intent.putExtra("work_id",workId);intent.putExtra("file_id",fileId);intent.putExtra("queue",false);startActivity(intent);});play.setContentDescription("续播："+work.optString("title")+" · "+resume.optString("label"));
-                // Keep the hit target independent from the thumbnail so no part of its subject is covered.
-                titleRow.addView(play,new LinearLayout.LayoutParams(dp(48),dp(48)));cover.setOnClickListener(view->openDetail(workId));title.setOnClickListener(view->openDetail(workId));
+                // Keep the playback target beside the image so it cannot cover its subject.
+                titleRow.addView(play,new LinearLayout.LayoutParams(dp(48),dp(48)));
             }
         },error->{if(panel!=continuePanel)return;panel.removeAllViews();panel.setVisibility(View.VISIBLE);panel.addView(button("续播读取失败，点击重试",this::loadContinue));});
     }
@@ -557,23 +606,38 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
         TextView loading=text("正在读取媒体库…",14,MUTED);browseLoading=loading;content.addView(loading);String path=listPath();
         request(()->api.get(path),result->{
             content.removeView(loading);if(browseLoading==loading)browseLoading=null;JSONArray items=result.getJSONArray("items");int total=result.optInt("total");if(catalogCount!=null)catalogCount.setText(mainPage.equals("home")?(recommended?"为我推荐":"最近入库"):"共 "+total+" 部");
-            if(total==0)content.addView(text(discovery?(discoveryOnline?"本次站点搜索没有匹配结果，可更换名称、标签或来源重试。":"暂无匹配的发现资料，可调整名称、标签或切换在线搜索站点。"):"暂无内容。请先在电脑端导入媒体，或调整搜索条件。",16,MUTED));
+            if(total==0)content.addView(DetailPresentation.empty(this,R.drawable.design_system_library,getString(R.string.mobile_library_empty)));
             int columns=Math.max(2,getResources().getConfiguration().screenWidthDp/165);
             int width=(getResources().getDisplayMetrics().widthPixels-dp(32))/columns;
             width=(getResources().getDisplayMetrics().widthPixels-dp(32)-(columns-1)*dp(6))/columns;
             for(int i=0;i<items.length();i++) {
                 JSONObject work=items.getJSONObject(i);long id=work.getLong("id");browseRecords.put(id,work);browsePositions.put(id,offset+i);
                 LinearLayout card=new LinearLayout(this);card.setTag("card:"+id);card.setOrientation(LinearLayout.VERTICAL);card.setPadding(0,dp(4),0,dp(10));
-                FrameLayout cover=new FrameLayout(this);cover.setBackground(MediaStyle.surface(this,0xff172a35,0,12));cover.setClipToOutline(true);
+                FrameLayout cover=new FrameLayout(this);cover.setBackground(MediaStyle.surface(this,MediaStyle.SURFACE,0,12));cover.setClipToOutline(true);
                 boolean cinema=work.optString("kind").equals("movie")||work.optString("kind").equals("vr");
-                ImageView poster=cinema?new CatalogPoster(work.optString("title")):new ImageView(this);MediaStyle.artwork(poster);if(cinema||(mainPage.equals("home")&&!recommended))poster.setScaleType(ImageView.ScaleType.CENTER_CROP);cover.addView(poster,new FrameLayout.LayoutParams(-1,-1));
+                ImageView poster=cinema?new CatalogPoster(work.optString("title")):BiliMainUi.roundedPoster(this);MediaStyle.artwork(poster);poster.setBackgroundColor(Color.TRANSPARENT);if(cinema||(mainPage.equals("home")&&!recommended))poster.setScaleType(ImageView.ScaleType.CENTER_CROP);cover.addView(poster,new FrameLayout.LayoutParams(-1,-1));
                 Button favorite=markButton(work,"favorite",true);FrameLayout.LayoutParams badge=new FrameLayout.LayoutParams(dp(48),dp(48),Gravity.TOP|Gravity.RIGHT);badge.setMargins(0,dp(6),dp(6),0);cover.addView(favorite,badge);
                 card.addView(cover,new LinearLayout.LayoutParams(-1,(int)((width-dp(6))*1.5)));loadImage(poster,work.optString("cover",""));
-                TextView title=text(work.optString("title"),15,Color.WHITE);title.setMaxLines(2);title.setEllipsize(android.text.TextUtils.TruncateAt.END);title.setMinHeight(dp(48));card.addView(title);
-                String community=work.isNull("community_rating")?"":"  ★ "+String.format(java.util.Locale.ROOT,"%.1f",work.optDouble("community_rating"));
-                TextView meta=text((work.isNull("year")?"":work.optString("year"))+community,12,MUTED);card.addView(meta);
-                if(!work.isNull("rating"))card.addView(text("我的评分 "+work.optInt("rating"),12,0xffadb8c8));
-                card.setOnClickListener(view->openDetail(id));poster.setOnClickListener(view->openDetail(id));posters.addView(card,new android.view.ViewGroup.LayoutParams(width,-2));
+                TextView title=text(work.optString("title"),14,MediaStyle.TEXT);
+                title.setMaxLines(1);
+                title.setPadding(0,dp(8),0,0);
+                title.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                card.addView(title);
+                String year=work.optInt("year")>0?work.optString("year"):"";
+                String score=work.isNull("community_rating")?"":String.format(java.util.Locale.ROOT,"★ %.1f",work.optDouble("community_rating"));
+                String details=year.isEmpty()?score:score.isEmpty()?year:year+" · "+score;
+                if(!details.isEmpty()){
+                    TextView meta=text(details,12,MUTED);
+                    meta.setMaxLines(1);
+                    meta.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                    card.addView(meta);
+                }
+                android.util.TypedValue ripple=new android.util.TypedValue();
+                if(getTheme().resolveAttribute(android.R.attr.selectableItemBackground,ripple,true)&&ripple.resourceId!=0)
+                    card.setForeground(androidx.appcompat.content.res.AppCompatResources.getDrawable(this,ripple.resourceId));
+                card.setFocusable(true);
+                card.setOnClickListener(view->openDetail(id));
+                posters.addView(card,new android.view.ViewGroup.LayoutParams(width,-2));
             }
             offset+=items.length();
             if(offset<restoreOffset&&offset<total&&items.length()>0){loadPage();return;}
@@ -608,9 +672,14 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
         if(api!=null)imageRequests.load(api,view,path);
     }
     /** Movie/VR cards keep poster geometry while the existing image loader reports availability. */
-    private final class CatalogPoster extends androidx.appcompat.widget.AppCompatImageView implements ImageRequests.TargetState {
+    private final class CatalogPoster extends com.google.android.material.imageview.ShapeableImageView implements ImageRequests.TargetState {
         private final String title;
-        CatalogPoster(String title){super(MainActivity.this);this.title=title;onImageLoading();}
+        CatalogPoster(String title){
+            super(BiliMainUi.material(MainActivity.this));
+            setShapeAppearanceModel(BiliMainUi.posterShape(MainActivity.this));
+            this.title=title;
+            onImageLoading();
+        }
         @Override public void onImageLoading(){setImageDrawable(new MediaStyle.ArtworkPlaceholder());setContentDescription(getString(R.string.catalog_poster_loading,title));}
         @Override public void onImageLoaded(){setContentDescription(getString(R.string.catalog_poster_description,title));}
         @Override public void onImageFailed(){setImageDrawable(new MediaStyle.ArtworkPlaceholder());setContentDescription(getString(R.string.catalog_poster_unavailable,title));}
@@ -624,57 +693,138 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
     }
     private void renderDetail(JSONObject work) throws Exception {
         int previousScroll=renderedDetailId==work.optLong("id")&&detailScroll!=null?detailScroll.getScrollY():0;
-        detail=work;detailId=work.getLong("id");renderedDetailId=detailId;base();header("详情",true);
-        ScrollView scroll=new ScrollView(this);LinearLayout page=new LinearLayout(this);page.setOrientation(LinearLayout.VERTICAL);page.setPadding(dp(16),0,dp(16),dp(24));scroll.addView(page);root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
+        detail=work;detailId=work.getLong("id");renderedDetailId=detailId;base();
+        ScrollView scroll=new ScrollView(this);
+        scroll.setVerticalScrollBarEnabled(false);
+        LinearLayout page=BiliMainUi.vertical(this);
+        page.setPadding(0,0,0,dp(24));
+        scroll.addView(page);
+        root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
         detailScroll=scroll;scroll.post(()->scroll.scrollTo(0,previousScroll));
-        LinearLayout hero=new LinearLayout(this);hero.setGravity(Gravity.TOP);hero.setPadding(0,dp(8),0,dp(16));
-        ImageView poster=new ImageView(this);poster.setScaleType(ImageView.ScaleType.FIT_CENTER);poster.setBackground(MediaStyle.surface(this,0xff101b24,0,6));poster.setClipToOutline(true);poster.setContentDescription("海报："+work.optString("title"));
-        hero.addView(poster,new LinearLayout.LayoutParams(dp(128),dp(192)));loadImage(poster,work.optString("cover",""));
-        String coverPath=work.optString("cover","");
+
+        FrameLayout hero=new FrameLayout(this);
+        DetailPresentation.Backdrop backdrop=new DetailPresentation.Backdrop(this);
+        hero.addView(backdrop,new FrameLayout.LayoutParams(-1,-1));
+        String coverPath=work.isNull("cover")?"":work.optString("cover");
+        String thumbnailPath=work.isNull("thumbnail")?"":work.optString("thumbnail");
+        JSONArray artwork=new JSONArray();
+        if(!coverPath.isEmpty())artwork.put(coverPath);
+        if(!thumbnailPath.isEmpty()&&!thumbnailPath.equals(coverPath))artwork.put(thumbnailPath);
+        String heroPath=artwork.optString(0,"");
+        loadImage(backdrop,coverPath);
+        LinearLayout heroContents=BiliMainUi.vertical(this);
+        heroContents.setPadding(dp(16),0,dp(16),dp(16));
+        hero.addView(heroContents,new FrameLayout.LayoutParams(-1,-2));
+        page.addView(hero,new LinearLayout.LayoutParams(-1,-2));
+
+        LinearLayout toolbar=MediaStyle.row(this);
+        Button previous=button("",this::onBackPressed);
+        MediaStyle.quiet(previous,"back","返回上一页");
+        toolbar.addView(previous,new LinearLayout.LayoutParams(dp(48),dp(48)));
+        toolbar.addView(new View(this),new LinearLayout.LayoutParams(0,0,1));
+        Button more=button("",()->{});
+        more.setTag("detailMore");
+        MediaStyle.quiet(more,"more","当前影片操作");
+        more.setOnClickListener(this::showDetailActions);
+        toolbar.addView(more,new LinearLayout.LayoutParams(dp(48),dp(48)));
+        heroContents.addView(toolbar,new LinearLayout.LayoutParams(-1,-2));
+
+        LinearLayout identity=MediaStyle.row(this);
+        identity.setPadding(0,dp(8),0,0);
+        identity.setGravity(Gravity.CENTER_VERTICAL);
+        ImageView poster=BiliMainUi.roundedPoster(this);
+        poster.setId(R.id.mobile_detail_poster);
+        poster.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        poster.setBackground(MediaStyle.surface(this,MediaStyle.SURFACE,0,12));
+        poster.setClipToOutline(true);
         poster.setContentDescription("放大封面："+work.optString("title"));
-        poster.setOnClickListener(view->{if(!coverPath.isEmpty()&&!coverPath.equals("null"))showGallery(new JSONArray().put(coverPath),0);else message("此影片暂无封面");});
-        LinearLayout info=new LinearLayout(this);info.setOrientation(LinearLayout.VERTICAL);info.setPadding(dp(16),0,0,0);
-        TextView title=text(work.optString("title"),22,MediaStyle.TEXT);title.setMaxLines(4);title.setEllipsize(android.text.TextUtils.TruncateAt.END);title.setContentDescription(work.optString("title"));
-        title.setOnClickListener(view->title.setMaxLines(title.getMaxLines()==4?Integer.MAX_VALUE:4));info.addView(title);
-        String category=work.optString("kind").equals("series")?"电视剧":work.optString("kind").equals("vr")?"VR 电影":work.optString("kind").equals("fans")?"Fans视频":work.optString("kind").equals("movie")?"电影":"视频";
-        info.addView(text((work.isNull("year")?"":work.optString("year")+"  ·  ")+category,14,MUTED));
-        info.addView(text(work.optInt("file_count")==0?"未入库":work.optInt("file_count")+" 个视频",13,MUTED));
-        if(!work.isNull("community_rating"))info.addView(text("★ "+String.format(java.util.Locale.ROOT,"%.1f",work.optDouble("community_rating"))+"  来源评分",14,0xffe7c567));
-        hero.addView(info,new LinearLayout.LayoutParams(0,-2,1));page.addView(hero);
+        poster.setOnClickListener(view->{if(artwork.length()>0)showGallery(artwork,0);else message("此影片暂无封面");});
+        identity.addView(poster,new LinearLayout.LayoutParams(dp(120),dp(180)));
+        loadImage(poster,heroPath);
+        LinearLayout info=BiliMainUi.vertical(this);
+        info.setPadding(dp(4),0,0,0);
+        TextView title=text(work.optString("title"),22,MediaStyle.TEXT);
+        DetailPresentation.titleWeight(title);
+        title.setMaxLines(4);
+        title.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        androidx.core.view.ViewCompat.setAccessibilityHeading(title,true);
+        title.setMinHeight(dp(48));
+        title.setGravity(Gravity.CENTER_VERTICAL);
+        info.addView(title);
+        title.setOnClickListener(view->title.setMaxLines(title.getMaxLines()==4?Integer.MAX_VALUE:4));
+
+        JSONArray files=work.optJSONArray("files");
+        if(files==null)files=new JSONArray();
         JSONObject resume=work.optJSONObject("resume");
-        Button play=button(resume!=null&&resume.optDouble("position",work.optDouble("position"))>0||work.optDouble("position")>0?"继续播放":"播放",()->startPlayer(work.optLong("resume_file_id"),false));
-        play.setTag("detailPlay");MediaStyle.button(play,true,false,false);MediaStyle.icon(play,"play",true);play.setEnabled(work.optInt("file_count")>0);page.addView(play,new LinearLayout.LayoutParams(-1,-2));
-        if(resume!=null&&!resume.optString("label").isEmpty()){TextView resumeInfo=text(resume.optString("label"),13,MUTED);resumeInfo.setTag("detailResumeInfo");page.addView(resumeInfo);}
+        long resumeFileId=work.optLong("resume_file_id");
+        double position=resume==null?work.optDouble("position",0):resume.optDouble("position",work.optDouble("position",0));
+        double duration=resume==null?0:resume.optDouble("duration",0);
+        double totalDuration=0;
+        for(int i=0;i<files.length();i++){
+            JSONObject file=files.getJSONObject(i);
+            totalDuration+=file.optDouble("duration",0);
+            if(duration<=0&&file.optLong("id")==resumeFileId)duration=file.optDouble("duration",0);
+        }
+        if(duration<=0&&files.length()==1)duration=totalDuration;
+        String category=work.optString("kind").equals("series")?"电视剧":work.optString("kind").equals("vr")?"VR 电影":work.optString("kind").equals("fans")?"Fans视频":work.optString("kind").equals("movie")?"电影":"视频";
+        java.util.ArrayList<String> metadata=new java.util.ArrayList<>();
+        if(work.optInt("year")>0)metadata.add(work.optString("year"));
+        metadata.add(category);
+        if(totalDuration>0)metadata.add(getString(R.string.mobile_detail_compact_minutes,(int)(totalDuration/60)));
+        if(!work.isNull("community_rating"))metadata.add(String.format(java.util.Locale.ROOT,"★%.1f",work.optDouble("community_rating")));
+        TextView facts=text(android.text.TextUtils.join(" · ",metadata),12,net.lumen.media.ui.theme.NativeActionTokens.onSurfaceVariant(true));
+        facts.setTag("detailMetadata");
+        facts.setPadding(0,dp(8),0,0);
+        facts.setMaxLines(1);
+        facts.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        facts.setTooltipText(facts.getText());
+        info.addView(facts);
+        if(artwork.length()>1){
+            Button previewThumbnail=button(getString(R.string.mobile_detail_preview_thumbnail),()->showGallery(artwork,1));
+            previewThumbnail.setTag("detailThumbnailAction");
+            BiliMainUi.lightAction(previewThumbnail,"",false);
+            info.addView(previewThumbnail);
+        }
+        identity.addView(info,new LinearLayout.LayoutParams(0,-2,1));
+        heroContents.addView(identity,new LinearLayout.LayoutParams(-1,-2));
+
+        LinearLayout body=BiliMainUi.vertical(this);
+        body.setPadding(dp(16),0,dp(16),0);
+        page.addView(body,new LinearLayout.LayoutParams(-1,-2));
+        int remaining=(int)Math.ceil(Math.max(0,duration-position)/60);
+        String primaryLabel=position<=0?getString(R.string.mobile_detail_play):
+            duration>0?getString(R.string.mobile_detail_resume_remaining,remaining):getString(R.string.mobile_detail_resume);
+        Button play=button(primaryLabel,()->startPlayer(resumeFileId,false));
+        play.setTag("detailPlay");
+        MediaStyle.button(play,true,false,false);
+        MediaStyle.icon(play,"play",true);
+        DetailPresentation.pillButton((com.google.android.material.button.MaterialButton)play);
+        play.setEnabled(work.optInt("file_count")>0);
+        body.addView(play,new LinearLayout.LayoutParams(-1,dp(48)));
+        if(position>0&&(duration>0||resume!=null&&!resume.optString("label").isEmpty())){
+            String label=duration>0?getString(R.string.mobile_detail_progress_time,(int)(position/60),remaining):resume.optString("label");
+            TextView resumeInfo=text(label,12,MUTED);
+            resumeInfo.setPadding(0,dp(8),0,dp(8));
+            resumeInfo.setTag("detailResumeInfo");
+            body.addView(resumeInfo);
+            if(duration>0)body.addView(DetailPresentation.progress(this,position,duration),new LinearLayout.LayoutParams(-1,dp(4)));
+        }
         LinearLayout personal=MediaStyle.actionRow(this);personal.setTag("detailPersonalActions");personal.setPadding(0,dp(8),0,dp(8));
         Button favoriteAction=markButton(work,"favorite",false),watchlistAction=markButton(work,"watchlist",false);personal.addView(favoriteAction,new LinearLayout.LayoutParams(0,-2,1));personal.addView(watchlistAction,new LinearLayout.LayoutParams(0,-2,1));
         Button score=button(work.isNull("rating")?"评分":work.optInt("rating")+" 分",()->{
             String[] scores={"清除评分","1 分","2 分","3 分","4 分","5 分","6 分","7 分","8 分","9 分","10 分"};
             showDialog(new AlertDialog.Builder(this).setTitle("我的评分").setSingleChoiceItems(scores,work.optInt("rating",0),(dialog,index)->{dialog.dismiss();personal("rating",index==0?JSONObject.NULL:index);}).setNegativeButton("取消",null));
-        });score.setContentDescription("我的评分");score.setTag("rating:"+work.optLong("id"));detailAction(score,"star",!work.isNull("rating"));personal.addView(score,new LinearLayout.LayoutParams(0,-2,1));page.addView(personal);
-        LinearLayout metadataSection=new LinearLayout(this);metadataSection.setOrientation(LinearLayout.VERTICAL);
-        JSONArray tags=work.optJSONArray("tags");JSONArray actors=work.optJSONArray("actors");
-        ChipLayout metadata=MediaStyle.actionFlow(this);metadata.setPadding(0,0,0,dp(12));
-        if(tags!=null)for(int i=0;i<tags.length();i++){
-            String tag=tags.optString(i);Button tagAction=button(tag,()->filterMetadata("tag",tag));BiliMainUi.lightAction(tagAction,"",false);metadata.addView(tagAction);
+        });score.setContentDescription("我的评分");score.setTag("rating:"+work.optLong("id"));detailAction(score,"star",!work.isNull("rating"));personal.addView(score,new LinearLayout.LayoutParams(0,-2,1));body.addView(personal);
+        LinearLayout overviewSection=DetailPresentation.section(body,getString(R.string.mobile_detail_overview));
+        String synopsis=work.optString("overview","");
+        if(synopsis.trim().isEmpty()||synopsis.equals("null")){
+            overviewSection.addView(DetailPresentation.empty(this,R.drawable.design_system_library,getString(R.string.mobile_detail_no_overview)));
+        }else{
+            overviewSection.addView(new DetailPresentation.Synopsis(this,synopsis));
         }
-        if(metadata.getChildCount()>0)metadataSection.addView(metadata);
-        ChipLayout cast=new ChipLayout(this);cast.setPadding(0,0,0,dp(12));
-        if(actors!=null&&actors.length()>0){TextView caption=text("主演",13,MUTED);caption.setMinHeight(dp(48));caption.setGravity(Gravity.CENTER_VERTICAL);cast.addView(caption);}
-        if(actors!=null)for(int i=0;i<actors.length();i++){
-            String actor=actors.optJSONObject(i)==null?"":actors.optJSONObject(i).optString("name");if(actor.isEmpty())continue;
-            JSONObject person=actors.optJSONObject(i);String photo=person.optString("photo","");
-            if(!photo.isEmpty()&&!photo.equals("null")){
-                LinearLayout personCard=new LinearLayout(this);personCard.setOrientation(LinearLayout.VERTICAL);
-                ImageView face=new ImageView(this);face.setScaleType(ImageView.ScaleType.CENTER_CROP);face.setContentDescription("演员头像："+actor);
-                personCard.addView(face,new LinearLayout.LayoutParams(dp(104),dp(132)));loadImage(face,photo);
-                face.setOnClickListener(view->filterMetadata("actor",actor));
-                face.setOnLongClickListener(view->{String credit=person.optString("photo_attribution","")+"\n"+person.optString("photo_license","")+"\n"+person.optString("photo_page",person.optString("photo_source_url",""));showDialog(new AlertDialog.Builder(this).setTitle(actor+" · 头像来源 / 许可").setMessage(credit.trim().isEmpty()?"来源未提供署名资料":credit.trim()).setPositiveButton("关闭",null));return true;});
-                Button actorName=button(actor,()->filterMetadata("actor",actor));actorName.setTag("actorName:"+actor);personCard.addView(actorName,new LinearLayout.LayoutParams(dp(104),-2));cast.addView(personCard);
-            }else cast.addView(button(actor,()->filterMetadata("actor",actor)));
-        }
-        if(cast.getChildCount()>0)metadataSection.addView(cast);
-        TextView overview=text(work.optString("overview","暂无简介"),15,MUTED);overview.setTag("detailOverview");overview.setMaxLines(4);overview.setEllipsize(android.text.TextUtils.TruncateAt.END);overview.setContentDescription("简介，点击展开或收起");overview.setOnClickListener(v->overview.setMaxLines(overview.getMaxLines()==4?Integer.MAX_VALUE:4));metadataSection.addView(overview);
-        JSONArray files=work.getJSONArray("files");page.addView(text(work.optString("kind").equals("series")?"季与集":work.optString("kind").equals("fans")?"作者视频":"视频文件",21,Color.WHITE));
+        String fileHeading=work.optString("kind").equals("series")?"季与集":work.optString("kind").equals("fans")?"作者视频":getString(R.string.mobile_detail_files);
+        LinearLayout videoSection=DetailPresentation.section(body,fileHeading);
+        if(files.length()==0)videoSection.addView(DetailPresentation.empty(this,R.drawable.design_system_library,getString(R.string.mobile_detail_no_files)));
         LinearLayout episodes=MediaStyle.actionColumn(this);episodes.setTag("detailFileActions");
         final long renderedLibraryScope=browseLibraryScope();final String seasonKey=(api==null?"":api.connection.base)+":"+renderedLibraryScope+":"+work.optLong("id");
         java.util.ArrayList<Integer> seasonValues=new java.util.ArrayList<>();seasonValues.add(-1);
@@ -684,14 +834,36 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
             java.util.ArrayList<String> seasonNames=new java.util.ArrayList<>();for(int value:seasonValues)seasonNames.add(EpisodeLabels.season(this,value));
             SearchDropdown seasons=new SearchDropdown(this);seasons.setTag("detailSeasonSelector");seasons.setInputType(InputType.TYPE_NULL);seasons.setContentDescription(getString(R.string.episode_season_label));
             seasons.setAdapter(new ArrayAdapter<>(seasons.getContext(),android.R.layout.simple_list_item_1,seasonNames));seasons.setText(EpisodeLabels.season(this,selectedSeason),false);
-            LinearLayout.LayoutParams seasonLayout=new LinearLayout.LayoutParams(-1,-2);seasonLayout.bottomMargin=dp(12);page.addView(SearchDropdown.row(seasons,getString(R.string.episode_season_label)),seasonLayout);
-            seasons.setOnItemClickListener((parent,view,position,id)->{int selected=seasonValues.get(position);detailSeasons.put(seasonKey,selected);filterEpisodeSeason(episodes,selected);});
+            LinearLayout.LayoutParams seasonLayout=new LinearLayout.LayoutParams(-1,-2);seasonLayout.bottomMargin=dp(12);videoSection.addView(SearchDropdown.row(seasons,getString(R.string.episode_season_label)),seasonLayout);
+            seasons.setOnItemClickListener((parent,view,index,id)->{int selected=seasonValues.get(index);detailSeasons.put(seasonKey,selected);filterEpisodeSeason(episodes,selected);});
         }
-        page.addView(episodes);
+        if(files.length()>0)videoSection.addView(episodes);
         for(int i=0;i<files.length();i++) {
             JSONObject file=files.getJSONObject(i);long id=file.getLong("id");String name=EpisodeLabels.file(this,file,work.optString("kind").equals("series"),i+1);
             LinearLayout episode=new LinearLayout(this);episode.setOrientation(LinearLayout.VERTICAL);episode.setTag(EpisodeLabels.season(file));episodes.addView(episode);
-            Button playEpisode=BiliMainUi.settingsRow(this,name+"  ·  "+(int)(file.optDouble("duration")/60)+" 分钟","play",()->startActivity(playerIntent(work.optLong("id"),id,false,renderedLibraryScope)));playEpisode.setTag("episode:"+id);playEpisode.setOnLongClickListener(v->{watchAction(work.optLong("id"),id);return true;});episode.addView(playEpisode);
+            LinearLayout fileContent=BiliMainUi.vertical(this);
+            fileContent.setPadding(dp(12),dp(8),dp(12),dp(8));
+            fileContent.setMinimumHeight(dp(56));
+            TextView fileName=text(name,14,MediaStyle.TEXT);
+            fileName.setMaxLines(1);
+            fileName.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            fileContent.addView(fileName);
+            double fileDuration=file.optDouble("duration",0);
+            String fileInfo=fileDuration>0?getString(R.string.mobile_detail_minutes,(int)(fileDuration/60)):getString(R.string.mobile_detail_unknown_time);
+            if(file.optLong("size")>0)fileInfo+=" · "+android.text.format.Formatter.formatShortFileSize(this,file.optLong("size"));
+            TextView fileFacts=text(fileInfo,12,MUTED);
+            fileFacts.setPadding(0,dp(4),0,dp(8));
+            fileContent.addView(fileFacts);
+            double watched=file.optInt("completed")==1||file.optBoolean("completed")?fileDuration:
+                file.optDouble("position",id==resumeFileId?position:0);
+            fileContent.addView(DetailPresentation.progress(this,watched,fileDuration),new LinearLayout.LayoutParams(-1,dp(4)));
+            View playEpisode=BiliMainUi.groupCard(this,fileContent);
+            playEpisode.setTag("episode:"+id);
+            playEpisode.setContentDescription(name+" · "+fileInfo);
+            playEpisode.setFocusable(true);
+            playEpisode.setOnClickListener(v->startActivity(playerIntent(work.optLong("id"),id,false,renderedLibraryScope)));
+            playEpisode.setOnLongClickListener(v->{watchAction(work.optLong("id"),id);return true;});
+            episode.addView(playEpisode);
             if(!file.optString("overview").isEmpty())episode.addView(text(file.optString("overview"),14,MUTED));
             JSONArray episodeStills=file.optJSONArray("stills");
             if(episodeStills!=null&&episodeStills.length()>0){
@@ -704,11 +876,78 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
             }
         }
         filterEpisodeSeason(episodes,selectedSeason);
-        page.addView(metadataSection);
+        LinearLayout tagSection=DetailPresentation.section(body,getString(R.string.mobile_detail_tags));
+        JSONArray tags=work.optJSONArray("tags");
+        if(tags==null||tags.length()==0){
+            tagSection.addView(DetailPresentation.empty(this,R.drawable.design_system_filter,getString(R.string.mobile_detail_no_tags)));
+        }else{
+            ChipLayout chips=new ChipLayout(this,8);
+            for(int i=0;i<tags.length();i++){
+                String tag=tags.optString(i);
+                com.google.android.material.chip.Chip chip=BiliMainUi.suggestionChip(this,tag,()->filterMetadata("tag",tag));
+                chip.setChipMinHeight(dp(32));
+                chips.addView(chip);
+            }
+            tagSection.addView(chips);
+        }
+
+        LinearLayout castSection=DetailPresentation.section(body,getString(R.string.mobile_detail_cast));
+        JSONArray actors=work.optJSONArray("actors");
+        HorizontalScrollView castScroll=new HorizontalScrollView(this);
+        castScroll.setHorizontalScrollBarEnabled(false);
+        LinearLayout cast=MediaStyle.row(this);
+        cast.setGravity(Gravity.TOP);
+        castScroll.addView(cast);
+        if(actors!=null)for(int i=0;i<actors.length();i++){
+            JSONObject person=actors.optJSONObject(i);
+            if(person==null)continue;
+            String actor=person.optString("name"),photo=person.optString("photo","");
+            if(actor.isEmpty())continue;
+            LinearLayout card=BiliMainUi.vertical(this);
+            card.setGravity(Gravity.CENTER_HORIZONTAL);
+            FrameLayout portrait=new FrameLayout(this);
+            portrait.setBackground(MediaStyle.surface(this,MediaStyle.SURFACE,0,28));
+            portrait.setClipToOutline(true);
+            TextView initial=text(actor.substring(0,actor.offsetByCodePoints(0,1)),22,BLUE);
+            initial.setGravity(Gravity.CENTER);
+            initial.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            portrait.addView(initial,new FrameLayout.LayoutParams(-1,-1));
+            if(!photo.isEmpty()&&!photo.equals("null")){
+                ImageView face=BiliMainUi.avatar(this,56);
+                face.setBackgroundColor(Color.TRANSPARENT);
+                face.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+                portrait.addView(face,new FrameLayout.LayoutParams(-1,-1));
+                loadImage(face,photo);
+                portrait.setOnLongClickListener(view->{
+                    String credit=person.optString("photo_attribution","")+"\n"+person.optString("photo_license","")+"\n"+person.optString("photo_page",person.optString("photo_source_url",""));
+                    showDialog(new AlertDialog.Builder(this).setTitle(actor+" · 头像来源 / 许可").setMessage(credit.trim().isEmpty()?"来源未提供署名资料":credit.trim()).setPositiveButton("关闭",null));
+                    return true;
+                });
+            }
+            portrait.setContentDescription(getString(R.string.mobile_detail_actor_photo,actor));
+            portrait.setOnClickListener(view->filterMetadata("actor",actor));
+            card.setOnClickListener(view->filterMetadata("actor",actor));
+            card.addView(portrait,new LinearLayout.LayoutParams(dp(56),dp(56)));
+            TextView actorName=text(actor,12,MediaStyle.TEXT);
+            actorName.setTag("actorName:"+actor);
+            actorName.setGravity(Gravity.CENTER);
+            actorName.setMaxLines(2);
+            actorName.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            actorName.setPadding(0,dp(4),0,dp(4));
+            card.addView(actorName,new LinearLayout.LayoutParams(-1,-2));
+            cast.addView(card,new LinearLayout.LayoutParams(dp(84),-2));
+        }
+        if(cast.getChildCount()>0)castSection.addView(castScroll);
+        else castSection.addView(DetailPresentation.empty(this,R.drawable.design_system_mine,getString(R.string.mobile_detail_no_cast)));
+
+        LinearLayout bookmarkSection=DetailPresentation.section(body,getString(R.string.mobile_detail_bookmarks));
         JSONArray bookmarks=work.optJSONArray("bookmarks");
-        if(bookmarks!=null&&bookmarks.length()>0){
-            page.addView(text("时间点书签",21,Color.WHITE));
-            LinearLayout bookmarkEntries=MediaStyle.actionColumn(this);bookmarkEntries.setTag("detailBookmarkActions");page.addView(bookmarkEntries);
+        if(bookmarks==null||bookmarks.length()==0){
+            bookmarkSection.addView(DetailPresentation.empty(this,R.drawable.design_system_watchlist,getString(R.string.mobile_detail_no_bookmarks)));
+        }else{
+            LinearLayout bookmarkEntries=MediaStyle.actionColumn(this);
+            bookmarkEntries.setTag("detailBookmarkActions");
+            bookmarkSection.addView(bookmarkEntries);
             for(int i=0;i<bookmarks.length();i++){
                 JSONObject mark=bookmarks.optJSONObject(i);if(mark==null)continue;
                 LinearLayout entry=new LinearLayout(this);entry.setOrientation(LinearLayout.VERTICAL);bookmarkEntries.addView(entry);
@@ -718,9 +957,20 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
                 }));if(!mark.optString("note").isEmpty())entry.addView(text(mark.optString("note"),14,MUTED));
             }
         }
+        LinearLayout sourceSection=DetailPresentation.section(body,getString(R.string.mobile_detail_sources));
+        JSONArray sources=work.optJSONArray("sources");
+        if(sources==null||sources.length()==0){
+            sourceSection.addView(DetailPresentation.empty(this,R.drawable.design_system_connections,getString(R.string.mobile_detail_no_sources)));
+        }else for(int i=0;i<sources.length();i++){
+            JSONObject source=sources.getJSONObject(i);
+            String url=source.optString("url");
+            String line=source.optString("site");
+            if(!source.isNull("rating"))line+=String.format(java.util.Locale.ROOT," · ★%.1f",source.optDouble("rating"));
+            sourceSection.addView(button(line+"  ↗",()->PrivateBrowserActivity.open(this,url)));
+        }
         JSONArray stills=work.optJSONArray("stills");
         if(stills!=null&&stills.length()>0){
-            page.addView(text("剧照",21,Color.WHITE));
+            body.addView(text("剧照",21,Color.WHITE));
             HorizontalScrollView gallery=new HorizontalScrollView(this);LinearLayout images=new LinearLayout(this);
             ImageView expanded=new ImageView(this);expanded.setScaleType(ImageView.ScaleType.FIT_CENTER);expanded.setVisibility(View.GONE);
             for(int i=0;i<stills.length();i++){
@@ -728,21 +978,21 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
                 LinearLayout.LayoutParams size=new LinearLayout.LayoutParams(dp(280),dp(180));size.setMargins(0,0,dp(12),0);images.addView(image,size);loadImage(image,path);
                 final int imageIndex=i;image.setOnClickListener(v->showGallery(stills,imageIndex));
             }
-            gallery.addView(images);page.addView(gallery);page.addView(expanded,new LinearLayout.LayoutParams(-1,dp(300)));
+            gallery.addView(images);body.addView(gallery);body.addView(expanded,new LinearLayout.LayoutParams(-1,dp(300)));
         }
         JSONArray downloads=work.optJSONArray("download_url");
         if(downloads!=null&&downloads.length()>0){
-            page.addView(text("下载资源",21,Color.WHITE));
-            TextView directory=text("保存到电脑："+work.optString("download_directory","分类默认目录"),13,MUTED);page.addView(directory);
-            page.addView(button("更改本片在电脑上的下载目录",()->{
+            body.addView(text("下载资源",21,Color.WHITE));
+            TextView directory=text("保存到电脑："+work.optString("download_directory","分类默认目录"),13,MUTED);body.addView(directory);
+            body.addView(button("更改本片在电脑上的下载目录",()->{
                 EditText input=new EditText(this);input.setSingleLine(true);input.setText(work.optString("download_directory"));
                 showDialog(new AlertDialog.Builder(this).setTitle("电脑端保存目录").setMessage("填写电脑上的完整路径；留空恢复分类默认目录。").setView(input)
                     .setPositiveButton("保存",(dialog,which)->request(()->api.post("/api/works/"+work.optLong("id")+"/download-directory",new JSONObject().put("directory",input.getText().toString().trim())),result->{
                         work.put("download_directory",result.getString("directory"));directory.setText("保存到电脑："+result.getString("directory"));
                     })).setNegativeButton("取消",null));
             }));
-            TextView status=text(getString(R.string.download_destination_help),13,MUTED);page.addView(status);
-            LinearLayout downloadActions=MediaStyle.actionColumn(this);downloadActions.setTag("detailDownloadActions");page.addView(downloadActions);
+            TextView status=text(getString(R.string.download_destination_help),13,MUTED);body.addView(status);
+            LinearLayout downloadActions=MediaStyle.actionColumn(this);downloadActions.setTag("detailDownloadActions");body.addView(downloadActions);
             for(int i=0;i<downloads.length();i++){
                 JSONObject entry=downloads.optJSONObject(i);if(entry==null)continue;final int index=i;
                 downloadActions.addView(button(entry.optString("description","下载"),()->chooseDownloadTarget(work,index,status)));
@@ -751,12 +1001,6 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
 
             String task=getSharedPreferences("download-tasks",0).getString(Long.toString(work.optLong("id")),"");
             if(!task.isEmpty())pollDownload(task,work.optLong("id"),status,generation);
-        }
-        JSONArray sources=work.optJSONArray("sources");
-        if(sources!=null&&sources.length()>0)page.addView(text("信息来源",21,Color.WHITE));
-        if(sources!=null)for(int i=0;i<sources.length();i++) {
-            JSONObject source=sources.getJSONObject(i);String url=source.optString("url");
-            page.addView(button(source.optString("site")+"  ↗",()->{PrivateBrowserActivity.open(this,url);}));
         }
     }
     private void chooseDownloadTarget(JSONObject work,int index,TextView status) {

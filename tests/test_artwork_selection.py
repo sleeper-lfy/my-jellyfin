@@ -172,12 +172,15 @@ def test_size_dialog_saves_independent_sizes_and_preserves_card_actions(qapp,tmp
         dialog.accept()
     QTimer.singleShot(30,choose);window.choose_artwork_sizes();qapp.processEvents()
     assert window.library.setting('poster_width')==240 and window.library.setting('thumbnail_width')==360
-    item=window.cards.item(0);assert window.cards.visualItemRect(item).width()==240
+    item = window.cards.item(0)
+    available = window.cards.viewport().width()
+    assert window.cards.visualItemRect(item).width() == (available - 1) // max(1, available // 240)
     _,areas=poster_regions(window.cards.visualItemRect(item))
     QTest.mouseClick(window.cards.viewport(),Qt.MouseButton.LeftButton,pos=areas['favorite'].center())
     assert window.library.work(work_id)['favorite']==1
     window.view_mode.setCurrentIndex(1);qapp.processEvents()
-    assert window.cards.visualItemRect(window.cards.item(0)).width()==360
+    available = window.cards.viewport().width()
+    assert window.cards.visualItemRect(window.cards.item(0)).width() == (available - 1) // max(1, available // 360)
     window.open_details(work_id,fetch=False);qapp.processEvents()
     assert 120 <= window.detail_page.poster.width() <= 210
     assert window.detail_page.still_gallery.iconSize().width()==368

@@ -1,36 +1,45 @@
 """PC-only named library administration, using native directory pickers and existing jobs."""
-import json
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QWidget,QDialog,QVBoxLayout,QHBoxLayout,QFormLayout,QLineEdit,QComboBox,
-    QCheckBox,QSpinBox,QListWidget,QListWidgetItem,QPushButton,QLabel,QDialogButtonBox,QScrollArea,
-    QPlainTextEdit,QMessageBox)
+from datetime import datetime
+from PySide6.QtCore import QTimer, Qt
+from PySide6.QtWidgets import (QWidget,QDialog,QVBoxLayout,QHBoxLayout,QLineEdit,QComboBox,
+    QCheckBox,QSpinBox,QListWidget,QListWidgetItem,QPushButton,QScrollArea,QHeaderView,
+    QPlainTextEdit,QMessageBox,QFrame,QStackedWidget,QTableWidgetItem)
 from . import media_libraries as libraries
+from . import design_tokens as tokens
+from .components import ActionButton, icon
+from .management_widgets import EmptyListStack, EmptyPanel, ManagementDialog, ManagementTable, STATUS_COLOR, SettingForm, Switch, action, compact_controls, setting_row, text_label
 
 
 def note(text):
-    view=QLabel(text);view.setWordWrap(True);return view
+    return text_label(text)
 
 
-class MediaLibraryDialog(QDialog):
+class MediaLibraryDialog(ManagementDialog):
     def __init__(self,window,item=None,parent=None):
-        super().__init__(parent or window);self.window=window;self.library=window.library;self.item=item;self.saved=None
-        self.setWindowTitle('编辑媒体库' if item else '添加媒体库');self.resize(760,740)
-        outer=QVBoxLayout(self);scroll=QScrollArea();scroll.setWidgetResizable(True);body=QWidget();content=QVBoxLayout(body);scroll.setWidget(body);outer.addWidget(scroll,1)
-        form=QFormLayout();form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows);content.addLayout(form)
+        super().__init__(parent or window, '编辑媒体库' if item else '添加媒体库')
+        self.window=window;self.library=window.library;self.item=item;self.saved=None
+        self.resize(800,740)
+        outer=self.content;scroll=QScrollArea();scroll.setWidgetResizable(True);body=QWidget();content=QVBoxLayout(body);scroll.setWidget(body);outer.addWidget(scroll,1)
+        form=SettingForm();content.addLayout(form)
         self.name=QLineEdit(item['name'] if item else '');self.name.setObjectName('mediaLibraryName');form.addRow('媒体库名称',self.name)
         self.kind=QComboBox();self.kind.setObjectName('mediaLibraryKind')
         for key,label in libraries.KINDS.items():self.kind.addItem(label,key)
         if item:self.kind.setCurrentIndex(self.kind.findData(item['kind']));self.kind.setEnabled(False)
         form.addRow('媒体类型',self.kind)
-        self.roots=QListWidget();self.roots.setObjectName('mediaLibraryRoots');self.roots.setMinimumHeight(110);self.roots.setMaximumHeight(180);content.addWidget(note('媒体目录（可添加多个；勾选的目录参与自动监听，未勾选仍可手动扫描）'));content.addWidget(self.roots)
+        self.roots=QListWidget();self.roots.setObjectName('mediaLibraryRoots');self.roots.setMinimumHeight(110);self.roots.setMaximumHeight(180)
+        content.addWidget(note('媒体目录（可添加多个；勾选的目录参与自动监听，未勾选仍可手动扫描）'))
+        content.addWidget(EmptyListStack(self.roots, 'folder', '尚未添加目录', '选择目录或粘贴路径来添加。'))
         path_row=QHBoxLayout();self.path=QLineEdit();self.path.setObjectName('mediaLibraryPath');self.path.setPlaceholderText('粘贴完整目录路径');path_row.addWidget(self.path,1)
         for title,callback in [('选择目录…',self.choose_root),('添加路径',self.add_root),('移除选中目录',self.remove_root)]:
             button=QPushButton(title);button.clicked.connect(callback);path_row.addWidget(button)
         content.addLayout(path_row)
-        self.watch=QCheckBox('启用本媒体库的目录监听');self.watch.setObjectName('mediaLibraryWatch');content.addWidget(self.watch)
+        self.watch=Switch('启用本媒体库的目录监听');self.watch.setObjectName('mediaLibraryWatch')
+        content.addWidget(setting_row('目录监听', '监听已勾选的目录，发现稳定的新视频后入库。', self.watch))
         self.settle=QSpinBox();self.settle.setRange(5,600);self.settle.setSuffix(' 秒');form.addRow('文件稳定等待',self.settle)
-        rules=QFormLayout();content.addLayout(rules);self.primary=QComboBox();self.primary.setObjectName('mediaLibraryPrimary');rules.addRow('首选刮削来源',self.primary)
-        self.fallbacks=QListWidget();self.fallbacks.setObjectName('mediaLibraryFallbacks');self.fallbacks.setMaximumHeight(120);content.addWidget(note('备用来源：勾选后按从上到下顺序尝试；配置独立于同类型的其他媒体库。'));content.addWidget(self.fallbacks)
+        rules=SettingForm();content.addLayout(rules);self.primary=QComboBox();self.primary.setObjectName('mediaLibraryPrimary');rules.addRow('首选刮削来源',self.primary)
+        self.fallbacks=QListWidget();self.fallbacks.setObjectName('mediaLibraryFallbacks');self.fallbacks.setMaximumHeight(120)
+        content.addWidget(note('备用来源：勾选后按从上到下顺序尝试；配置独立于同类型的其他媒体库。'))
+        content.addWidget(EmptyListStack(self.fallbacks, 'search', '没有可选的备用来源', '可在设置中安装适用的来源插件。'))
         controls=QHBoxLayout()
         for title,delta in [('上移',-1),('下移',1)]:
             button=QPushButton(title);button.clicked.connect(lambda checked=False,delta=delta:self.move_source(delta));controls.addWidget(button)
@@ -42,10 +51,13 @@ class MediaLibraryDialog(QDialog):
         content.addWidget(note('来源和命名模板按媒体库保存，不继承后续全局变更。整理只处理本库文件；同一作品的资料、评分与收藏沿用现有共享规则。移除目录只停止监听，不删除已入库记录。'))
         self.scan_after=QCheckBox('保存后扫描此媒体库');self.scan_after.setChecked(item is None);content.addWidget(self.scan_after)
         self.status=note('');self.status.setObjectName('mediaLibraryValidation');outer.addWidget(self.status)
-        buttons=QDialogButtonBox(QDialogButtonBox.StandardButton.Save|QDialogButtonBox.StandardButton.Cancel);buttons.accepted.connect(self.save);buttons.rejected.connect(self.reject);outer.addWidget(buttons)
+        self.footer.addWidget(action('取消', self.reject))
+        self.footer.addStretch()
+        self.footer.addWidget(action('保存媒体库', self.save, primary=True))
         self.watch.setChecked(config.get('watch',True));self.settle.setValue(config.get('settle_seconds',15));self.destination.setText(config.get('destination',''))
         for root in config.get('roots',[]):self.append_root(root['path'],root.get('enabled',True))
         self.load_sources(config);self.kind.currentIndexChanged.connect(lambda:self.load_sources({}))
+        compact_controls(body)
     def append_root(self,path,enabled=True):
         row=QListWidgetItem(path);row.setData(Qt.ItemDataRole.UserRole,path);row.setFlags(row.flags()|Qt.ItemFlag.ItemIsUserCheckable);row.setCheckState(Qt.CheckState.Checked if enabled else Qt.CheckState.Unchecked);self.roots.addItem(row)
     def add_root(self):
@@ -97,29 +109,153 @@ class MediaLibraryDialog(QDialog):
 class MediaLibrariesPanel(QWidget):
     def __init__(self,window,parent=None):
         super().__init__(parent);self.window=window;self.library=window.library
-        outer=QVBoxLayout(self);outer.addWidget(note('自定义媒体库：一个类型、多个目录，各自保存刮削来源与整理规则。手机只浏览；配置在本机完成。'))
-        self.list=QListWidget();self.list.setObjectName('managedMediaLibraries');outer.addWidget(self.list,1)
+        outer=QVBoxLayout(self)
+        outer.setContentsMargins(0, tokens.SPACE_12, 0, 0)
+        outer.setSpacing(tokens.SPACE_12)
+        description=note('自定义媒体库：一个类型、多个目录，各自保存刮削来源与整理规则。手机只浏览；配置在本机完成。')
+        outer.addWidget(description)
         actions=QHBoxLayout();outer.addLayout(actions)
-        for title,callback in [('添加媒体库',self.add),('编辑选中库',self.edit),('扫描选中库',self.scan),('打开选中库',self.open),('移除选中库',self.remove)]:
-            button=QPushButton(title);button.clicked.connect(callback);actions.addWidget(button)
-        migrate=QPushButton('迁移原有监听目录与已入库媒体');migrate.setObjectName('migrateMediaLibraries');migrate.clicked.connect(self.migrate);outer.addWidget(migrate)
-        self.report=QPlainTextEdit();self.report.setObjectName('mediaLibraryReport');self.report.setReadOnly(True);self.report.setMaximumHeight(170);outer.addWidget(self.report)
-        self.list.currentRowChanged.connect(self.selected);self.list.itemDoubleClicked.connect(lambda _:self.edit());self.reload()
+        actions.addWidget(text_label('自定义媒体库', 'managementGroup'))
+        self.selection_actions = []
+        for title,symbol,callback in [('编辑','more',self.edit),('扫描','refresh',self.scan),
+                                      ('打开','folder',self.open),('移除','close',self.remove)]:
+            control=ActionButton(title,symbol,callback)
+            if title == '移除':
+                control.setObjectName('managementDanger')
+                control.setIcon(icon(symbol, tokens.DANGER))
+            actions.addWidget(control)
+            self.selection_actions.append(control)
+        actions.addStretch()
+        self.create_action = action('添加媒体库', self.add, primary=True)
+        actions.addWidget(self.create_action)
+        self.migrate_action = action('迁移原有监听目录与已入库媒体', self.migrate)
+        self.migrate_hint = text_label('按原规则建立媒体库，保留文件和个人状态。')
+        self.table = ManagementTable(['名称', '类型', '目录数', '最近扫描时间', '状态'])
+        self.table.setObjectName('managementTable')
+        header = self.table.horizontalHeader()
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        for column, width in enumerate((120, 80, 170), 1):
+            self.table.setColumnWidth(column, width)
+        header.setStretchLastSection(False)
+        self.table.setColumnWidth(4, 116)
+        self.list_view = QStackedWidget()
+        self.list_view.addWidget(self.table)
+        self.list_view.addWidget(EmptyPanel('library', '还没有自定义媒体库',
+                                            '添加媒体库，选择媒体类型和电脑上的目录。',
+                                            action('添加媒体库', self.add, primary=True)))
+        outer.addWidget(self.list_view, 1)
+
+        detail = self.detail = QFrame()
+        detail.setObjectName('managementPanel')
+        details = QVBoxLayout(detail)
+        details.setContentsMargins(tokens.SPACE_16, tokens.SPACE_12, tokens.SPACE_16, tokens.SPACE_12)
+        details.setSpacing(tokens.SPACE_4)
+        details_header = QHBoxLayout()
+        glyph = text_label('')
+        glyph.setPixmap(icon('tasks', tokens.TEXT_TERTIARY).pixmap(tokens.ICON_SIZE, tokens.ICON_SIZE))
+        details_header.addWidget(glyph)
+        details_header.addWidget(text_label('规则与最近扫描结果', 'managementGroup'), 1)
+        details.addLayout(details_header)
+        self.report=QPlainTextEdit()
+        self.report.setObjectName('mediaLibraryReport')
+        self.report.setReadOnly(True)
+        self.report.setMaximumHeight(132)
+        details.addWidget(self.report)
+        outer.addWidget(detail)
+        self.table.itemSelectionChanged.connect(self.selected)
+        self.table.cellDoubleClicked.connect(lambda *_:self.edit())
+        self.reload()
+        timer = QTimer(self)
+        timer.setInterval(1500)
+        timer.timeout.connect(self.refresh_visible_scan_states)
+        timer.start()
+
     def identifier(self):
-        item=self.list.currentItem();return item.data(Qt.ItemDataRole.UserRole) if item else None
+        selected = self.table.selectionModel().selectedRows(0)
+        return selected[0].data(Qt.ItemDataRole.UserRole) if selected else None
+
     def reload(self,selected=None):
-        current=selected or self.identifier();self.list.clear()
-        for item in libraries.list_libraries(self.library):
-            row=QListWidgetItem(item['name']+' · '+libraries.KINDS[item['kind']]+f" · {item['count']} 部 · {len(item['config']['roots'])} 个目录");row.setData(Qt.ItemDataRole.UserRole,item['id']);self.list.addItem(row)
-            if item['id']==current:self.list.setCurrentItem(row)
+        current = selected or self.identifier()
+        items = libraries.list_libraries(self.library)
+        self.table.blockSignals(True)
+        try:
+            self.table.clearContents()
+            self.table.setRowCount(len(items))
+            self.table.setCurrentCell(-1, -1)
+            for row, item in enumerate(items):
+                symbol = {'movie':'movie', 'series':'series', 'vr':'vr', 'fans':'fans'}.get(item['kind'], 'video')
+                name = QTableWidgetItem(icon(symbol, tokens.ACCENT_TEXT), item['name'])
+                name.setData(Qt.ItemDataRole.UserRole, item['id'])
+                name.setToolTip(item['name']+f" · {item['count']} 部")
+                self.table.setItem(row, 0, name)
+                self.table.setItem(row, 1, QTableWidgetItem(libraries.KINDS[item['kind']]))
+                roots = len(item['config']['roots'])
+                self.table.setItem(row, 2, QTableWidgetItem(f'{roots} 个'))
+                self.set_scan_cells(row, self.scan_state(item['id']))
+                if item['id'] == current:
+                    self.table.selectRow(row)
+        finally:
+            self.table.blockSignals(False)
+        self.list_view.setCurrentIndex(0 if items else 1)
+        self.detail.setVisible(bool(items))
+        self.create_action.setVisible(bool(items))
         self.selected()
         if hasattr(self.window,'refresh_media_libraries'):self.window.refresh_media_libraries()
+
+    def scan_state(self, identifier):
+        return self.library.setting('media-library-scan:'+str(identifier), {})
+
+    def set_scan_cells(self, row, state):
+        stamp = state.get('updated')
+        try:
+            updated = datetime.fromisoformat(stamp).astimezone().strftime('%Y-%m-%d %H:%M') if stamp else '尚未扫描'
+        except (TypeError, ValueError):
+            updated = str(stamp)
+        status, tint = {
+            'running': ('扫描中', tokens.ACCENT_TEXT), 'done': ('已完成', tokens.SUCCESS),
+            'failed': ('失败', tokens.DANGER), 'cancelled': ('已停止', tokens.WARNING),
+        }.get(state.get('status'), ('待扫描', tokens.TEXT_SECONDARY))
+        for column, text in ((3, updated), (4, status)):
+            cell = self.table.item(row, column)
+            if cell is None:
+                cell = QTableWidgetItem()
+                self.table.setItem(row, column, cell)
+            cell.setText(text)
+            cell.setToolTip((state.get('error') or text) if column == 4 else text)
+            if column == 4:
+                cell.setData(STATUS_COLOR, tint)
+
+    def refresh_visible_scan_states(self):
+        if self.isVisible():
+            for row in range(self.table.rowCount()):
+                identifier = self.table.item(row, 0).data(Qt.ItemDataRole.UserRole)
+                self.set_scan_cells(row, self.scan_state(identifier))
+
     def selected(self,*args):
-        if self.identifier() is None:self.report.setPlainText('选择媒体库查看规则与最近扫描结果。');return
-        item=libraries.get(self.library,self.identifier());cfg=item['config'];status=self.library.setting('media-library-scan:'+str(item['id']),{})
+        identifier = self.identifier()
+        for control in self.selection_actions:
+            control.setVisible(identifier is not None)
+        if identifier is None:
+            self.report.setFixedHeight(tokens.SPACE_32)
+            self.report.setPlainText('选择媒体库查看规则与最近扫描结果。')
+            return
+        self.report.setFixedHeight(132)
+        item=libraries.get(self.library,identifier);cfg=item['config'];status=self.scan_state(identifier)
+        row = self.table.selectionModel().selectedRows(0)[0].row()
+        date = self.table.item(row, 3).text()
+        stage = self.table.item(row, 4).text()
+        result = status.get('result', {})
+        naming = cfg['naming']
+        summary = ('扫描结果：' + ' · '.join([
+            f"新增 {result.get('imported', 0)}", f"更新 {result.get('updated', 0)}",
+            f"待稳定 {result.get('waiting', 0)}", f"缺失 {len(result.get('missing', []))}",
+            f"离线 {len(result.get('offline', []))}", f"错误 {len(result.get('errors', []))}",
+        ])) if result else ''
         self.report.setPlainText('\n'.join([item['name']+' · '+libraries.KINDS[item['kind']],'目录：'+('、'.join(r['path'] for r in cfg['roots']) or '未配置目录'),
             '首选来源：'+(cfg['plugin'] or '不自动刮削'),'备用顺序：'+(' → '.join(cfg['fallback_plugins']) or '无'),
-            '整理目标：'+(cfg['destination'] or '保留原位置'),'命名模板：'+json.dumps(cfg['naming'],ensure_ascii=False),'最近扫描：'+json.dumps(status,ensure_ascii=False)]))
+            '整理目标：'+(cfg['destination'] or '保留原位置'),
+            f"命名模板：文件夹 {naming.get('folder') or '默认'} · 文件名 {naming.get('filename') or '默认'}",
+            f'扫描状态：{stage} · {date}', summary, status.get('error') or '']).strip())
     def add(self):self.edit(True)
     def edit(self,new=False):
         identifier=None if new else self.identifier()
@@ -135,7 +271,8 @@ class MediaLibrariesPanel(QWidget):
         if not libraries.get(self.library,identifier)['config']['roots']:self.report.setPlainText('此媒体库尚未配置目录，请先编辑。');return
         self.report.setPlainText('扫描已加入后台任务队列…')
         def done(result):
-            self.reload(identifier);self.report.setPlainText('扫描完成：新增 '+str(result['imported'])+'，更新 '+str(result['updated'])+'，待稳定 '+str(result['waiting'])+'，缺失 '+str(len(result['missing']))+'，离线 '+str(len(result['offline']))+'，错误 '+str(len(result['errors']))+'。\n缺失文件仅报告，不自动删除记录。')
+            self.reload(identifier)
+            self.report.appendPlainText('缺失文件仅报告，不自动删除记录。')
             self.window.refresh()
         self.window.run_job('扫描媒体库',lambda lib,p:libraries.scan(lib,identifier,p,p.cancelled),done)
     def open(self):

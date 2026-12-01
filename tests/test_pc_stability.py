@@ -43,18 +43,39 @@ def test_progress_long_paths_and_chained_jobs_never_resize_content(qapp,window):
             time.sleep(.025)
         return {}
     window.run_job('快速导入布局检查',progress);window.run_job('后续处理',progress)
+    until(qapp, lambda: window.task_summary.text() == '1 个任务进行中')
+    assert window.job_progress.isVisible() and window.job_progress.height() == 4
     until(qapp,lambda:not window.jobs and not window.job_queue);spin(qapp);timer.stop()
-    busy=baseline.adjusted(0,0,0,-window.job_area.height())
-    # The task strip appears once for the whole chain, then releases its height.
-    # Long paths, progress changes and the hand-off between jobs must not reflow.
-    assert len(samples)>20 and busy in samples
-    assert all(rect in (baseline,busy) for rect in samples)
-    assert all(rect.topLeft()==baseline.topLeft() and rect.width()==baseline.width() for rect in samples)
-    assert resizes==[busy,baseline]
+    assert len(samples)>20 and all(rect==baseline for rect in samples)
+    assert not resizes
     assert window.status.height()==28 and not window.status.wordWrap()
+    assert window.task_summary.text() == '就绪'
     assert not window.job_area.isVisible() and not window.job_progress.isVisible() and window.pages.geometry()==baseline
     window.pages.removeEventFilter(monitor)
     assert not window._job_functions  # Completed closures must not retain old pages.
+
+
+def test_status_bar_counts_running_tasks_and_combines_known_progress(qapp, window):
+    gate = threading.Event()
+    window.library.set_setting('background_concurrency', 2)
+    window.task_budget.set_limit(2)
+
+    def progress(amount):
+        def work(lib, report):
+            report(amount, 100, '验证任务进度')
+            gate.wait(5)
+            return {}
+        return work
+
+    try:
+        window.run_job('扫描', progress(25), resource='disk')
+        window.run_job('刷新', progress(75), resource='network')
+        until(qapp, lambda: window.job_progress.value() == 50)
+        assert window.task_summary.text() == '2 个任务进行中'
+        assert window.job_progress.toolTip().endswith('50%')
+    finally:
+        gate.set()
+        until(qapp, lambda: not window.jobs)
 
 
 def records(count):

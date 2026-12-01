@@ -150,7 +150,9 @@ public class DiscoveryBrowseTest {
             JSONObject work=new JSONObject("{\"id\":42,\"title\":\"Author example\",\"kind\":\"fans\",\"file_count\":2,\"files\":[{\"id\":101,\"name\":\"First video\",\"duration\":120},{\"id\":102,\"name\":\"Second video\",\"duration\":180}]}");
             Method render=MainActivity.class.getDeclaredMethod("renderDetail",JSONObject.class);render.setAccessible(true);render.invoke(activity,work);
             assertNotNull(text(root(activity),"作者视频",false));assertNull(text(root(activity),"季与集",false));assertFalse(VrProjection.autoEnable("fans"));
-            text(root(activity),"Second video  ·  3 分钟",false).performClick();Intent intent=shadowOf(activity).getNextStartedActivity();
+            assertNotNull(text(root(activity),"Second video",false));
+            assertNotNull(text(root(activity),"3 分钟",false));
+            root(activity).findViewWithTag("episode:102").performClick();Intent intent=shadowOf(activity).getNextStartedActivity();
             assertEquals(PlayerActivity.class.getName(),intent.getComponent().getClassName());assertEquals(42,intent.getLongExtra("work_id",0));assertEquals(102,intent.getLongExtra("file_id",0));assertTrue(intent.getStringExtra("browse_path").contains("kind=fans"));
         }
     }

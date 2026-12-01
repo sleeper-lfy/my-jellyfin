@@ -181,12 +181,17 @@ public class ActionStyleIntegrationTest {
         List<Button> actions=new ArrayList<>();
         for(int which:new int[]{AlertDialog.BUTTON_NEGATIVE,AlertDialog.BUTTON_NEUTRAL,AlertDialog.BUTTON_POSITIVE}){
             MaterialButton action=dialog.getButton(which);assertNotNull(action);readable(action);actions.add(action);
-            assertNotNull("Official Material actions keep ripple feedback",action.getRippleColor());assertEquals(8,action.getInsetTop());assertEquals(8,action.getInsetBottom());
+            assertNotNull("Official Material actions keep ripple feedback",action.getRippleColor());
+            assertEquals(0,action.getInsetTop());
+            assertEquals(0,action.getInsetBottom());
+            assertEquals(24,action.getCornerRadius());
             if(which==AlertDialog.BUTTON_POSITIVE){
                 assertEquals(net.lumen.media.ui.theme.NativeActionTokens.primary(true),action.getBackgroundTintList().getDefaultColor());
-                assertEquals(net.lumen.media.ui.theme.NativeActionTokens.content(true,1,false),action.getCurrentTextColor());paintedBackground(action,false);
+                assertEquals(net.lumen.media.ui.theme.NativeActionTokens.content(true,1,false),action.getCurrentTextColor());
+            }else if(which==AlertDialog.BUTTON_NEGATIVE){
+                assertEquals(net.lumen.media.ui.theme.NativeActionTokens.container(true,0,false),action.getBackgroundTintList().getDefaultColor());
             }else{
-                assertEquals("Reset and cancel are secondary text actions",0,Color.alpha(action.getBackgroundTintList().getDefaultColor()));
+                assertEquals("Reset remains a text action",0,Color.alpha(action.getBackgroundTintList().getDefaultColor()));
                 assertEquals(net.lumen.media.ui.theme.NativeActionTokens.primary(true),action.getCurrentTextColor());
             }
         }

@@ -173,6 +173,7 @@ def test_direction_buttons_and_keys_seek_ten_seconds(qapp,library,video_factory)
 
 def test_detail_artwork_preserves_ratio_and_background_does_not_leak(qapp,tmp_path,video_factory):
     from PySide6.QtGui import QImage,QColor
+    from lumen.design_tokens import BASE
     window=MainWindow(tmp_path/'artwork')
     source=video_factory('Artwork.mp4','blue')
     poster=QImage(160,320,QImage.Format.Format_RGB32);poster.fill(QColor('red'))
@@ -186,18 +187,19 @@ def test_detail_artwork_preserves_ratio_and_background_does_not_leak(qapp,tmp_pa
     pixmap=dialog.poster.pixmap()
     assert abs(pixmap.width()/pixmap.height()-.5)<.01
     assert not dialog.poster.hasScaledContents()
-    assert dialog.backdrop.toImage().pixelColor(10,10).green()>100
-    # Deliberately force a portrait background to verify painting is clipped,
-    # including the historical case where its excess height spilled below 500px.
-    from PySide6.QtGui import QPixmap
-    dialog.backdrop=QPixmap(str(source.parent/'poster.png'))
-    dialog.update();qapp.processEvents()
+    source_color = dialog.backdrop.toImage().pixelColor(10,10)
+    assert source_color.red() > 250 and source_color.green() < 5 and source_color.blue() < 5
     screenshot=dialog.grab().toImage()
-    assert screenshot.pixelColor(2,600).name()=='#101010'
+    top = screenshot.pixelColor(2, 2)
+    assert 98 <= top.red() <= 104 and top.green() < 5 and top.blue() < 5
+    fade_end = dialog.hero.geometry().bottom()
+    assert screenshot.pixelColor(2, fade_end // 2).red() > 95
+    assert screenshot.pixelColor(2, fade_end) == QColor(BASE)
+    assert screenshot.pixelColor(2, fade_end + 1) == QColor(BASE)
     dialog.close();window.close()
 
 
-def test_home_media_tiles_stay_widescreen_and_card_footers_fit(qapp,tmp_path,video_factory):
+def test_home_media_tiles_share_caption_geometry_and_card_footers_fit(qapp,tmp_path,video_factory):
     from lumen.home import MediaTile
     window=MainWindow(tmp_path/'home-sizing')
     window.library.import_folder(video_factory('Home sizing.mp4','blue').parent,'movie')
@@ -205,8 +207,8 @@ def test_home_media_tiles_stay_widescreen_and_card_footers_fit(qapp,tmp_path,vid
     for width in [1100,1600]:
         window.resize(width,1000);qapp.processEvents();qapp.processEvents()
         for tile in window.home_page.findChildren(MediaTile):
-            assert tile.width()==window.library.setting("thumbnail_width",280)
-            assert tile.height()==tile.heightForWidth(tile.width())
+            assert tile.width()>=200
+            assert abs(tile.height()-tile.heightForWidth(tile.width()))<=1
         for cards in window.home_page.rows:
             assert cards.visualItemRect(cards.item(0)).bottom() < cards.viewport().height()
     window.view_mode.setCurrentIndex(1);qapp.processEvents();qapp.processEvents()

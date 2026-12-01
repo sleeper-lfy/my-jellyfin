@@ -25,10 +25,11 @@ def baseline(db):
 
 
 def unified_preferences(db):
-    if 'liked' not in {row[1] for row in db.execute('PRAGMA table_info(works)')}:
+    missing_column = 'liked' not in {row[1] for row in db.execute('PRAGMA table_info(works)')}
+    if missing_column:
         db.execute('ALTER TABLE works ADD COLUMN liked INTEGER NOT NULL DEFAULT 0 CHECK(liked IN (0,1))')
     row = db.execute("SELECT value FROM settings WHERE key='personal_unified_v1'").fetchone()
-    if not row or row[0] != 'true':
+    if missing_column or not row or row[0] != 'true':
         db.execute('UPDATE works SET favorite=CASE WHEN disliked THEN 0 ELSE MAX(favorite,liked) END,liked=CASE WHEN disliked THEN 0 ELSE MAX(favorite,liked) END')
         db.execute("INSERT OR REPLACE INTO settings VALUES ('personal_unified_v1','true')")
 

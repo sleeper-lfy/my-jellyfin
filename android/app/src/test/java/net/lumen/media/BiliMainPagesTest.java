@@ -51,6 +51,7 @@ public class BiliMainPagesTest {
     private static final class Fixture implements AutoCloseable {
         final MockWebServer server=new MockWebServer();final List<String> requested=new CopyOnWriteArrayList<>();final List<String> listPosts=new CopyOnWriteArrayList<>();
         volatile CountDownLatch titleArrived,titleRelease;volatile boolean failTotals;
+        volatile String detailPoster,detailThumbnail;
         final Map<String,okio.Buffer> pictures=new HashMap<>();
         Fixture()throws Exception{
             pictures.put("/api/poster-coast",picture(360,540,0xff466e84));pictures.put("/api/poster-stars",picture(360,540,0xff344d7a));pictures.put("/api/poster-snow",picture(360,540,0xff738b9d));pictures.put("/api/poster-signal",picture(360,540,0xff9b7177));pictures.put("/api/files/70/thumbnail",picture(640,360,0xff497f99));pictures.put("/api/actor-photo",picture(240,240,0xff6a8792));
@@ -58,7 +59,12 @@ public class BiliMainPagesTest {
                 String path=request.getPath();requested.add(path);String route=request.getRequestUrl().encodedPath();okio.Buffer picture=pictures.get(route);if(picture!=null)return new MockResponse().setHeader("Content-Type","image/png").setBody(picture.clone());
                 try{
                     if(route.equals("/api/continue"))return json(new JSONObject().put("items",new JSONArray().put(work(7).put("cover","/api/unused-resume-poster").put("resume",new JSONObject().put("file_id",70).put("thumbnail","/api/files/70/thumbnail").put("name","S02E03 · Coast.Journal.2160p.HEVC.mkv").put("label","S02E03 · 海岛来信").put("position",2308).put("duration",3600)))));
-                    if(route.equals("/api/works/7"))return json(work(7).put("files",new JSONArray().put(new JSONObject().put("id",70).put("name","Coast.Journal.2160p.HEVC.mkv").put("duration",6480))).put("resume_file_id",70).put("resume",new JSONObject().put("position",2308).put("label","已看38分钟，剩余70分钟")).put("actors",new JSONArray().put(new JSONObject().put("name","林夏").put("photo","/api/actor-photo"))).put("tags",new JSONArray().put("纪录片").put("自然")).put("overview","沿着海岸线，从晨雾中的渔港到暮色下的悬崖，记录旅途中的风景与故事。"));
+                    if(route.equals("/api/works/7")){
+                        JSONObject details=work(7).put("files",new JSONArray().put(new JSONObject().put("id",70).put("name","Coast.Journal.2160p.HEVC.mkv").put("duration",6480))).put("resume_file_id",70).put("resume",new JSONObject().put("position",2308).put("label","已看38分钟，剩余70分钟")).put("actors",new JSONArray().put(new JSONObject().put("name","林夏").put("photo","/api/actor-photo")).put(new JSONObject().put("name","苏晴"))).put("tags",new JSONArray().put("纪录片").put("自然")).put("overview","沿着海岸线，从晨雾中的渔港到暮色下的悬崖，记录旅途中的风景与故事。拍摄小队乘船穿过群岛，在潮汐变化时寻找可以登陆的地方，并记下每座岛上的生活。");
+                        if(detailPoster!=null)details.put("cover",detailPoster);
+                        if(detailThumbnail!=null)details.put("thumbnail",detailThumbnail);
+                        return json(details);
+                    }
                     if(route.equals("/api/works")||route.equals("/api/recommendations")){
                         String limit=request.getRequestUrl().queryParameter("limit");boolean favorite="true".equals(request.getRequestUrl().queryParameter("favorite")),watchlist="true".equals(request.getRequestUrl().queryParameter("watchlist"));String list=request.getRequestUrl().queryParameter("list");
                         if(failTotals&&"1".equals(limit))return new MockResponse().setResponseCode(503).setBody("{}");
@@ -77,19 +83,125 @@ public class BiliMainPagesTest {
                 }catch(Exception error){throw new RuntimeException(error);}
             }});server.start();
         }
-        private static JSONObject work(int id)throws Exception{String[] titles={"海岸纪行","星夜环游","雪山之上","深空回响"},covers={"coast","stars","snow","signal"};return new JSONObject().put("id",id).put("title",titles[id-7]).put("kind",id==8?"vr":"movie").put("year",id==8?2024:2025).put("cover","/api/poster-"+covers[id-7]).put("favorite",id==8?1:0).put("watchlist",0).put("rating",8).put("file_count",1);}
+        private static JSONObject work(int id)throws Exception{String[] titles={"海岸纪行","星夜环游","雪山之上","深空回响"},covers={"coast","stars","snow","signal"};return new JSONObject().put("id",id).put("title",titles[id-7]).put("kind",id==8?"vr":"movie").put("year",id==8?2024:2025).put("cover","/api/poster-"+covers[id-7]).put("favorite",id==8?1:0).put("watchlist",0).put("rating",8).put("community_rating",id==8?8.4:8.1).put("file_count",1);}
         private static MockResponse json(JSONObject body){return new MockResponse().setHeader("Content-Type","application/json").setBody(body.toString());}
         private static okio.Buffer picture(int width,int height,int color){Bitmap bitmap=Bitmap.createBitmap(width,height,Bitmap.Config.ARGB_8888);Canvas canvas=new Canvas(bitmap);Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);paint.setShader(new LinearGradient(0,0,width,height,color,0xff14273a,Shader.TileMode.CLAMP));canvas.drawRect(0,0,width,height,paint);paint.setShader(null);paint.setColor(0xffd9e7e1);canvas.drawCircle(width*.72f,height*.2f,width*.15f,paint);paint.setColor(0xff41665d);Path mountain=new Path();mountain.moveTo(0,height*.8f);mountain.lineTo(width*.45f,height*.3f);mountain.lineTo(width,height*.9f);mountain.lineTo(width,height);mountain.lineTo(0,height);mountain.close();canvas.drawPath(mountain,paint);paint.setColor(0xff98c9c6);canvas.drawRect(0,height*.85f,width,height,paint);okio.Buffer bytes=new okio.Buffer();bitmap.compress(Bitmap.CompressFormat.PNG,100,bytes.outputStream());bitmap.recycle();return bytes;}
         Api api()throws Exception{return new Api(new Connection(server.url("/").toString(),TOKEN));}
         @Override public void close()throws IOException{if(titleRelease!=null)titleRelease.countDown();server.close();}
     }
 
-    @Test public void homeHasSmallExactFileResumeSingleSearchAndVisibleGlobalShuffle()throws Exception{
+    @Test @Config(qualifiers="w360dp-h800dp-mdpi")
+    public void mobileScreensAt360Dp() throws Exception { captureMobileScreens(360,800,1.3f); }
+
+    @Test @Config(qualifiers="w412dp-h915dp-mdpi")
+    public void mobileScreensAt412Dp() throws Exception { captureMobileScreens(412,915,1f); }
+
+    private void captureMobileScreens(int width,int height,float fontScale)throws Exception {
+        try(Fixture fixture=new Fixture();ActivityController<MainActivity> life=Robolectric.buildActivity(MainActivity.class).create().start().resume().visible()){
+            MainActivity activity=life.get();
+            scale(activity,fontScale);
+            connect(activity,fixture);
+            activity.showLibrary();
+            catalog(activity);
+            waitFor(()->root(activity).findViewWithTag("continueCard:70")!=null);
+            layout(root(activity),width,height);
+            snapshot(root(activity),"home-"+width);
+            root(activity).findViewWithTag("card:7").performClick();
+            waitFor(()->root(activity).findViewWithTag("episode:70")!=null);
+            waitFor(()->activity.imageRequests.idle());
+            layout(root(activity),width,height);
+            View detail=root(activity);
+            ImageView poster=detail.findViewById(R.id.mobile_detail_poster);
+            assertEquals(120,poster.getWidth());
+            assertEquals(180,poster.getHeight());
+            com.google.android.material.button.MaterialButton play=detail.findViewWithTag("detailPlay");
+            assertEquals("继续播放（剩余 70 分钟）",play.getText().toString());
+            assertEquals(48,play.getHeight());
+            assertEquals(24,play.getCornerRadius());
+            assertEquals(0,play.getLayout().getEllipsisCount(0));
+            assertTrue(androidx.core.graphics.ColorUtils.calculateContrast(play.getCurrentTextColor(),
+                play.getBackgroundTintList().getColorForState(play.getDrawableState(),0))>=4.5);
+            TextView facts=detail.findViewWithTag("detailMetadata");
+            assertEquals(1,facts.getLineCount());
+            assertEquals(0,facts.getLayout().getEllipsisCount(0));
+            assertTrue(facts.getText().toString().contains("★8.1"));
+            assertEquals("已看 38 分钟 · 剩余 70 分钟",value(detail,"detailResumeInfo"));
+            if(width==360){
+                TextView synopsis=detail.findViewWithTag("detailOverview");
+                Button toggle=detail.findViewWithTag("detailOverviewToggle");
+                assertEquals(3,synopsis.getMaxLines());
+                assertEquals(View.VISIBLE,toggle.getVisibility());
+                assertEquals("展开",toggle.getText().toString());
+                assertTrue(toggle.performClick());
+                assertEquals(Integer.MAX_VALUE,synopsis.getMaxLines());
+                assertEquals("收起",toggle.getText().toString());
+                assertTrue(toggle.performClick());
+                layout(detail,width,height);
+            }
+            snapshot(root(activity),"detail-"+width);
+            ScrollView detailScroll=(ScrollView)read(activity,"detailScroll");
+            detailScroll.scrollTo(0,Math.max(0,detailScroll.getChildAt(0).getHeight()-detailScroll.getHeight()));
+            snapshot(root(activity),"detail-lower-"+width);
+            set(activity,"mainPage","library");
+            activity.showLibrary();
+            catalog(activity);
+            layout(root(activity),width,height);
+            snapshot(root(activity),"library-"+width);
+            call(activity,"showFilters");
+            LibraryFilterBottomSheet dialog=(LibraryFilterBottomSheet)org.robolectric.shadows.ShadowDialog.getLatestDialog();
+            View panel=dialog.getWindow().getDecorView();
+            waitFor(()->text(panel,"输入搜索或下拉选择，多个条件同时生效。")!=null);
+            panel.findViewWithTag("filterDisliked").performClick();
+            dialogLayout(dialog,width,height);
+            String dir=System.getenv("LUMEN_BILI_MAIN_SCREENSHOTS");
+            if(dir!=null){
+                Bitmap bitmap=Bitmap.createBitmap(width,height,Bitmap.Config.ARGB_8888);
+                Canvas canvas=new Canvas(bitmap);
+                root(activity).draw(canvas);
+                canvas.drawColor(Color.argb(Math.round(255*dialog.getWindow().getAttributes().dimAmount),0,0,0));
+                canvas.translate(0,height-panel.getHeight());
+                panel.draw(canvas);
+                File output=new File(dir,"bilibili-main-filters-"+width+".png");
+                try(FileOutputStream stream=new FileOutputStream(output)){bitmap.compress(Bitmap.CompressFormat.PNG,100,stream);}
+                bitmap.recycle();
+            }
+            dialog.dismiss();
+        }
+    }
+
+    @Test public void manualArtworkUsesVersionedUrlsAndShowsTheSelectedThumbnailSeparately()throws Exception {
+        try(Fixture fixture=new Fixture();ActivityController<MainActivity> life=Robolectric.buildActivity(MainActivity.class).create().start().resume().visible()){
+            MainActivity activity=life.get();
+            connect(activity,fixture);
+            fixture.detailPoster="/api/poster-coast?v=first";
+            fixture.detailThumbnail="/api/files/70/thumbnail?v=first";
+            activity.openDetail(7);
+            waitFor(()->root(activity).findViewWithTag("detailThumbnailAction")!=null);
+            waitFor(()->activity.imageRequests.idle());
+            assertTrue(fixture.requested.contains(fixture.detailPoster));
+            root(activity).findViewWithTag("detailThumbnailAction").performClick();
+            android.app.Dialog gallery=org.robolectric.shadows.ShadowDialog.getLatestDialog();
+            waitFor(()->activity.imageRequests.idle());
+            ImageView thumb=image(gallery.getWindow().getDecorView());
+            assertEquals(640,((BitmapDrawable)thumb.getDrawable()).getBitmap().getWidth());
+            gallery.dismiss();
+
+            fixture.detailPoster="/api/poster-coast?v=second";
+            activity.openDetail(7);
+            waitFor(()->fixture.requested.contains(fixture.detailPoster));
+            waitFor(()->activity.imageRequests.idle());
+            ImageView poster=root(activity).findViewById(R.id.mobile_detail_poster);
+            assertTrue(poster.getTag().toString().endsWith(fixture.detailPoster));
+            assertEquals(360,((BitmapDrawable)poster.getDrawable()).getBitmap().getWidth());
+        }
+    }
+
+    @Test public void homeHasCompactExactFileResumeAndGlobalShuffleInTheOverflow()throws Exception{
         try(Fixture fixture=new Fixture();ActivityController<MainActivity> life=Robolectric.buildActivity(MainActivity.class).create().start().resume().visible()){
             MainActivity activity=life.get();connect(activity,fixture);activity.showLibrary();catalog(activity);waitFor(()->root(activity).findViewWithTag("continueCard:70")!=null);waitFor(()->image(root(activity).findViewWithTag("continueArtwork:70")).getDrawable() instanceof BitmapDrawable);
-            View root=root(activity);LinearLayout card=root.findViewWithTag("continueCard:70");assertEquals(LinearLayout.HORIZONTAL,card.getOrientation());ImageView thumbnail=image(root.findViewWithTag("continueArtwork:70"));assertTrue(thumbnail.getTag().toString().endsWith("/api/files/70/thumbnail"));assertEquals(640,((BitmapDrawable)thumbnail.getDrawable()).getBitmap().getWidth());assertEquals(ImageView.ScaleType.FIT_CENTER,thumbnail.getScaleType());assertFalse(fixture.requested.stream().anyMatch(path->path.contains("unused-resume-poster")));assertTrue(value(root,"continueTime:70").contains("0:38:28"));assertTrue(value(root,"continueTime:70").contains("0:21:32"));assertTrue(value(root,"continueIdentity:70").contains("S02E03"));assertNotNull(root.findViewWithTag("globalShuffle"));for(int width:new int[]{393,320,500,393}){layout(root,width,852);View surface=(View)card.getParent(),viewport=(View)surface.getParent().getParent();assertTrue("Resume card must follow measured window width="+width,surface.getWidth()<=viewport.getWidth());RectF bounds=new RectF(0,0,640,360);thumbnail.getImageMatrix().mapRect(bounds);assertTrue(bounds.left>=-.01f&&bounds.top>=-.01f);assertTrue(bounds.right<=thumbnail.getWidth()+.01f&&bounds.bottom<=thumbnail.getHeight()+.01f);}assertTrue(card.getHeight()<220);snapshot(root,"home-393");
+            View root=root(activity);LinearLayout card=root.findViewWithTag("continueCard:70");assertEquals(LinearLayout.HORIZONTAL,card.getOrientation());ImageView thumbnail=image(root.findViewWithTag("continueArtwork:70"));assertTrue(thumbnail.getTag().toString().endsWith("/api/files/70/thumbnail"));assertEquals(640,((BitmapDrawable)thumbnail.getDrawable()).getBitmap().getWidth());assertEquals(ImageView.ScaleType.FIT_CENTER,thumbnail.getScaleType());assertFalse(fixture.requested.stream().anyMatch(path->path.contains("unused-resume-poster")));assertEquals("已看 38:28 / 1:00:00",value(root,"continueTime:70"));assertNull(root.findViewWithTag("continueIdentity:70"));assertNotNull(root.findViewWithTag("homeMore"));for(int width:new int[]{393,320,500,393}){layout(root,width,852);View surface=(View)card.getParent(),viewport=(View)surface.getParent().getParent();assertTrue("Resume card must follow measured window width="+width,surface.getWidth()<=viewport.getWidth());RectF bounds=new RectF(0,0,640,360);thumbnail.getImageMatrix().mapRect(bounds);assertTrue(bounds.left>=-.01f&&bounds.top>=-.01f);assertTrue(bounds.right<=thumbnail.getWidth()+.01f&&bounds.bottom<=thumbnail.getHeight()+.01f);}assertTrue(card.getHeight()<220);snapshot(root,"home-393");
             root.findViewWithTag("continuePlay:70").performClick();android.content.Intent intent=Shadows.shadowOf(activity).getNextStartedActivity();assertEquals(70,intent.getLongExtra("file_id",0));assertEquals(7,intent.getLongExtra("work_id",0));
-            root.findViewWithTag("globalShuffle").performClick();AlertDialog shuffle=ShadowAlertDialog.getLatestAlertDialog();assertTrue(shuffle.isShowing());dialogLayout(shuffle,393,788);snapshot(shuffle.getWindow().getDecorView(),"shuffle-393");shuffle.getButton(AlertDialog.BUTTON_NEGATIVE).performClick();assertFalse(fixture.requested.stream().anyMatch(path->path.startsWith("/api/queue/from-browse")));
+            GlobalShuffleTest.openHomeOverflow(root);AlertDialog shuffle=ShadowAlertDialog.getLatestAlertDialog();assertTrue(shuffle.isShowing());dialogLayout(shuffle,393,788);snapshot(shuffle.getWindow().getDecorView(),"shuffle-393");shuffle.getButton(AlertDialog.BUTTON_NEGATIVE).performClick();assertFalse(fixture.requested.stream().anyMatch(path->path.startsWith("/api/queue/from-browse")));
             activity.openDetail(7);waitFor(()->root(activity).findViewWithTag("detailPlay")!=null);waitFor(()->activity.imageRequests.idle());assertEquals(3,((ViewGroup)root(activity).findViewWithTag("detailPersonalActions")).getChildCount());layout(root(activity),393,852);snapshot(root(activity),"detail-393");activity.getOnBackPressedDispatcher().onBackPressed();
             scale(activity,1.5f);activity.showLibrary();catalog(activity);waitFor(()->root(activity).findViewWithTag("continueCard:70")!=null);waitFor(()->activity.imageRequests.idle());layout(root(activity),320,804);snapshot(root(activity),"home-320-font150");
         }

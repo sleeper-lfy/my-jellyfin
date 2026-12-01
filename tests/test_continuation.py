@@ -70,6 +70,47 @@ def test_home_shows_next_episode_with_subtitle(qapp,tmp_path):
     finally:window.close()
 
 
+def test_resume_card_keeps_filename_time_and_cover_linked_to_the_same_file(qapp,tmp_path,monkeypatch):
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QImage
+    from PySide6.QtTest import QTest
+    from lumen.design_tokens import RESUME_WIDTH
+
+    requested = []
+    monkeypatch.setattr(MainWindow, 'play_work', lambda self, identifier: requested.append(identifier))
+    window = MainWindow(tmp_path/'resume-card')
+    try:
+        identifier = add_work(window.library, '海岸纪行')
+        work = window.library.work(identifier)
+        file = work['files'][0]
+        frame = window.library.directory/'cache'/'specific-frame.jpg'
+        image = QImage(320,180,QImage.Format.Format_RGB32)
+        image.fill(Qt.GlobalColor.darkCyan)
+        assert image.save(str(frame))
+        with window.library.db:
+            window.library.db.execute('UPDATE files SET digest=?,duration=?,position=? WHERE id=?',
+                                      ('specific-frame',5600,1600,file['id']))
+        window.resize(1280,800)
+        window.show()
+        window.navigate('home')
+        qapp.processEvents()
+        _, cards = window.home_page.sections['继续观看']
+        item = cards.item(0)
+        record = item.data(Qt.ItemDataRole.UserRole)
+        assert record['_filename'] == '海岸纪行.mp4'
+        assert record['_watched_text'] == '已看 26.7 / 93.3 分钟'
+        assert item.toolTip() == '海岸纪行.mp4\n已看 26.7 / 93.3 分钟'
+        assert record['_cover'] == str(frame)
+        assert 'rating' not in record
+        artwork, actions = cards.card_regions(cards.visualItemRect(item))
+        assert (artwork.width(),artwork.height()) == (RESUME_WIDTH,180)
+        assert not actions
+        QTest.mouseMove(cards.viewport(),artwork.center())
+        QTest.mouseClick(cards.viewport(),Qt.MouseButton.LeftButton,pos=artwork.center())
+        assert requested == [identifier]
+    finally:window.close()
+
+
 def test_lan_continue_is_authenticated_bounded_and_has_no_private_paths(library):
     identifier=add_work(library,'Film');file=library.work(identifier)['files'][0]
     played(library,file['id'],'2026-11-04T10:00:00Z',123)

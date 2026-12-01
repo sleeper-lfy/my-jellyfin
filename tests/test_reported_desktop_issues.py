@@ -103,12 +103,13 @@ def test_drop_still_works_during_job_and_async_browse_and_preserves_batch(qapp,w
     until(qapp,lambda:not window.jobs and not window.job_queue)
 
 
-@pytest.mark.parametrize('width',[1024,1400])
-def test_home_media_cards_wrap_at_readable_size(qapp,window,width):
+@pytest.mark.parametrize(('width','rows'), [(1024,2), (1280,1), (1920,1)])
+def test_home_media_cards_fill_each_complete_row_at_readable_size(qapp,window,width,rows):
     window.resize(width,850);window.navigate('home');spin(qapp)
     shortcuts=window.home_page.shortcuts;tiles=list(window.home_page.tiles.values())
-    assert all(tile.width()>=230 and tile.height()>=125 for tile in tiles)
-    assert len({tile.y() for tile in tiles})>=2
+    assert all(tile.width()>=200 and tile.height()>=125 for tile in tiles)
+    assert len({tile.y() for tile in tiles})==rows
+    assert max(tile.geometry().right() for tile in tiles if tile.y()==tiles[0].y())+1==shortcuts.viewport().width()
     assert shortcuts.horizontalScrollBar().maximum()==0
     assert all(tile.geometry().right()<=shortcuts.viewport().width() for tile in tiles)
 

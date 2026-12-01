@@ -1,10 +1,27 @@
 """Shared media-library controls: vector icons, stateful actions and wrapping chips."""
 from functools import lru_cache
-from PySide6.QtCore import Qt,QSize,QRect,QPoint,QByteArray
-from PySide6.QtGui import QIcon,QPixmap,QPainter
+import sys
+from PySide6.QtCore import Qt,QSize,QRect,QRectF,QPoint,QByteArray
+from PySide6.QtGui import QIcon,QIconEngine,QPixmap,QPainter
 from PySide6.QtSvg import QSvgRenderer
-from PySide6.QtWidgets import QPushButton,QLayout,QSizePolicy,QLabel
+from PySide6.QtWidgets import QApplication,QPushButton,QLayout,QSizePolicy,QLabel,QStyle
 from PySide6.QtGui import QPalette
+
+from . import design_tokens as tokens
+
+
+def motion_allowed():
+    """Windows exposes the client-area animation preference separately from Qt."""
+    if sys.platform == 'win32':
+        import ctypes
+        from ctypes import wintypes
+
+        enabled = wintypes.BOOL()
+        if ctypes.windll.user32.SystemParametersInfoW(0x1042, 0, ctypes.byref(enabled), 0):
+            return bool(enabled.value)
+    app = QApplication.instance()
+    return bool(app and app.isEffectEnabled(Qt.UIEffect.UI_General)
+                and app.style().styleHint(QStyle.StyleHint.SH_Widget_Animate))
 
 
 class ElidedLabel(QLabel):
@@ -14,7 +31,7 @@ class ElidedLabel(QLabel):
         self.setTextFormat(Qt.TextFormat.PlainText)
         self.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Fixed)
         self.setMinimumWidth(0)
-        self.setFixedHeight(28)
+        self.setFixedHeight(tokens.CONTROL_HEIGHT - tokens.SPACE_4)
     def setText(self,text):
         super().setText(text);self.setToolTip(text)
     def paintEvent(self,event):
@@ -32,6 +49,8 @@ PATHS={
     'play':'m8 5 11 7-11 7V5Z',
     'check':'m5 12 4 4L19 6',
     'chevron':'m6 9 6 6 6-6',
+    'chevron-left':'m15 5-7 7 7 7',
+    'chevron-right':'m9 5 7 7-7 7',
     'back':'m14 5-7 7 7 7M7 12h14',
     'search':'M21 21 16 16M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0',
     'shuffle':'m16 3 4 4-4 4M4 17 14 7h6M4 7h3l10 10h3m-4-4 4 4-4 4',
@@ -41,25 +60,90 @@ PATHS={
     'ban':'M5 5l14 14M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0',
     'sparkle':'M12 3 14 10 21 12 14 14 12 21 10 14 3 12 10 10Z',
     'beauty':'M12 3a9 9 0 1 1 0 18 9 9 0 0 1 0-18ZM9 10h.01M15 10h.01M9 15a4 4 0 0 0 6 0',
+    'menu':'M4 6h16M4 12h16M4 18h16',
+    'home':'m3 10 9-7 9 7v10h-6v-6H9v6H3z',
+    'movie':'M3 9h18v11H3zM3 9l-1-5 18-2 1 5M7 4l3 4m4-5 3 4',
+    'series':'M3 6h18v13H3zM8 3l4 3 4-3m-7 18h6',
+    'vr':'M5 7h14a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-4l-3-3-3 3H5a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2zM8 11h.01M16 11h.01',
+    'fans':'m12 3 3 5 6 1-4 4 1 6-6-3-6 3 1-6-4-4 6-1zm7 14 2 3M5 17l-2 3',
+    'video':'M4 5h16v14H4zM10 9l5 3-5 3z',
+    'people':'M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm-7 9v-2a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v2',
+    'compass':'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zm4 5-2 6-6 2 2-6z',
+    'playlist':'M4 6h16M4 11h16M4 16h9m3-2 4 3-4 3z',
+    'stats':'M4 4v16h16M8 16v-4m5 4V8m5 8V5',
+    'library':'M4 4h4v16H4zM10 4h4v16h-4zm6 1 4-1 3 15-4 1z',
+    'tasks':'M8 4H5v17h14V4h-3M9 3h6v4H9zm0 9 2 2 4-4m-6 7h6',
+    'grid':'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
+    'arrow-down':'M12 4v16m-5-5 5 5 5-5',
+    'arrow-up':'M12 20V4m-5 5 5-5 5 5',
+    'refresh':'M20 7v5h-5M20 12a8 8 0 1 0-2 5',
+    'copy':'M8 8h12v12H8zM16 4H4v12',
+    'image':'M3 4h18v16H3zM3 17l5-5 4 4 3-3 6 6M15 8h.01',
 }
 
 
+class SvgIconEngine(QIconEngine):
+    """Render the original SVG at Qt's requested size and device pixel ratio."""
+
+    def __init__(self, name, color, filled, disabled_opacity):
+        super().__init__()
+        self.name, self.color, self.filled = name, color, filled
+        self.disabled_opacity = disabled_opacity
+        self.normal = self.renderer(color)
+        self.disabled = self.renderer(tokens.TEXT_DISABLED) if disabled_opacity is None else self.normal
+
+    def renderer(self, color):
+        fill = color if self.filled else 'none'
+        path = PATHS[self.name]
+        svg = (
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">'
+            f'<path d="{path}" fill="{fill}" stroke="{color}" stroke-width="{tokens.ICON_STROKE}" '
+            'stroke-linecap="round" stroke-linejoin="round"/></svg>'
+        )
+        return QSvgRenderer(QByteArray(svg.encode()))
+
+    def clone(self):
+        return SvgIconEngine(self.name, self.color, self.filled, self.disabled_opacity)
+
+    def paint(self, painter, rect, mode, state):
+        side = min(rect.width(), rect.height())
+        square = QRectF(rect.x() + (rect.width() - side) / 2,
+                        rect.y() + (rect.height() - side) / 2, side, side)
+        renderer = self.disabled if mode == QIcon.Mode.Disabled else self.normal
+        if mode == QIcon.Mode.Disabled and self.disabled_opacity is not None:
+            painter.save()
+            painter.setOpacity(painter.opacity() * self.disabled_opacity)
+            renderer.render(painter, square)
+            painter.restore()
+        else:
+            renderer.render(painter, square)
+
+    def pixmap(self, size, mode, state):
+        return self.scaledPixmap(size, mode, state, 1)
+
+    def scaledPixmap(self, size, mode, state, scale):
+        pixmap = QPixmap(size * scale)
+        pixmap.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(pixmap)
+        self.paint(painter, pixmap.rect(), mode, state)
+        painter.end()
+        pixmap.setDevicePixelRatio(scale)
+        return pixmap
+
+
 @lru_cache(maxsize=128)
-def icon(name,color='#dedee3',filled=False):
-    fill=color if filled else 'none'
-    svg=f'<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path d="{PATHS[name]}" fill="{fill}" stroke="{color}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>'
-    pixmap=QPixmap(48,48);pixmap.fill(Qt.GlobalColor.transparent)
-    painter=QPainter(pixmap);QSvgRenderer(QByteArray(svg.encode())).render(painter);painter.end()
-    return QIcon(pixmap)
+def icon(name, color=tokens.TEXT_PRIMARY, filled=False, *, disabled_opacity=None):
+    return QIcon(SvgIconEngine(name, color, filled, disabled_opacity))
 
 
 class ActionButton(QPushButton):
-    def __init__(self,text,name,callback=None,*,checked=None,accent='#00a4dc',parent=None):
+    def __init__(self,text,name,callback=None,*,checked=None,accent=tokens.ACCENT_TEXT,inactive=tokens.TEXT_PRIMARY,parent=None):
         super().__init__(text,parent)
         self.symbol,self.accent=name,accent
+        self.inactive = inactive
         self.setObjectName('stateAction' if checked is not None else 'quietAction')
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setMinimumHeight(40);self.setIconSize(QSize(20,20));self.setAccessibleName(text)
+        self.setIconSize(QSize(tokens.ICON_SIZE,tokens.ICON_SIZE));self.setAccessibleName(text)
         if checked is not None:
             self.setCheckable(True);self.setChecked(checked)
             self.toggled.connect(self.update_icon)
@@ -68,16 +152,18 @@ class ActionButton(QPushButton):
 
     def update_icon(self,*_):
         active=self.isCheckable() and self.isChecked()
-        self.setIcon(icon(self.symbol,self.accent if active else '#dedee3',active and self.symbol in {'heart','bookmark','star'}))
+        self.setIcon(icon(self.symbol,self.accent if active else self.inactive,active and self.symbol in {'heart','bookmark','star'}))
         self.setAccessibleDescription('已选中' if active else '未选中' if self.isCheckable() else '')
 
     def icon_only(self,tip=None):
-        self.setToolTip(tip or self.text());self.setText('');self.setFixedSize(40,40)
+        self.setToolTip(tip or self.text());self.setText('')
+        self.setProperty('lumenAction', 'icon')
+        self.setFixedSize(tokens.CONTROL_HEIGHT, tokens.CONTROL_HEIGHT)
         return self
 
 
 class FlowLayout(QLayout):
-    def __init__(self,parent=None,spacing=6):
+    def __init__(self,parent=None,spacing=tokens.SPACE_8):
         super().__init__(parent);self.items=[];self.setContentsMargins(0,0,0,0);self.setSpacing(spacing)
     def addItem(self,item):self.items.append(item)
     def count(self):return len(self.items)
@@ -108,8 +194,11 @@ def chip(text,callback=None,removable=False):
     control=QPushButton(text)
     control.setObjectName('filterChip' if removable else 'metadataChip')
     control.setCursor(Qt.CursorShape.PointingHandCursor)
-    control.setToolTip(text);control.setMaximumWidth(260);control.setMinimumHeight(30)
+    control.setToolTip(text);control.setMaximumWidth(260)
     control.setSizePolicy(QSizePolicy.Policy.Maximum,QSizePolicy.Policy.Fixed)
-    if removable:control.setIcon(icon('close','#b8cbd2'));control.setIconSize(QSize(13,13));control.setAccessibleName('移除筛选：'+text)
+    if removable:
+        control.setIcon(icon('close', tokens.TEXT_SECONDARY))
+        control.setIconSize(QSize(tokens.AUXILIARY, tokens.AUXILIARY))
+        control.setAccessibleName('移除筛选：'+text)
     if callback:control.clicked.connect(callback)
     return control

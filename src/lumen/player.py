@@ -488,7 +488,8 @@ class Player(QDialog):
         self.show_controls();self.refreshed.emit()
 
     def toggle_like(self):
-        self.save_personal({'favorite':self.like.isChecked()})
+        enabled = self.like.isChecked()
+        self.save_personal({'favorite': enabled, 'liked': enabled})
 
     def choose_personal_rating(self):
         if not self.file:return

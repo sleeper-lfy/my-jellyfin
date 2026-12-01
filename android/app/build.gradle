@@ -3,6 +3,15 @@ plugins {
     id 'org.jetbrains.kotlin.android'
     id 'org.jetbrains.kotlin.plugin.compose'
 }
+// The desktop and Android builds read their product palette from the same source.
+def visualTokens = providers.fileContents(layout.projectDirectory.file('../../src/lumen/design_tokens.py')).asText
+def sharedColors = [primary: 'ACCENT', accent_text: 'ACCENT_TEXT', on_primary: 'ON_ACCENT', base: 'BASE', surface: 'SURFACE',
+                    elevated: 'ELEVATED', text_primary: 'TEXT_PRIMARY', text_secondary: 'TEXT_SECONDARY',
+                    text_tertiary: 'TEXT_TERTIARY', outline_variant: 'BORDER']
+def desktopPalette = [:]
+def colorPattern = visualTokens.get() =~ /(?m)^([A-Z_]+) = '#([0-9A-F]{6})'$/
+while (colorPattern.find()) desktopPalette[colorPattern.group(1)] = colorPattern.group(2)
+
 android {
     namespace 'net.lumen.media'
     compileSdk 36
@@ -11,8 +20,14 @@ android {
         applicationId 'net.lumen.media'
         minSdk 26
         targetSdk 35
-        versionCode 45
-        versionName '0.4.26'
+        versionCode 46
+        versionName '0.4.27'
+        sharedColors.each { role, token ->
+            def color = desktopPalette[token]
+            if (color == null) throw new GradleException("Missing Lumen product color: ${token}")
+            resValue 'color', "lumen_product_${role}", "#ff${color}"
+            buildConfigField 'int', "PALETTE_${role.toUpperCase(Locale.ROOT)}", "0xff${color}"
+        }
         // Real phones are ARM; x86/x86_64 only serve emulators and double the APK.
         ndk { abiFilters 'arm64-v8a', 'armeabi-v7a' }
     }
@@ -21,7 +36,7 @@ android {
         targetCompatibility JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = '17' }
-    buildFeatures { compose true }
+    buildFeatures { compose true; buildConfig true }
     testOptions {
         unitTests.includeAndroidResources = true
         unitTests.all {

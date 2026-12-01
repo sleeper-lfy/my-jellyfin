@@ -35,7 +35,11 @@ public class ApprovedUiTest {
             server.setDispatcher(new Dispatcher(){public MockResponse dispatch(RecordedRequest request){return new MockResponse().setBody(request.getPath().startsWith("/api/continue")?"{\"items\":[{\"id\":7,\"title\":\"海岸纪行：沿着海风，走向群岛深处\",\"resume\":{\"file_id\":70,\"name\":\"S02E03 · Coast.Journal.2160p.HEVC.mkv\",\"position\":2308,\"duration\":3600,\"label\":\"S02E03 · 海岛来信\"}}]}":"{\"items\":[],\"total\":0}");}});server.start();
             MainActivity activity=lifecycle.get();set(activity,"api",new Api(new Connection(server.url("/").toString(),"abcdefghijklmnopqrstuvwxyz123456")));call(activity,"showLibrary");View root=(View)get(activity,"root");
             long until=System.currentTimeMillis()+5000;while(root.findViewWithTag("continueTime:70")==null&&System.currentTimeMillis()<until){Thread.sleep(15);Shadows.shadowOf(Looper.getMainLooper()).idle();}
-            TextView time=root.findViewWithTag("continueTime:70"),identity=root.findViewWithTag("continueIdentity:70");assertNotNull(time);assertNotNull(identity);assertTrue(time.getText().toString().contains("0:38:28"));assertTrue(time.getText().toString().contains("0:21:32"));assertTrue(identity.getText().toString().contains("S02E03"));
+            TextView time=root.findViewWithTag("continueTime:70");
+            assertNotNull(time);
+            assertEquals("已看 38:28 / 1:00:00",time.getText().toString());
+            assertNull(root.findViewWithTag("continueIdentity:70"));
+            assertTrue(root.findViewWithTag("continueArtwork:70") instanceof ViewGroup);
             for(int width:new int[]{320,360,393,440}){layout(root,width,852);com.google.android.material.bottomnavigation.BottomNavigationView nav=root.findViewWithTag("primaryNavigation");assertEquals(4,nav.getMenu().size());for(int i=0;i<4;i++){View tab=nav.findViewById(nav.getMenu().getItem(i).getItemId());assertEquals(nav.findViewById(nav.getMenu().getItem(0).getItemId()).getTop(),tab.getTop());assertTrue(tab.getRight()<=nav.getWidth());assertTrue(tab.getWidth()>=48);}assertTrue(time.getLayout().getHeight()<=time.getHeight());}
             layout(root,393,852);snapshot(root,"approved-android-home.png");root.findViewWithTag("nav:mine").performClick();root=(View)get(activity,"root");layout(root,393,852);snapshot(root,"approved-android-mine.png");
         }

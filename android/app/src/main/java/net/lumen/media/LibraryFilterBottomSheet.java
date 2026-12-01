@@ -11,12 +11,14 @@ import android.view.WindowManager;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import androidx.core.graphics.Insets;
+import androidx.core.graphics.ColorUtils;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 import androidx.core.widget.NestedScrollView;
 import com.google.android.material.bottomsheet.BottomSheetBehavior;
 import com.google.android.material.bottomsheet.BottomSheetDialog;
+import com.google.android.material.bottomsheet.BottomSheetDragHandleView;
 import com.google.android.material.button.MaterialButton;
 import com.google.android.material.chip.Chip;
 import com.google.android.material.chip.ChipGroup;
@@ -32,12 +34,15 @@ final class LibraryFilterBottomSheet extends BottomSheetDialog {
         super(new ContextThemeWrapper(context,R.style.LumenNativeActionsDark),R.style.LumenLibraryFilterSheet);
         Context themed=getContext();
         SheetColumn content=new SheetColumn(themed);content.setTag("libraryFilterSheet");
-        TextView title=new TextView(themed);title.setText(R.string.library_filter_title);title.setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_TitleLarge);title.setTextColor(NativeActionTokens.onSurface(true));title.setPadding(dp(NativeActionTokens.pageDp()),dp(NativeActionTokens.spaceLgDp()),dp(NativeActionTokens.pageDp()),dp(NativeActionTokens.spaceSmDp()));content.addView(title,new LinearLayout.LayoutParams(-1,-2));
+        BottomSheetDragHandleView handle=new BottomSheetDragHandleView(themed);
+        content.addView(handle,new LinearLayout.LayoutParams(-1,-2));
+        TextView title=new TextView(themed);title.setText(R.string.library_filter_title);title.setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_TitleLarge);title.setTextColor(NativeActionTokens.onSurface(true));title.setPadding(dp(NativeActionTokens.pageDp()),0,dp(NativeActionTokens.pageDp()),dp(NativeActionTokens.spaceSmDp()));content.addView(title,new LinearLayout.LayoutParams(-1,-2));
         NestedScrollView scroll=new NestedScrollView(themed);scroll.setTag("libraryFilterScroll");scroll.setFillViewport(true);scroll.setClipToPadding(false);scroll.addView(form,new NestedScrollView.LayoutParams(-1,-2));content.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
         footer=MediaStyle.actionRow(themed);footer.setTag("filterFooter");footer.setPadding(dp(NativeActionTokens.pageDp()),dp(NativeActionTokens.spaceSmDp()),dp(NativeActionTokens.pageDp()),dp(NativeActionTokens.spaceSmDp()));
         reset=action(R.string.discovery_filter_reset,"filterReset",false);cancel=action(R.string.library_filter_cancel,"filterCancel",false);apply=action(R.string.discovery_filter_apply,"filterApply",true);
-        footer.addView(reset,new LinearLayout.LayoutParams(0,-2,1));footer.addView(cancel,new LinearLayout.LayoutParams(0,-2,1));footer.addView(apply,new LinearLayout.LayoutParams(0,-2,1));content.addView(footer,new LinearLayout.LayoutParams(-1,-2));
+        footer.addView(reset,new LinearLayout.LayoutParams(0,dp(48),1));footer.addView(cancel,new LinearLayout.LayoutParams(0,dp(48),1));footer.addView(apply,new LinearLayout.LayoutParams(0,dp(48),1));content.addView(footer,new LinearLayout.LayoutParams(-1,-2));
         setContentView(content);
+        getWindow().setDimAmount(.4f);
         // Edge-to-edge uses explicit IME insets on modern Android. Older windows
         // resize instead, so their keyboard height must not be added a second time.
         getWindow().setSoftInputMode((Build.VERSION.SDK_INT>=30?WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING:WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)|WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
@@ -53,7 +58,13 @@ final class LibraryFilterBottomSheet extends BottomSheetDialog {
     }
     private int dp(float value){return MediaStyle.dp(getContext(),value);}
     private MaterialButton action(int label,String tag,boolean primary){
-        MaterialButton button=(MaterialButton)MediaStyle.action(getContext());button.setText(label);button.setTag(tag);MediaStyle.button(button,primary,false,false);if(!primary)BiliAuxiliaryUi.textAction(button,false);return button;
+        MaterialButton button=(MaterialButton)MediaStyle.action(getContext());
+        button.setText(label);
+        button.setTag(tag);
+        MediaStyle.button(button,primary,false,false);
+        if(label==R.string.discovery_filter_reset)BiliAuxiliaryUi.textAction(button,false);
+        DetailPresentation.pillButton(button);
+        return button;
     }
     MaterialButton getButton(int which){
         if(which==AlertDialog.BUTTON_POSITIVE)return apply;if(which==AlertDialog.BUTTON_NEGATIVE)return cancel;if(which==AlertDialog.BUTTON_NEUTRAL)return reset;throw new IllegalArgumentException("Unknown sheet action");
@@ -64,9 +75,22 @@ final class LibraryFilterBottomSheet extends BottomSheetDialog {
     static Chip choice(Context context,int label,String tag,boolean checked){
         Context themed=new ContextThemeWrapper(context,R.style.LumenNativeActionsDark);
         Chip chip=(Chip)android.view.LayoutInflater.from(themed).inflate(R.layout.library_filter_chip,null,false);chip.setId(View.generateViewId());chip.setText(label);chip.setTag(tag);chip.setChecked(checked);
-        chip.setTextColor(new ColorStateList(new int[][]{{android.R.attr.state_checked},{}},new int[]{NativeActionTokens.onPrimaryContainer(true),NativeActionTokens.onSurface(true)}));
-        chip.setChipBackgroundColor(new ColorStateList(new int[][]{{android.R.attr.state_checked},{}},new int[]{NativeActionTokens.primaryContainer(true),NativeActionTokens.surfaceContainerHigh(true)}));
-        chip.setChipStrokeColor(ColorStateList.valueOf(NativeActionTokens.outlineVariant(true)));chip.setCheckedIconTint(ColorStateList.valueOf(NativeActionTokens.primary(true)));chip.setRippleColor(ColorStateList.valueOf((NativeActionTokens.primary(true)&0x00ffffff)|0x1f000000));chip.setEnsureMinTouchTargetSize(true);chip.ensureAccessibleTouchTarget(MediaStyle.dp(context,NativeActionTokens.touchDp()));return chip;
+        int accent=tag.equals("filterDisliked")?NativeActionTokens.error(true):NativeActionTokens.primary(true);
+        int[][] states={{-android.R.attr.state_enabled},{android.R.attr.state_checked},{}};
+        chip.setTextColor(new ColorStateList(states,new int[]{NativeActionTokens.disabledContent(true),accent,NativeActionTokens.onSurface(true)}));
+        int surface=NativeActionTokens.surfaceContainer(true);
+        int selectedSurface=ColorUtils.compositeColors(ColorUtils.setAlphaComponent(accent,31),surface);
+        chip.setChipBackgroundColor(new ColorStateList(states,new int[]{surface,selectedSurface,surface}));
+        chip.setChipStrokeWidth(MediaStyle.dp(context,1));
+        chip.setChipStrokeColor(new ColorStateList(states,new int[]{0,ColorUtils.setAlphaComponent(accent,104),NativeActionTokens.outlineVariant(true)}));
+        chip.setCheckedIconTint(ColorStateList.valueOf(accent));
+        chip.setCheckedIconVisible(true);
+        chip.setRippleColor(ColorStateList.valueOf(ColorUtils.setAlphaComponent(accent,31)));
+        chip.setChipMinHeight(MediaStyle.dp(context,NativeActionTokens.filterChipDp()));
+        chip.setChipCornerRadius(MediaStyle.dp(context,NativeActionTokens.cornerDp()));
+        chip.setEnsureMinTouchTargetSize(true);
+        chip.ensureAccessibleTouchTarget(MediaStyle.dp(context,NativeActionTokens.touchDp()));
+        return chip;
     }
     static TextView section(Context context,int label){
         TextView title=new TextView(context);title.setText(label);title.setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_TitleSmall);title.setTextColor(NativeActionTokens.onSurface(true));title.setPadding(0,MediaStyle.dp(context,NativeActionTokens.spaceSmDp()),0,MediaStyle.dp(context,NativeActionTokens.spaceSmDp()));return title;

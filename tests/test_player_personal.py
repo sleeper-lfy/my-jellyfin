@@ -14,15 +14,25 @@ def spin(app,seconds=.1):
     loop=QEventLoop();QTimer.singleShot(round(seconds*1000),loop.quit);loop.exec();app.processEvents()
 
 
-def test_likes_are_favorites_exclusive_and_persistent(library):
+def test_likes_and_favorites_are_independent_and_persistent(library):
     work=add_work(library,'Preferences')
     library.update_personal(work,favorite=True,liked=True,rating=8)
     library.update_personal(work,disliked=True)
     saved=library.work(work);assert saved['favorite']==0 and saved['liked']==0 and saved['disliked']==1 and saved['rating']==8
-    library.update_personal(work,liked=True);assert library.work(work)['disliked']==0
-    library.update_personal(work,liked=False,rating=None);assert library.work(work)['favorite']==0
-    with pytest.raises(ValueError):library.update_personal(work,liked=True,disliked=True)
-    other=Library(library.directory);assert other.work(work)['liked']==0 and other.work(work)['rating'] is None;other.close()
+    library.update_personal(work,liked=True)
+    state=library.work(work)
+    assert state['liked']==1 and state['favorite']==state['disliked']==0
+    library.batch_catalog([work], 'favorite', True)
+    library.update_personal(work, liked=False, rating=None)
+    with pytest.raises(ValueError):
+        library.update_personal(work, liked=True, disliked=True)
+    other=Library(library.directory)
+    try:
+        state=other.work(work)
+        assert state['favorite']==1 and state['liked']==0 and state['rating'] is None
+        assert other.query()[0]['liked']==0
+    finally:
+        other.close()
 
 
 def test_old_database_and_old_backup_migrate_without_changing_original(tmp_path):

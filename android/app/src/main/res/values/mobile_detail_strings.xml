@@ -1,0 +1,32 @@
+<resources>
+    <string name="mobile_detail_play">播放</string>
+    <string name="mobile_detail_resume">继续播放</string>
+    <string name="mobile_detail_resume_remaining">继续播放（剩余 %1$d 分钟）</string>
+    <string name="mobile_detail_progress_time">已看 %1$d 分钟 · 剩余 %2$d 分钟</string>
+    <string name="mobile_detail_progress">观看进度</string>
+    <string name="mobile_detail_minutes">%1$d 分钟</string>
+    <string name="mobile_detail_compact_minutes">%1$d 分</string>
+    <string name="mobile_detail_unknown_time">时长未知</string>
+    <string name="mobile_detail_overview">简介</string>
+    <string name="mobile_detail_expand">展开</string>
+    <string name="mobile_detail_collapse">收起</string>
+    <string name="mobile_detail_files">视频文件</string>
+    <string name="mobile_detail_tags">标签</string>
+    <string name="mobile_detail_cast">主演</string>
+    <string name="mobile_detail_bookmarks">时间点书签</string>
+    <string name="mobile_detail_sources">资料来源</string>
+    <string name="mobile_detail_no_overview">暂无简介，补充资料后可在此查看。</string>
+    <string name="mobile_detail_no_files">暂无视频文件，可在电脑端入库。</string>
+    <string name="mobile_detail_no_tags">暂无标签，添加后可用来筛选影片。</string>
+    <string name="mobile_detail_no_cast">暂无主演资料。</string>
+    <string name="mobile_detail_no_bookmarks">暂无书签，可在播放时记录时间点。</string>
+    <string name="mobile_detail_no_sources">暂无资料来源，可在电脑端补充。</string>
+    <string name="mobile_detail_actor_photo">演员头像：%1$s</string>
+    <string name="mobile_home_more">首页更多操作</string>
+    <string name="mobile_home_resume_time">已看 %1$s / %2$s</string>
+    <string name="mobile_library_empty">暂无内容，可在电脑端导入媒体，或调整筛选条件。</string>
+    <string name="mobile_home_search">搜索</string>
+    <item name="mobile_detail_poster" type="id" />
+    <item name="home_global_shuffle" type="id" />
+    <string name="mobile_detail_preview_thumbnail">查看缩略图</string>
+</resources>

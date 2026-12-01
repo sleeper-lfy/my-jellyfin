@@ -65,20 +65,21 @@ public class PlayerResponsiveLayoutTest {
                 field(PlayerActivity.class,"work").set(activity,new JSONObject().put("id",7).put("title","布局示例").put("rating",10).put("favorite",1).put("disliked",0));
                 field(PlayerActivity.class,"file").set(activity,new JSONObject().put("id",70));call(activity,"refreshPersonal");
                 View root=(View)field(activity,"root");LinearLayout top=(LinearLayout)field(activity,"topBar"),bottom=(LinearLayout)field(activity,"bottomBar"),playback=(LinearLayout)field(activity,"playbackRow"),vr=(LinearLayout)field(activity,"vrBar");
-                layout(root,width,800);assertEquals(5,playback.getChildCount());assertTrue(top.getBottom()<=bottom.getTop());
+                View dock=root.findViewWithTag("playerControlPanel");
+                layout(root,width,800);assertEquals(5,playback.getChildCount());assertTrue(top.getBottom()<=dock.getTop());
                 assertTrue(((View)field(activity,"seek")).getHeight()>=48);readable(bottom);
                 ArrayList<View> targets=new ArrayList<>();top.addTouchables(targets);bottom.addTouchables(targets);
                 for(View target:targets)if(target instanceof Button&&visible(target)){assertTrue("按钮宽度小于48dp："+target.getContentDescription(),target.getWidth()>=48);assertTrue(target.getHeight()>=48);}
                 for(int i=0;i<playback.getChildCount();i++){Button button=(Button)playback.getChildAt(i);assertEquals("",button.getText().toString());assertNotNull(button.getContentDescription());}
                 if(width==360&&scale==1.5f)snapshot(root,"player-360-font150.png");
                 if(width==320&&scale==1f)snapshot(root,"player-320.png");
-                vr.setVisibility(View.VISIBLE);layout(root,640,280);assertTrue("低高度VR控制不应覆盖顶栏",top.getBottom()<=bottom.getTop());readable(bottom);
+                vr.setVisibility(View.VISIBLE);layout(root,640,280);assertTrue("低高度VR控制不应覆盖顶栏",top.getBottom()<=dock.getTop());readable(bottom);
                 assertEquals(LinearLayout.HORIZONTAL,((LinearLayout)field(activity,"transportControls")).getOrientation());
                 // A 360dp landscape window also becomes compact after reserving system bars/cutouts.
                 root.dispatchApplyWindowInsets(new WindowInsets.Builder().setInsets(WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout(),Insets.of(28,12,0,24)).build());
-                layout(root,800,360);assertTrue("安全区减少可用高度后，VR控制不应覆盖顶栏",top.getBottom()<=bottom.getTop());readable(bottom);
+                layout(root,800,360);assertTrue("安全区减少可用高度后，VR控制不应覆盖顶栏",top.getBottom()<=dock.getTop());readable(bottom);
                 assertEquals(LinearLayout.HORIZONTAL,((LinearLayout)field(activity,"transportControls")).getOrientation());
-                assertTrue(top.getTop()>=12);assertTrue(bottom.getBottom()<=336);
+                assertTrue(top.getTop()>=12);assertTrue(dock.getBottom()<=336);
                 if(width==360&&scale==1.5f)snapshot(root,"player-vr-landscape-safe.png");
             }
         }

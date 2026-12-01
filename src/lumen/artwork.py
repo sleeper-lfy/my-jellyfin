@@ -150,6 +150,20 @@ def _thumbnail_cache_path(library, path):
     return target
 
 
+def selected_artwork_path(library, work, role):
+    """Return the explicit, LAN-safe artwork for a work and one image role."""
+    selected = library.setting(f'artwork_{work["id"]}', {})
+    source = selected.get(role) if isinstance(selected, dict) else None
+    if not isinstance(source, str) or not source:
+        return None
+    target = _thumbnail_cache_path(library, source)
+    return target if target.is_file() and target.stat().st_size else None
+
+
+def uses_work_thumbnail(work):
+    return work.get('kind') == 'movie' or len(work.get('files', [])) == 1
+
+
 def file_thumbnail_path(library, work, file):
     """Reuse explicit thumbnail roles while keeping multi-episode previews file-specific."""
     frame = file_thumbnail_target(library, file)
@@ -165,12 +179,9 @@ def file_thumbnail_path(library, work, file):
 
     # Movies can share artwork between alternate files. Other multi-file works
     # (series, creators, folders) must not show another episode's thumbnail.
-    shared = work.get('kind') == 'movie' or len(work.get('files', [])) == 1
-    if shared:
-        manual = artwork.get('thumbnail')
-        if isinstance(manual, str) and manual:
-            target = _thumbnail_cache_path(library, manual)
-            if target.is_file() and target.stat().st_size:return target
+    if uses_work_thumbnail(work):
+        manual = selected_artwork_path(library, work, 'thumbnail')
+        if manual:return manual
         cover = scraped_image_path(work, 'cover')
         if cover:
             target = _thumbnail_cache_path(library, cover)

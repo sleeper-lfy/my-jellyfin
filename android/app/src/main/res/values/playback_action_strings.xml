@@ -19,4 +19,14 @@
     <string name="episode_season_label">选择季</string>
     <string name="episode_number_label">S%1$02d E%2$02d · %3$s</string>
     <string name="episode_file_number">视频 %1$d</string>
+    <string name="player_like">喜欢</string>
+    <string name="player_unlike">取消喜欢</string>
+    <string name="player_volume">音量</string>
+    <string name="player_mute">静音</string>
+    <string name="player_unmute">恢复声音</string>
+    <string name="player_fullscreen">全屏</string>
+    <string name="player_exit_fullscreen">退出全屏</string>
+    <string name="player_buffering">正在缓冲视频</string>
+    <string name="player_shortcuts">键盘快捷键</string>
+    <string name="player_shortcut_list">空格　播放 / 暂停\n← / →　快退 / 快进 10 秒\n↑ / ↓　调节音量\nF　切换全屏\nM　静音 / 恢复声音\nEsc　退出全屏</string>
 </resources>

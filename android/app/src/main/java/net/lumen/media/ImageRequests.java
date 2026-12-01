@@ -41,7 +41,7 @@ final class ImageRequests implements AutoCloseable {
         }
         private void failed(Exception error){
             if(!current())return;
-            boolean busyThumbnail=error instanceof Api.StatusException&&((Api.StatusException)error).status==503&&path.matches("/api/files/[0-9]+/thumbnail");
+            boolean busyThumbnail=error instanceof Api.StatusException&&((Api.StatusException)error).status==503&&path.matches("/api/files/[0-9]+/thumbnail(?:\\?v=[a-f0-9]+)?");
             if(busyThumbnail&&retries<THUMBNAIL_RETRY_MS.length){main.postDelayed(retry,THUMBNAIL_RETRY_MS[retries++]);}
             else {pending.remove(key);failedTargets();}
         }

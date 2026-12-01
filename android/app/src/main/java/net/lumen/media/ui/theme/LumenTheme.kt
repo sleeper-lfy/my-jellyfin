@@ -1,5 +1,6 @@
 package net.lumen.media.ui.theme
 
+import net.lumen.media.BuildConfig
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -17,27 +18,28 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 // Shared by the Compose screens and the native Material component token bridge.
+internal val PosterAccent = Color(BuildConfig.PALETTE_ACCENT_TEXT)
 internal val DarkColors = darkColorScheme(
-    primary = Color(0xff79d8ec), onPrimary = Color(0xff00363d),
+    primary = Color(BuildConfig.PALETTE_PRIMARY), onPrimary = Color(BuildConfig.PALETTE_ON_PRIMARY),
     inversePrimary = Color(0xff00505e),
     primaryContainer = Color(0xff174b55), onPrimaryContainer = Color(0xffb5eff7),
     secondary = Color(0xffc0c8cd), onSecondary = Color(0xff293238),
     secondaryContainer = Color(0xff303c43), onSecondaryContainer = Color(0xffe0e9ef),
-    tertiary = Color(0xffc0c8cd), onTertiary = Color(0xff293238),
+    tertiary = Color(BuildConfig.PALETTE_TEXT_TERTIARY), onTertiary = Color(0xff293238),
     tertiaryContainer = Color(0xff303c43), onTertiaryContainer = Color(0xffe0e9ef),
-    surface = Color(0xff0b1117), onSurface = Color(0xffeef3f5),
-    background = Color(0xff0b1117), onBackground = Color(0xffeef3f5),
-    surfaceVariant = Color(0xff30363b), onSurfaceVariant = Color(0xffc3c6ca),
+    surface = Color(BuildConfig.PALETTE_BASE), onSurface = Color(BuildConfig.PALETTE_TEXT_PRIMARY),
+    background = Color(BuildConfig.PALETTE_BASE), onBackground = Color(BuildConfig.PALETTE_TEXT_PRIMARY),
+    surfaceVariant = Color(0xff30363b), onSurfaceVariant = Color(BuildConfig.PALETTE_TEXT_SECONDARY),
     outline = Color(0xff8f8f8f), outlineVariant = Color(0xff454545),
-    surfaceDim = Color(0xff0b1117), surfaceBright = Color(0xff343b42),
+    surfaceDim = Color(BuildConfig.PALETTE_BASE), surfaceBright = Color(0xff343b42),
     surfaceContainerLowest = Color(0xff080d12), surfaceContainerLow = Color(0xff111a22),
-    surfaceContainer = Color(0xff18212a), surfaceContainerHigh = Color(0xff222c35),
+    surfaceContainer = Color(BuildConfig.PALETTE_SURFACE), surfaceContainerHigh = Color(BuildConfig.PALETTE_ELEVATED),
     surfaceContainerHighest = Color(0xff2d3740),
 )
 
 internal val LightColors = lightColorScheme(
     primary = Color(0xff00505e), onPrimary = Color.White,
-    inversePrimary = Color(0xff79d8ec),
+    inversePrimary = Color(BuildConfig.PALETTE_PRIMARY),
     primaryContainer = Color(0xffa8ecfa), onPrimaryContainer = Color(0xff001f27),
     secondary = Color(0xff505d65), onSecondary = Color.White,
     secondaryContainer = Color(0xffdce5eb), onSecondaryContainer = Color(0xff172127),
@@ -74,7 +76,7 @@ internal val AppShapes = Shapes(
 fun LumenTheme(darkTheme: Boolean = isSystemInDarkTheme(), content: @Composable () -> Unit) {
     val scheme = if (darkTheme) DarkColors else LightColors
     CompositionLocalProvider(LocalAppSpacing provides AppSpacing(),
-        LocalAppPosterColors provides AppPosterColors(if (darkTheme) scheme.primary else scheme.inversePrimary,
+        LocalAppPosterColors provides AppPosterColors(PosterAccent,
             DarkColors.onSurface)) {
         MaterialTheme(colorScheme = scheme,
             typography = AppTypography, shapes = AppShapes, content = content)
@@ -85,4 +87,4 @@ fun LumenTheme(darkTheme: Boolean = isSystemInDarkTheme(), content: @Composable 
 @Immutable
 data class AppPosterColors(val onScrim: Color, val onScrimUnselected: Color = DarkColors.onSurface)
 
-val LocalAppPosterColors = staticCompositionLocalOf { AppPosterColors(DarkColors.primary) }
+val LocalAppPosterColors = staticCompositionLocalOf { AppPosterColors(PosterAccent) }

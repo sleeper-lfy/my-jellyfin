@@ -5,8 +5,10 @@ from pathlib import Path
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QDialog, QWidget, QVBoxLayout, QHBoxLayout, QFormLayout,
     QTabWidget, QScrollArea, QLabel, QComboBox, QLineEdit, QPushButton, QListWidget,
-    QListWidgetItem, QCheckBox, QDialogButtonBox, QMessageBox)
+    QListWidgetItem, QMessageBox)
 from .plugins import Plugins
+from . import design_tokens as tokens
+from .management_widgets import EmptyListStack, ManagementDialog, SettingForm, Switch, action, compact_controls, setting_row, text_label
 from .organize_templates import rule_key, validate_rule
 
 KINDS = {'movie':'电影', 'series':'电视剧', 'vr':'VR 电影', 'fans':'Fans', 'other':'其他视频'}
@@ -14,7 +16,7 @@ FILMS = {'movie', 'series', 'vr'}
 
 
 def note(text):
-    widget = QLabel(text); widget.setTextFormat(Qt.TextFormat.PlainText); widget.setWordWrap(True); widget.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+    widget = text_label(text); widget.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
     return widget
 
 
@@ -85,7 +87,8 @@ class CategoryRules(QWidget):
         form.addRow('媒体分类',self.kind)
         self.primary=QComboBox(); self.primary.setObjectName('categoryPrimary'); form.addRow('首选刮削来源',self.primary)
         self.fallbacks=QListWidget(); self.fallbacks.setObjectName('categoryFallbacks'); self.fallbacks.setMinimumHeight(95); self.fallbacks.setMaximumHeight(150)
-        content.addWidget(note('备用来源：勾选后从上到下尝试，最多 7 个。未启用首选来源时不会自动刮削。')); content.addWidget(self.fallbacks)
+        content.addWidget(note('备用来源：勾选后从上到下尝试，最多 7 个。未启用首选来源时不会自动刮削。'))
+        content.addWidget(EmptyListStack(self.fallbacks, 'search', '没有可选的备用来源', '启用支持当前媒体类型的来源插件后再配置。'))
         order=QHBoxLayout(); content.addLayout(order)
         for title,delta in [('上移',-1),('下移',1)]:
             button=QPushButton(title); button.clicked.connect(lambda checked=False,delta=delta:self.move(delta)); order.addWidget(button)
@@ -158,17 +161,20 @@ class CategoryRules(QWidget):
         if self.changed:self.changed()
 
 
-class DirectoryRuleDialog(QDialog):
+class DirectoryRuleDialog(ManagementDialog):
     """Review one source directory and stage its overrides without changing defaults."""
     def __init__(self,window,entry,pending=None,parent=None):
-        super().__init__(parent or window);self.window=window;self.library=window.library;self.entry=copy.deepcopy(entry);self.pending=pending or {};self.naming_update={}
-        self.setWindowTitle('目录详情与自动入库规则');self.resize(720,640)
-        outer=QVBoxLayout(self);content=scroll_form(outer)
+        super().__init__(parent or window, '目录详情与自动入库规则')
+        self.window=window;self.library=window.library;self.entry=copy.deepcopy(entry);self.pending=pending or {};self.naming_update={}
+        self.resize(760,680)
+        content=scroll_form(self.content)
         content.addWidget(note(KINDS.get(entry['kind'],entry['kind'])+' · 监听源目录\n'+entry['path']))
-        self.enabled=QCheckBox('启用自动监听（应用运行期间）');self.enabled.setChecked(entry.get('enabled',True));content.addWidget(self.enabled)
-        form=QFormLayout();content.addLayout(form)
+        self.enabled=Switch('启用自动监听');self.enabled.setChecked(entry.get('enabled',True))
+        content.addWidget(setting_row('自动监听', '应用运行期间监听此目录。', self.enabled))
+        form=SettingForm();content.addLayout(form)
         self.plugin=QComboBox();self.plugin.setObjectName('directoryPrimary');add_provider_items(self.plugin,self.library,entry.get('plugin'),True,kind=entry.get('kind'));form.addRow('首选来源',self.plugin)
-        self.inherit=QCheckBox('继承分类默认整理目标');self.inherit.setChecked('destination' not in entry);content.addWidget(self.inherit)
+        self.inherit=Switch('继承分类默认整理目标');self.inherit.setChecked('destination' not in entry)
+        content.addWidget(setting_row('继承分类默认整理目标', '', self.inherit))
         row=QHBoxLayout();self.target=QLineEdit(entry.get('destination',''));self.target.setObjectName('directoryDestination');self.target.setPlaceholderText('留空保留原位置');row.addWidget(self.target)
         self.browse=QPushButton('选择目标…');row.addWidget(self.browse);content.addLayout(row)
         def choose():
@@ -179,17 +185,19 @@ class DirectoryRuleDialog(QDialog):
         self.summary=note('');self.summary.setObjectName('effectiveDirectoryRule');content.addWidget(self.summary)
         defaults=QPushButton('编辑分类默认来源、备用顺序与模板…');content.addWidget(defaults)
         defaults.clicked.connect(self.defaults)
-        self.custom_naming=QCheckBox('为整理目标保存专用命名模板（使用同一目标的目录共用）');content.addWidget(self.custom_naming)
+        self.custom_naming=Switch('使用专用命名模板')
+        content.addWidget(setting_row('使用专用命名模板', '使用同一整理目标的目录共用此模板。', self.custom_naming))
         from .organize_ui import RuleFields
         self.naming=RuleFields(content,{})
         content.addWidget(note('目录设置和目标模板暂存于本窗口。返回后点击“保存目录设置”才会生效；分类默认规则另行保存。'))
         self.status=note('');content.addWidget(self.status)
-        buttons=QDialogButtonBox(QDialogButtonBox.StandardButton.Save|QDialogButtonBox.StandardButton.Cancel)
-        buttons.button(QDialogButtonBox.StandardButton.Save).setText('应用到目录草稿');buttons.button(QDialogButtonBox.StandardButton.Cancel).setText('取消')
-        buttons.accepted.connect(self.save);buttons.rejected.connect(self.reject);outer.addWidget(buttons)
+        self.footer.addWidget(action('取消', self.reject))
+        self.footer.addStretch()
+        self.footer.addWidget(action('应用到目录草稿', self.save, primary=True))
         self.plugin.currentIndexChanged.connect(lambda:self.update_summary(False));self.inherit.toggled.connect(self.update_summary);self.target.editingFinished.connect(self.update_summary)
         self._naming_scope=None;self._naming_drafts={}
         self.custom_naming.toggled.connect(self.naming_enabled);self.update_summary()
+        compact_controls(self.surface)
     def draft(self):
         value=copy.deepcopy(self.entry);value['enabled']=self.enabled.isChecked()
         if self.plugin.currentData() is None:value.pop('plugin',None)
@@ -227,11 +235,13 @@ class DirectoryRuleDialog(QDialog):
         self.entry=entry;self.accept()
 
 
-class MediaManagement(QDialog):
+class MediaManagement(ManagementDialog):
     def __init__(self,window):
-        super().__init__(window);self.window=window;self.setWindowTitle('媒体管理');self.resize(980,720)
+        super().__init__(window, '媒体库管理')
+        self.window=window;self.resize(1000,720)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose);self._allow_close=False
-        outer=QVBoxLayout(self);self.tabs=QTabWidget();outer.addWidget(self.tabs)
+        outer=self.content
+        self.tabs=QTabWidget();outer.addWidget(self.tabs)
         from .library_tools_ui import LibraryTools
         self.directories=LibraryTools(window,embedded=True)
         directory_scroll=QScrollArea();directory_scroll.setWidgetResizable(True);directory_scroll.setFrameShape(QScrollArea.Shape.NoFrame);directory_scroll.setWidget(self.directories)
@@ -256,13 +266,31 @@ class MediaManagement(QDialog):
         self.tabs.addTab(exports._scroll,'导入导出')
         from .media_libraries_ui import MediaLibrariesPanel
         self.media_libraries=MediaLibrariesPanel(window);self.tabs.addTab(self.media_libraries,'自定义媒体库')
-        close=QPushButton('关闭');close.clicked.connect(self.close);outer.addWidget(close)
+        self.footer.addWidget(self.media_libraries.migrate_action)
+        self.footer.addWidget(self.media_libraries.migrate_hint)
+        self.footer.addStretch()
+        self.footer.addWidget(action('关闭', self.close))
+        self.tabs.currentChanged.connect(self.update_footer)
+        self.update_footer()
+        compact_controls(self.tabs)
+        self.tabs.setFocus()
+
+    def update_footer(self, *_):
+        libraries_visible = self.tabs.currentWidget() is self.media_libraries
+        self.media_libraries.migrate_action.setVisible(libraries_visible)
+        self.media_libraries.migrate_hint.setVisible(libraries_visible)
+
     def page(self,text):
         container=QScrollArea();container.setWidgetResizable(True);container.setFrameShape(QScrollArea.Shape.NoFrame)
-        body=QWidget();layout=QVBoxLayout(body);layout.addWidget(note(text));layout.addStretch();container.setWidget(body);body._scroll=container
+        body=QWidget();layout=QVBoxLayout(body)
+        layout.setContentsMargins(tokens.SPACE_16, tokens.SPACE_16, tokens.SPACE_16, tokens.SPACE_24)
+        layout.setSpacing(tokens.SPACE_12)
+        description=text_label(text);layout.addWidget(description)
+        layout.addStretch();container.setWidget(body);body._scroll=container
         return body
     def action(self,page,title,callback):
-        control=QPushButton(title);control.setMinimumHeight(42);control.clicked.connect(lambda checked=False:callback());page.layout().insertWidget(page.layout().count()-1,control)
+        control=QPushButton(title);control.clicked.connect(lambda checked=False:callback())
+        page.layout().insertWidget(page.layout().count()-1,control,alignment=Qt.AlignmentFlag.AlignLeft)
     def audit(self):
         from .library_tools_ui import LibraryTools
         dialog=LibraryTools(self.window);dialog.tabs.setCurrentIndex(1);dialog.exec()

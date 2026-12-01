@@ -53,7 +53,7 @@ def test_manual_poster_and_same_work_thumbnail_are_different_roles(library, post
     save_artwork(library, identifier, manual, 'poster', 'center')
     selected = poster_path(library, library.work(identifier))
     result = client.get('/api/works').json()['items'][0]
-    assert result['cover'] == f'/api/works/{identifier}/cover'
+    assert result['cover'].startswith(f'/api/works/{identifier}/cover?v=')
     assert client.get(result['cover']).content == Path(selected).read_bytes()
     resume = client.get('/api/continue').json()['items'][0]['resume']
     assert resume['file_id'] == file['id']
@@ -73,6 +73,56 @@ def test_manual_only_gets_a_cover_url_without_listing_probes(library, poster_lan
         result = client.get('/api/works').json()['items'][0]
     assert result['cover'] is not None
     assert client.get(result['cover']).content == expected
+
+
+@pytest.mark.parametrize('poster_lan', ['movie', 'series', 'fans'], indirect=True)
+def test_pc_artwork_changes_the_mobile_urls_and_preserves_the_two_roles(library, poster_lan, tmp_path):
+    client, _, identifier, file, frame = poster_lan
+    poster = tmp_path / 'private-poster.png'
+    thumb = tmp_path / 'private-thumbnail.png'
+    picture(poster, 'red')
+    picture(thumb, 'green', 480, 270)
+
+    def read_urls():
+        item = client.get('/api/works').json()['items'][0]
+        details = client.get(f'/api/works/{identifier}').json()
+        assert item['cover'] == details['cover']
+        resume = client.get('/api/continue').json()['items'][0]['resume']
+        return item['cover'], details['thumbnail'], resume['thumbnail']
+
+    save_artwork(library, identifier, poster, 'poster', 'center')
+    save_artwork(library, identifier, thumb, 'thumbnail', 'center')
+    first = read_urls()
+    picture(poster, 'white')
+    picture(thumb, 'black', 480, 270)
+    save_artwork(library, identifier, poster, 'poster', 'center')
+    save_artwork(library, identifier, thumb, 'thumbnail', 'center')
+    changed = read_urls()
+    actual = library.setting(f'artwork_{identifier}', {})
+    for old_url, new_url in zip(first, changed):
+        assert old_url != new_url and 'private-' not in new_url and '?v=' in new_url
+    assert client.get(changed[0]).content == Path(actual['poster']).read_bytes()
+    assert client.get(changed[1]).content == Path(actual['thumbnail']).read_bytes()
+    assert client.get(changed[2]).content == Path(actual['thumbnail']).read_bytes()
+    assert client.get(changed[1], headers={'Authorization': ''}).status_code == 401
+
+    library.set_setting(f'artwork_{identifier}', {})
+    detail = client.get(f'/api/works/{identifier}').json()
+    assert 'thumbnail' not in detail
+    resume = client.get('/api/continue').json()['items'][0]['resume']
+    assert resume['thumbnail'] == f"/api/files/{file['id']}/thumbnail"
+    assert client.get(resume['thumbnail']).content == frame.read_bytes()
+
+
+def test_manual_work_thumbnail_must_stay_within_the_cache(library, poster_lan, tmp_path):
+    client, _, identifier, _, _ = poster_lan
+    outside = tmp_path / 'private-thumbnail.jpg'
+    picture(outside, 'red')
+    library.set_setting(f'artwork_{identifier}', {'thumbnail': str(outside)})
+    detail = client.get(f'/api/works/{identifier}').json()
+    assert 'thumbnail' not in detail
+    response = client.get(f'/api/works/{identifier}/thumbnail')
+    assert response.status_code == 403 and str(outside) not in response.text
 
 
 @pytest.mark.parametrize('poster_lan', ['movie','vr'], indirect=True)

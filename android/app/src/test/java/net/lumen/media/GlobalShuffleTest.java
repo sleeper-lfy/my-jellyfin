@@ -150,10 +150,22 @@ public class GlobalShuffleTest {
         }
     }
 
+    static void openHomeOverflow(View home){
+        View entry=home.findViewWithTag("homeMore");
+        assertNotNull(entry);
+        entry.performClick();
+        android.widget.PopupMenu menu=org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu();
+        assertNotNull(menu);
+        android.view.MenuItem shuffle=menu.getMenu().findItem(R.id.home_global_shuffle);
+        assertNotNull(shuffle);
+        org.robolectric.shadows.ShadowPopupMenu shadow=org.robolectric.Shadows.shadowOf(menu);
+        assertTrue(shadow.getOnMenuItemClickListener().onMenuItemClick(shuffle));
+        menu.dismiss();
+    }
+
     @Test public void homeAndMineExposeTheSameScopeDialogAndCancellationSendsNothing()throws Exception{
         try(Fixture fixture=new Fixture()){
-            MainActivity page=fixture.page;page.showLibrary();View home=root(page);View entry=home.findViewWithTag("globalShuffle");assertNotNull(entry);
-            assertEquals(page.getString(R.string.global_shuffle_action),((TextView)entry).getText().toString());entry.performClick();
+            MainActivity page=fixture.page;page.showLibrary();openHomeOverflow(root(page));
             AlertDialog scope=ShadowAlertDialog.getLatestAlertDialog();assertEquals(0,scope.getListView().getCheckedItemPosition());
             assertEquals(6,scope.getListView().getAdapter().getCount());assertTrue(scope.getListView().getAdapter().getItem(0).toString().contains("VR"));
             TextView hint=scope.getWindow().getDecorView().findViewWithTag("globalShuffleHint");assertNotNull(hint);assertTrue(hint.getText().toString().contains("自动进入 VR"));
@@ -169,7 +181,7 @@ public class GlobalShuffleTest {
             MainActivity page=fixture.page;page.showLibrary();View original=root(page);conditions(page);String before=conditionsSnapshot(page);
             JSONArray ids=new JSONArray();for(int index=0;index<75;index++)ids.put(1000+index);fixture.response=new JSONObject().put("ids",ids).toString();
             page.getSharedPreferences("queue",0).edit().putString("ids","[9]").putInt("index",1).putInt("repeat",2).commit();
-            original.findViewWithTag("globalShuffle").performClick();confirm(ShadowAlertDialog.getLatestAlertDialog());assertRequest(fixture,"/api/works");
+            openHomeOverflow(original);confirm(ShadowAlertDialog.getLatestAlertDialog());assertRequest(fixture,"/api/works");
             Intent player=awaitPlayer(page);assertEquals(1000,player.getLongExtra("work_id",0));assertFalse(player.hasExtra("browse_path"));
             assertEquals(ids.toString(),page.getSharedPreferences("queue",0).getString("ids",""));assertEquals(0,page.getSharedPreferences("queue",0).getInt("index",-1));assertEquals(2,page.getSharedPreferences("queue",0).getInt("repeat",-1));
             assertSame(original,root(page));assertEquals(before,conditionsSnapshot(page));assertEquals("",page.getSharedPreferences("global_shuffle",0).getString("scope","missing"));assertTrue(fixture.posts.isEmpty());

@@ -5,17 +5,18 @@ from PySide6.QtWidgets import (QWidget, QVBoxLayout, QFormLayout, QHBoxLayout,
                               QSpinBox, QListWidget, QListWidgetItem, QMessageBox)
 
 from . import javinizer
+from .management_widgets import SettingForm, Switch, action, setting_row, text_label
 
 
 class JavinizerPanel(QWidget):
-    def __init__(self, window, parent=None, changed=None):
+    def __init__(self, window, parent=None, changed=None, *, embedded=False):
         super().__init__(parent)
         self.window = window
         self.changed = changed
         self.setObjectName('javinizerSettings')
         config = javinizer.settings(window.library)
         layout = QVBoxLayout(self)
-        note = QLabel('按番号查询影片资料，兼容电影和 VR 电影。仅在刮削时启动，完成后退出；来源失败时按顺序切换。')
+        note = text_label('按番号查询影片资料，兼容电影和 VR 电影。仅在刮削时启动，完成后退出；来源失败时按顺序切换。')
         note.setWordWrap(True)
         layout.addWidget(note)
         link = QLabel(f'<a style="color:#00a4dc" href="https://github.com/javinizer/javinizer-go/releases/tag/v{javinizer.VERSION}">Javinizer-Go {javinizer.VERSION} · Windows x64 · 57 MiB · 官方发布</a>')
@@ -35,11 +36,14 @@ class JavinizerPanel(QWidget):
         local.clicked.connect(self.import_engine)
         buttons.addWidget(local)
         layout.addLayout(buttons)
-        form = QFormLayout()
+        form = SettingForm() if embedded else QFormLayout()
         layout.addLayout(form)
-        self.enabled = QCheckBox('启用按需刮削引擎')
+        self.enabled = Switch('启用按需刮削引擎') if embedded else QCheckBox('启用按需刮削引擎')
         self.enabled.setChecked(config['enabled'])
-        form.addRow('状态', self.enabled)
+        if embedded:
+            form.addRow(setting_row('启用按需刮削引擎', '使用下方配置的来源顺序。', self.enabled))
+        else:
+            form.addRow('状态', self.enabled)
         self.sources = QListWidget()
         self.sources.setObjectName('javinizerSources')
         self.sources.setMaximumHeight(160)
@@ -76,10 +80,10 @@ class JavinizerPanel(QWidget):
         self.cache_hours.setValue(config['cache_hours'])
         self.cache_hours.setSuffix(' 小时（0 为不缓存）')
         form.addRow('资料缓存有效期', self.cache_hours)
-        save = QPushButton('保存引擎设置')
-        save.setObjectName('saveJavinizerSettings')
-        save.clicked.connect(self.save)
-        form.addRow(save)
+        self.save_action = action('保存引擎设置', self.save, primary=True)
+        if not embedded:
+            self.save_action.setObjectName('saveJavinizerSettings')
+            form.addRow(self.save_action)
         self.query = QLineEdit()
         self.query.setPlaceholderText('例如 IPX-535；也可以粘贴包含番号的文件名')
         self.query.setObjectName('javinizerTestQuery')
@@ -93,7 +97,7 @@ class JavinizerPanel(QWidget):
         clear.clicked.connect(self.clear_cache)
         testing.addWidget(clear)
         form.addRow(testing)
-        hint = QLabel('首次获取成功后复用本地资料缓存（最多 8 MiB / 256 条）。同一时间只运行一个查询进程；401 / 403 / 429 来源冷却 5 分钟后重试。图片由 Lumen 单独下载，失败记录在任务页。')
+        hint = text_label('首次获取成功后复用本地资料缓存（最多 8 MiB / 256 条）。同一时间只运行一个查询进程；401 / 403 / 429 来源冷却 5 分钟后重试。图片由 Lumen 单独下载，失败记录在任务页。')
         hint.setWordWrap(True)
         layout.addWidget(hint)
         layout.addStretch()

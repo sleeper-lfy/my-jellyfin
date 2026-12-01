@@ -11,6 +11,7 @@ import androidx.appcompat.widget.AppCompatButton;
 final class PlaybackIconButton extends AppCompatButton {
     private final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
     private String symbol;
+    private int glyphSize=26;
     PlaybackIconButton(Context context,String symbol,String description){
         super(context);setText("");setTextColor(Color.WHITE);setAllCaps(false);
         setMinWidth(0);setMinimumWidth(0);setMinHeight(MediaStyle.dp(context,48));setMinimumHeight(MediaStyle.dp(context,48));
@@ -18,8 +19,9 @@ final class PlaybackIconButton extends AppCompatButton {
     }
     void setSymbol(String value,String description){symbol=value;setContentDescription(description);setTooltipText(description);invalidate();}
     String symbol(){return symbol;}
+    void setGlyphSize(int size){glyphSize=size;invalidate();}
     @Override protected void onDraw(Canvas canvas){
-        super.onDraw(canvas);canvas.save();float size=MediaStyle.dp(getContext(),26);
+        super.onDraw(canvas);canvas.save();float size=MediaStyle.dp(getContext(),glyphSize);
         canvas.translate((getWidth()-size)/2,(getHeight()-size)/2);canvas.scale(size/24,size/24);
         paint.setColor(getCurrentTextColor());paint.setAlpha(isEnabled()?255:90);paint.setStrokeWidth(1.8f);
         paint.setStrokeCap(Paint.Cap.ROUND);paint.setStrokeJoin(Paint.Join.ROUND);paint.setStyle(Paint.Style.STROKE);

@@ -51,7 +51,7 @@ def test_opening_task_browser_never_waits_for_loader_or_resizes_to_large_reports
         assert not table.wordWrap() and len(table.item(0,3).text())<=2000
         window.show_tasks();assert window.tasks_dialog is dialog
         table.selectRow(0)
-        next(button for button in dialog.findChildren(QPushButton) if button.text()=='查看完整进度 / 结果 / 错误').click()
+        next(button for button in dialog.findChildren(QPushButton) if button.text()=='查看详情').click()
         until(qapp,lambda:any(editor.toPlainText()!='正在后台读取任务详情…' for editor in dialog.findChildren(QPlainTextEdit)))
         assert not any(editor.lineWrapMode()!=QPlainTextEdit.LineWrapMode.NoWrap for editor in dialog.findChildren(QPlainTextEdit))
         dialog.close()

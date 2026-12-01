@@ -106,6 +106,27 @@ class DiscoveryVisualRefinementTest {
         }
     }
 
+    @Test @Config(qualifiers = "w360dp-h800dp-mdpi")
+    fun discoveryWithPostersAt360Dp() = captureDiscoveryWithPosters(360, 1.3f)
+
+    @Test @Config(qualifiers = "w412dp-h915dp-mdpi")
+    fun discoveryWithPostersAt412Dp() = captureDiscoveryWithPosters(412, 1f)
+
+    private fun captureDiscoveryWithPosters(width: Int, fontScale: Float) {
+        val resources = compose.activity.resources
+        val configuration = Configuration(resources.configuration).apply { this.fontScale = fontScale }
+        val metrics = DisplayMetrics().apply { setTo(resources.displayMetrics); scaledDensity = density * fontScale }
+        resources.updateConfiguration(configuration, metrics)
+        var renderedFontScale = 0f
+        compose.setContent { DiscoveryTheme(true) {
+            renderedFontScale = LocalDensity.current.fontScale
+            DiscoveryScreen(state(), PreviewDiscoveryCallbacks, previewPainter = painterResource(R.drawable.discovery_preview_coast))
+        } }
+        compose.onNodeWithTag("discoveryMovie:1").assertIsDisplayed()
+        compose.runOnIdle { assertEquals(fontScale, renderedFontScale, .01f) }
+        screenshot("discovery-posters-$width.png")
+    }
+
     @Test fun realDarkDiscoveryMatchesTheApprovedLayoutAndKeepsTheLastCardVisible() = screen(dark = true)
 
     @Test fun realLightDiscoveryRetainsTheSameSourcesAndNavigationContracts() = screen(dark = false)

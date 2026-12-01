@@ -30,7 +30,7 @@
     <string name="discovery_poster_failed">海报暂不可用</string>
     <string name="discovery_add_favorite">加入收藏：%1$s</string>
     <string name="discovery_remove_favorite">取消收藏：%1$s</string>
-    <string name="discovery_source_rating">来源 %1$.1f</string>
+    <string name="discovery_source_rating">★ %1$.1f 来源评分</string>
     <string name="discovery_personal_rating">我的评分 %1$d</string>
     <string name="discovery_metadata_separator"> · </string>
     <string name="discovery_kind_movie">电影</string>

@@ -17,6 +17,8 @@ val LocalAppSpacing = staticCompositionLocalOf { AppSpacing() }
 object AppDimensions {
     val TouchTarget = 48.dp
     val ChipHeight = 32.dp
+    val FilterChipHeight = 40.dp
+    val ButtonCorner = 24.dp
     val ButtonHeight = 48.dp
     val ButtonVisualHeight = 32.dp
     val ButtonIcon = 18.dp

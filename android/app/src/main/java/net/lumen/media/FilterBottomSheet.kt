@@ -17,6 +17,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.foundation.shape.RoundedCornerShape
 import java.util.Locale
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -38,11 +39,10 @@ fun DiscoveryFilterBottomSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        shape = MaterialTheme.shapes.large,
+        shape = MaterialTheme.shapes.extraLarge,
+        scrimColor = MaterialTheme.colorScheme.scrim.copy(alpha = .40f),
         containerColor = MaterialTheme.colorScheme.surfaceContainer,
-        dragHandle = { Surface(Modifier.padding(vertical = LocalAppSpacing.current.sm)
-            .size(AppDimensions.SheetHandleWidth, AppDimensions.SheetHandleHeight),
-            shape = MaterialTheme.shapes.small, color = MaterialTheme.colorScheme.onSurfaceVariant, content = {}) },
+        dragHandle = { BottomSheetDefaults.DragHandle() },
         contentWindowInsets = { WindowInsets.safeDrawing },
     ) {
         DiscoveryFilterContent(state, callbacks, onDismiss)
@@ -105,7 +105,7 @@ internal fun DiscoveryFilterContent(
                     DiscoveryChoiceChip(stringResource(R.string.discovery_filter_wanted), draft.wanted, "filterWanted",
                         { change { it.wanted = !it.wanted } }, AppIcons.Watchlist)
                     DiscoveryChoiceChip(stringResource(R.string.discovery_filter_disliked), draft.disliked, "filterDisliked",
-                        { change { it.disliked = !it.disliked; if (it.disliked) it.favorite = false } })
+                        { change { it.disliked = !it.disliked; if (it.disliked) it.favorite = false } }, destructive = true)
                 }
             }
             item {
@@ -166,6 +166,11 @@ internal fun DiscoveryFilterContent(
                 onClick = { draft = DiscoveryFilters().also { it.online = draft.online; it.provider = draft.provider; it.searchTag = draft.searchTag; it.hasResults = draft.hasResults }; tagQuery = ""; errors = emptyMap(); advanced = false },
                 modifier = Modifier.weight(1f).heightIn(min = AppDimensions.TouchTarget).testTag("filterReset"),
             ) { Text(stringResource(R.string.discovery_filter_reset)) }
+            FilledTonalButton(
+                onClick = onDismiss,
+                modifier = Modifier.weight(1f).heightIn(min = AppDimensions.TouchTarget).testTag("filterCancel"),
+                shape = RoundedCornerShape(AppDimensions.ButtonCorner),
+            ) { Text(stringResource(R.string.library_filter_cancel)) }
             Button(
                 onClick = {
                     val result = normalizedDiscoveryFilters(draft)
@@ -173,7 +178,7 @@ internal fun DiscoveryFilterContent(
                     if (errors.isEmpty()) { callbacks.onApplyFilters(result); onDismiss() }
                 },
                 modifier = Modifier.weight(1f).heightIn(min = AppDimensions.TouchTarget).testTag("filterApply"),
-                shape = MaterialTheme.shapes.medium,
+                shape = RoundedCornerShape(AppDimensions.ButtonCorner),
             ) { Text(stringResource(R.string.discovery_filter_apply)) }
         }
     }
@@ -181,22 +186,25 @@ internal fun DiscoveryFilterContent(
 
 /** Compact Material visual in an independent 48dp touch slot; selected semantics stay on the chip. */
 @Composable
-private fun DiscoveryChoiceChip(label: String, selected: Boolean, tag: String, action: () -> Unit, icon: ImageVector? = null) {
+private fun DiscoveryChoiceChip(label: String, selected: Boolean, tag: String, action: () -> Unit, icon: ImageVector? = null, destructive: Boolean = false) {
+    val colors = MaterialTheme.colorScheme
+    val accent = if (destructive) colors.error else colors.primary
     Box(Modifier.heightIn(min = AppDimensions.TouchTarget).testTag("$tag:touch"), contentAlignment = Alignment.Center) {
         FilterChip(selected, action, label = { Text(label, style = MaterialTheme.typography.labelMedium) },
-            modifier = Modifier.heightIn(min = AppDimensions.ChipHeight, max = AppDimensions.ChipHeight).testTag(tag),
-            leadingIcon = (icon ?: if (selected) Icons.Default.Check else null)?.let { glyph ->
+            modifier = Modifier.heightIn(min = AppDimensions.FilterChipHeight, max = AppDimensions.FilterChipHeight).testTag(tag),
+            leadingIcon = (if (selected) Icons.Default.Check else icon)?.let { glyph ->
                 { Icon(glyph, contentDescription = null, modifier = Modifier.size(AppDimensions.ChipIcon)) }
             },
-            shape = MaterialTheme.shapes.extraLarge,
-            colors = filterChipColors(),
+            shape = MaterialTheme.shapes.small,
+            colors = FilterChipDefaults.filterChipColors(selectedContainerColor = accent.copy(alpha = .12f),
+                selectedLabelColor = accent, selectedLeadingIconColor = accent),
             border = FilterChipDefaults.filterChipBorder(enabled = true, selected = selected,
-                borderColor = MaterialTheme.colorScheme.outlineVariant, selectedBorderColor = MaterialTheme.colorScheme.secondaryContainer))
+                borderColor = colors.outlineVariant, selectedBorderColor = accent.copy(alpha = .40f)))
     }
 }
 
 @Composable private fun FilterSectionTitle(label: Int) { Text(stringResource(label), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface) }
-@Composable private fun filterChipColors() = FilterChipDefaults.filterChipColors(selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer, selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer, selectedLeadingIconColor = MaterialTheme.colorScheme.onSecondaryContainer)
+
 
 @Composable
 private fun FilterTextField(value: String, changed: (String) -> Unit, label: Int, tag: String, modifier: Modifier = Modifier, error: Int? = null, placeholder: Int? = null, numeric: Boolean = false, showLabel: Boolean = true) {

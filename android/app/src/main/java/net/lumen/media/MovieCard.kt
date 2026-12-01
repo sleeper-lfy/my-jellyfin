@@ -118,12 +118,13 @@ internal fun DiscoveryMovieCard(
             }
             Column(Modifier.padding(top = LocalAppSpacing.current.sm), verticalArrangement = Arrangement.spacedBy(LocalAppSpacing.current.xs)) {
                 Text(work.title, style = MaterialTheme.typography.bodyMedium, color = colors.onSurface,
-                    maxLines = 2, minLines = 2, overflow = TextOverflow.Ellipsis)
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(discoveryMetadata(work), style = MaterialTheme.typography.labelMedium,
                     color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                work.rating?.let { rating ->
-                    Text(stringResource(R.string.discovery_personal_rating, rating),
-                        style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+                work.communityRating?.let { rating ->
+                    Text(stringResource(R.string.discovery_source_rating, rating),
+                        style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
         }
@@ -140,8 +141,7 @@ private fun discoveryMetadata(work: DiscoveryUiState.Work): String {
         "other" -> stringResource(R.string.discovery_kind_other)
         else -> ""
     }
-    val source = work.communityRating?.let { stringResource(R.string.discovery_source_rating, it) }.orEmpty()
-    return listOf(work.year, kind, source).filter { it.isNotEmpty() }
+    return listOf(work.year, kind).filter { it.isNotEmpty() }
         .joinToString(stringResource(R.string.discovery_metadata_separator))
 }
 

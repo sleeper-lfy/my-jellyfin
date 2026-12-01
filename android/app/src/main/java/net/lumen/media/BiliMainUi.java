@@ -30,7 +30,7 @@ import net.lumen.media.ui.theme.NativeActionTokens;
 /** View-only pieces for the approved library layout; all data and callbacks stay with the page. */
 final class BiliMainUi {
     private BiliMainUi(){}
-    private static Context material(Context context){return new ContextThemeWrapper(context,R.style.LumenNativeActionsDark);}
+    static Context material(Context context){return new ContextThemeWrapper(context,R.style.LumenNativeActionsDark);}
     private static int dp(Context context,float value){return MediaStyle.dp(context,value);}
     static TextView text(Context context,String value,int size,int color){
         TextView view=new TextView(context);view.setText(value);view.setTextSize(size);view.setTextColor(color);view.setIncludeFontPadding(false);return view;
@@ -73,10 +73,27 @@ final class BiliMainUi {
         chip.setChipMinHeight(dp(context,NativeActionTokens.visualDp()));chip.setEnsureMinTouchTargetSize(true);chip.ensureAccessibleTouchTarget(dp(context,NativeActionTokens.touchDp()));chip.setOnClickListener(v->action.run());return chip;
     }
     static TabLayout tabs(Context context,String[] labels,int selected,IntConsumer onSelect){
-        TabLayout tabs=new TabLayout(material(context));tabs.setBackgroundColor(Color.TRANSPARENT);tabs.setTabMode(TabLayout.MODE_SCROLLABLE);tabs.setTabGravity(TabLayout.GRAVITY_START);tabs.setTabIndicatorFullWidth(false);tabs.setSelectedTabIndicatorColor(NativeActionTokens.primary(true));tabs.setSelectedTabIndicatorHeight(dp(context,3));tabs.setTabTextColors(NativeActionTokens.onSurfaceVariant(true),NativeActionTokens.onSurface(true));tabs.setTabRippleColor(ColorStateList.valueOf(ColorUtils.setAlphaComponent(NativeActionTokens.primary(true),24)));
+        TabLayout tabs=new FadingTabs(material(context));tabs.setBackgroundColor(Color.TRANSPARENT);tabs.setTabMode(TabLayout.MODE_SCROLLABLE);tabs.setTabGravity(TabLayout.GRAVITY_START);tabs.setTabIndicatorFullWidth(false);tabs.setSelectedTabIndicatorColor(NativeActionTokens.primary(true));tabs.setSelectedTabIndicatorHeight(dp(context,3));tabs.setTabTextColors(NativeActionTokens.onSurfaceVariant(true),NativeActionTokens.onSurface(true));tabs.setTabRippleColor(ColorStateList.valueOf(ColorUtils.setAlphaComponent(NativeActionTokens.primary(true),24)));
         for(String label:labels)tabs.addTab(tabs.newTab().setText(label),false);TabLayout.Tab active=tabs.getTabAt(Math.max(0,Math.min(selected,labels.length-1)));if(active!=null)active.select();
         tabs.addOnTabSelectedListener(new TabLayout.OnTabSelectedListener(){public void onTabSelected(TabLayout.Tab tab){onSelect.accept(tab.getPosition());}public void onTabUnselected(TabLayout.Tab tab){}public void onTabReselected(TabLayout.Tab tab){}});return tabs;
     }
+    private static final class FadingTabs extends TabLayout {
+        private final android.graphics.Paint edge = new android.graphics.Paint();
+
+        FadingTabs(Context context) { super(context); }
+
+        @Override protected void dispatchDraw(android.graphics.Canvas canvas) {
+            super.dispatchDraw(canvas);
+            if (!canScrollHorizontally(1)) return;
+            int right = getScrollX() + getWidth();
+            int left = right - dp(getContext(), 24);
+            int background = NativeActionTokens.background(true);
+            edge.setShader(new android.graphics.LinearGradient(left, 0, right, 0,
+                background & 0x00ffffff, background, android.graphics.Shader.TileMode.CLAMP));
+            canvas.drawRect(left, 0, right, getHeight(), edge);
+        }
+    }
+
     static View profile(Context context){
         LinearLayout page=vertical(context);page.setTag("mineProfile");LinearLayout identity=new LinearLayout(context);identity.setGravity(Gravity.CENTER_VERTICAL);identity.setPadding(0,dp(context,NativeActionTokens.spaceSmDp()),0,dp(context,NativeActionTokens.spaceLgDp()));
         MaterialCardView avatar=card(context);avatar.setRadius(dp(context,36));avatar.setCardBackgroundColor(NativeActionTokens.primaryContainer(true));avatar.setStrokeColor(ColorUtils.setAlphaComponent(NativeActionTokens.primary(true),72));TextView monogram=text(context,"L",40,NativeActionTokens.primary(true));monogram.setTypeface(Typeface.DEFAULT,Typeface.BOLD_ITALIC);monogram.setGravity(Gravity.CENTER);monogram.setContentDescription("Lumen 头像");avatar.addView(monogram,new FrameLayout.LayoutParams(-1,-1));identity.addView(avatar,new LinearLayout.LayoutParams(dp(context,72),dp(context,72)));
@@ -99,6 +116,16 @@ final class BiliMainUi {
         }
     }
     static ViewGroup actorGrid(Context context){return new ActorGrid(context);}
+    static ShapeAppearanceModel posterShape(Context context) {
+        return ShapeAppearanceModel.builder().setAllCornerSizes(dp(context, NativeActionTokens.cardCornerDp())).build();
+    }
+
+    static ShapeableImageView roundedPoster(Context context) {
+        ShapeableImageView poster = new ShapeableImageView(material(context));
+        poster.setShapeAppearanceModel(posterShape(context));
+        return poster;
+    }
+
     static ShapeableImageView avatar(Context context,int sizeDp){
         ShapeableImageView image=new ShapeableImageView(material(context));image.setShapeAppearanceModel(ShapeAppearanceModel.builder().setAllCornerSizes(new RelativeCornerSize(.5f)).build());image.setScaleType(ImageView.ScaleType.CENTER_CROP);image.setBackgroundColor(NativeActionTokens.surfaceContainerHigh(true));image.setLayoutParams(new LinearLayout.LayoutParams(dp(context,sizeDp),dp(context,sizeDp)));return image;
     }

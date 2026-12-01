@@ -35,10 +35,22 @@ public class PlayerPersonalTest {
         JSONObject canonical=new JSONObject("{\"favorite\":0,\"liked\":0,\"disliked\":0,\"rating\":null,\"watchlist\":0}");
         try(MockWebServer server=new MockWebServer();ActivityController<PlayerActivity> lifecycle=Robolectric.buildActivity(PlayerActivity.class).create()){
             server.setDispatcher(new Dispatcher(){public MockResponse dispatch(RecordedRequest request){try{
-                assertEquals("/api/works/7/personal",request.getPath());assertEquals("Bearer abcdefghijklmnopqrstuvwxyz123456",request.getHeader("Authorization"));JSONObject fields=new JSONObject(request.getBody().readUtf8());java.util.Iterator<String> keys=fields.keys();while(keys.hasNext()){String key=keys.next();Object value=fields.get(key);canonical.put(key,value instanceof Boolean?((Boolean)value?1:0):value);}if(fields.optBoolean("favorite")){canonical.put("disliked",0);canonical.put("liked",1);}if(fields.optBoolean("disliked")){canonical.put("liked",0);canonical.put("favorite",0);}
+                assertEquals("/api/works/7/personal",request.getPath());assertEquals("Bearer abcdefghijklmnopqrstuvwxyz123456",request.getHeader("Authorization"));JSONObject fields=new JSONObject(request.getBody().readUtf8());java.util.Iterator<String> keys=fields.keys();while(keys.hasNext()){String key=keys.next();Object value=fields.get(key);canonical.put(key,value instanceof Boolean?((Boolean)value?1:0):value);}if(fields.optBoolean("favorite")||fields.optBoolean("liked"))canonical.put("disliked",0);if(fields.optBoolean("disliked")){canonical.put("liked",0);canonical.put("favorite",0);}
                 return new MockResponse().setBody(new JSONObject().put("ok",true).put("personal",canonical).toString());
             }catch(Exception e){return new MockResponse().setResponseCode(500);}}});server.start();PlayerActivity activity=lifecycle.get();JSONObject work=build(activity,server);Object file=get(activity,"file");
+            android.view.View root=(android.view.View)get(activity,"root");
+            int exact=android.view.View.MeasureSpec.EXACTLY;
+            root.measure(android.view.View.MeasureSpec.makeMeasureSpec(852,exact),android.view.View.MeasureSpec.makeMeasureSpec(393,exact));
+            root.layout(0,0,852,393);
+            Button like=root.findViewWithTag("playerLike");
+            assertNotNull(like);
+            like.performClick();
+            waitFor(()->work.optInt("liked")==1);
+            assertTrue(like.isSelected());
+            assertEquals(0,work.optInt("favorite"));
             ((Button)get(activity,"personalFavorite")).performClick();waitFor(()->work.optInt("favorite")==1);
+            like.performClick();waitFor(()->work.optInt("liked")==0);
+            assertFalse(like.isSelected());assertEquals(1,work.optInt("favorite"));
             call(activity,"playbackSettings");AlertDialog tools=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();findButton(tools.getWindow().getDecorView(),"我的评价").performClick();AlertDialog evaluation=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();Button disliked=findButton(evaluation.getWindow().getDecorView(),"不喜欢");assertNotNull(disliked);assertSame(disliked,get(activity,"personalDisliked"));disliked.performClick();waitFor(()->work.optInt("disliked")==1);assertEquals(0,work.optInt("liked"));assertEquals(0,work.optInt("favorite"));
             ((Button)get(activity,"personalRating")).performClick();AlertDialog score=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();score.getListView().performItemClick(null,9,9);waitFor(()->work.optInt("rating")==9);
             ((Button)get(activity,"personalRating")).performClick();score=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();score.getListView().performItemClick(null,0,0);waitFor(()->work.isNull("rating"));

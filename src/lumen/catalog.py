@@ -24,6 +24,14 @@ def sort_items(items, field='added', descending=True):
     known.sort(key=value,reverse=descending)
     return known+missing
 
+def merge_personal_marks(source, target):
+    """Keep both positive marks unless the preferred record is disliked."""
+    preferred = target if any(target[key] for key in ('favorite', 'liked', 'disliked')) else source
+    if preferred['disliked']:
+        return 0, 0, 1
+    return max(source['favorite'], target['favorite']), max(source['liked'], target['liked']), 0
+
+
 def validate_filters(filters):
     if not isinstance(filters,dict):raise ValueError('无效筛选条件')
     if 'media_library_id' in filters:
@@ -68,7 +76,7 @@ class CatalogActions:
             for w in works:
                 if action in {'favorite','watchlist'}:
                     if type(value) is not bool:raise ValueError('标记须为布尔值')
-                    if action=='favorite':self.db.execute('UPDATE works SET favorite=?,liked=?,disliked=CASE WHEN ? THEN 0 ELSE disliked END WHERE id=?',(value,value,value,w['id']))
+                    if action=='favorite':self.db.execute('UPDATE works SET favorite=?,disliked=CASE WHEN ? THEN 0 ELSE disliked END WHERE id=?',(value,value,w['id']))
                     else:self.db.execute('UPDATE works SET watchlist=? WHERE id=?',(value,w['id']))
                 elif action=='tags':
                     metadata=w['metadata'];metadata['tags']=list(dict.fromkeys([*metadata.get('tags',[]),*value]))

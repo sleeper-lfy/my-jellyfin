@@ -76,18 +76,52 @@ def parse_range(value, size):
     return start, end, 206
 
 
+def artwork_url(route, selected=None):
+    """Version selected artwork without exposing filenames or absolute paths."""
+    if selected is not None:
+        try:
+            stat = selected.stat()
+        except OSError:
+            return route
+        revision = hashlib.sha256(f'{selected.name}:{stat.st_mtime_ns}:{stat.st_size}'.encode()).hexdigest()
+        return f'{route}?v={revision}'
+    return route
+
+
+def advertised_artwork(library, work, role):
+    from .artwork import selected_artwork_path
+    try:
+        return selected_artwork_path(library, work, role)
+    except (OSError, ValueError):
+        return None
+
+
+def public_resume(library, work, resume):
+    from .artwork import uses_work_thumbnail
+    selected = advertised_artwork(library, work, 'thumbnail') if uses_work_thumbnail(work) else None
+    return {**resume, 'thumbnail': artwork_url(f"/api/files/{resume['file_id']}/thumbnail", selected)}
+
+
 def public_work(work, detail=False, *, library=None):
     result = {key: work[key] for key in ['id','kind','title','year','rating','favorite','watchlist','disliked','liked','added']}
-    result.update(cover=f"/api/works/{work['id']}/cover" if work['thumbnail'] or
-                  work['sources'] and isinstance(work['metadata'].get('poster'),str) and work['metadata']['poster'] and 'poster' not in work['locked'] else None,
+    cover_route = f"/api/works/{work['id']}/cover"
+    remote = work['sources'] and isinstance(work['metadata'].get('poster'), str) and work['metadata']['poster'] and 'poster' not in work['locked']
+    result.update(cover=cover_route if work['thumbnail'] or remote else None,
                   file_count=len(work['files']), tags=work['metadata'].get('tags', []),
                   position=max((f['position'] for f in work['files']),default=0))
-    if library is not None and work['kind'] in {'movie','vr'}:
-        from .artwork import poster_path
-        try:cached = poster_path(library, work, probe=False)
-        except ValueError:cached = None
-        remote = work['sources'] and isinstance(work['metadata'].get('poster'), str) and work['metadata']['poster'] and 'poster' not in work['locked']
-        result['cover'] = f"/api/works/{work['id']}/cover" if cached or remote else None
+    if library is not None:
+        manual = advertised_artwork(library, work, 'poster')
+        if work['kind'] in {'movie','vr'}:
+            from .artwork import poster_path
+            try:cached = poster_path(library, work, probe=False)
+            except (OSError, ValueError):cached = None
+            result['cover'] = artwork_url(cover_route, manual if cached == str(manual) else None) if cached or remote else None
+        elif manual:
+            result['cover'] = artwork_url(cover_route, manual)
+        if detail:
+            thumbnail = advertised_artwork(library, work, 'thumbnail')
+            if thumbnail:
+                result['thumbnail'] = artwork_url(f"/api/works/{work['id']}/thumbnail", thumbnail)
     from .catalog import watch_state
     result['watch_state']=watch_state(work['files'])
     if work['kind']=='fans':result['creator']=work['metadata'].get('creator') or work['title']
@@ -347,8 +381,8 @@ class LanServer:
                             from .continuation import continue_works
                             limit=max(1,min(100,int(query.get('limit',['24'])[0])))
                             items=continue_works(library,limit)
-                            return self.send_json(200,{'items':[{**public_work(work,library=library),'resume':{**work['_resume'],
-                                'thumbnail':f"/api/files/{work['_resume']['file_id']}/thumbnail"}} for work in items],'limit':limit})
+                            return self.send_json(200,{'items':[{**public_work(work,library=library),
+                                'resume':public_resume(library,work,work['_resume'])} for work in items],'limit':limit})
                         if path == '/api/actresses':
                             minimum = max(0, int(query.get('minimum', ['0'])[0]))
                             sort = query.get('sort', ['average'])[0]
@@ -399,17 +433,23 @@ class LanServer:
                             target=Path(images[index]).resolve()
                             if not target.is_relative_to((service.directory/'cache').resolve()):raise ApiError(403,'剧照路径不在缓存内')
                             return self.send_file(target,'image/jpeg')
-                        match = re.fullmatch(r'/api/works/(\d+)(/cover)?',path)
+                        match = re.fullmatch(r'/api/works/(\d+)(/cover|/thumbnail)?',path)
                         if match:
                             scope=self.media_id(query)
                             work = library.work(int(match[1]),scope) if scope is not None else library.work(int(match[1]))
-                            if match[2]:
+                            if match[2] == '/thumbnail':
+                                from .artwork import selected_artwork_path
+                                try:target = selected_artwork_path(library, work, 'thumbnail')
+                                except ValueError:raise ApiError(403,'缩略图路径无效')
+                                if target is None:raise ApiError(404,'暂无手选缩略图')
+                                return self.send_file(target, 'image/jpeg')
+                            if match[2] == '/cover':
                                 poster_only = work['kind'] in {'movie','vr'}
-                                from .artwork import poster_path, PosterPathError
-                                if poster_only:
-                                    try:cover = poster_path(library, work)
-                                    except ValueError:raise ApiError(403,'封面路径无效')
-                                else:cover = work['thumbnail']
+                                from .artwork import poster_path, PosterPathError, selected_artwork_path
+                                try:
+                                    cover = poster_path(library, work) if poster_only else (
+                                        selected_artwork_path(library, work, 'poster') or work['thumbnail'])
+                                except ValueError:raise ApiError(403,'封面路径无效')
                                 if not cover:
                                     if not service.cover_slots.acquire(blocking=False):raise ApiError(503,'封面正在载入，请稍后重试')
                                     with service.lock:

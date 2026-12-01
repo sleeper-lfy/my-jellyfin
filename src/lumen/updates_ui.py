@@ -5,10 +5,11 @@ from pathlib import Path
 import time
 from PySide6.QtCore import QObject,Signal,Slot,QTimer,Qt,QUrl
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import QWidget,QVBoxLayout,QHBoxLayout,QLabel,QPushButton,QCheckBox,QProgressBar,QPlainTextEdit,QDialog,QApplication
+from PySide6.QtWidgets import QWidget,QVBoxLayout,QHBoxLayout,QLabel,QPushButton,QProgressBar,QPlainTextEdit,QDialog,QApplication
 from . import __version__,updates
 from .background import run_background
 from .core import Library,check_cancelled
+from .management_widgets import Switch, setting_row, text_label
 
 
 class UpdatePanel(QWidget):
@@ -27,10 +28,10 @@ class UpdatePanel(QWidget):
         layout.addLayout(buttons);self.check.clicked.connect(controller.check);self.download.clicked.connect(controller.download);self.install.clicked.connect(controller.install);self.cancel.clicked.connect(controller.cancel)
         self.options={}
         for key,title,default in (('check','自动检查更新（每天一次）',True),('download','自动下载已校验的新版本',False),('install','空闲时自动安装并重启',False)):
-            box=QCheckBox(title);box.setChecked(controller.window.library.setting('updates:'+key,default));self.options[key]=box
-            box.toggled.connect(lambda checked,key=key:controller.option(key,checked));layout.addWidget(box)
+            box=Switch(title);box.setChecked(controller.window.library.setting('updates:'+key,default));self.options[key]=box
+            box.toggled.connect(lambda checked,key=key:controller.option(key,checked));layout.addWidget(setting_row(title, '', box))
         self.options['install'].setEnabled(updates.can_install())
-        notice=QLabel('更新来自 GitHub Releases。下载后核对大小、SHA-256 和 Windows 程序格式。自动安装等待导入、后台任务、PC / 手机播放结束，并先备份资料库；原媒体和资料库目录保留。' if updates.can_install() else '自动安装适用于打包后的 Windows 客户端；源码运行可检查和下载安装包，更新源码请使用 Git。')
+        notice=text_label('更新来自 GitHub Releases。下载后核对大小、SHA-256 和 Windows 程序格式。自动安装等待导入、后台任务、PC / 手机播放结束，并先备份资料库；原媒体和资料库目录保留。' if updates.can_install() else '自动安装适用于打包后的 Windows 客户端；源码运行可检查和下载安装包，更新源码请使用 Git。')
         notice.setWordWrap(True);layout.addWidget(notice);layout.addStretch()
         controller.changed.connect(self.render);self.render(controller.state())
     @Slot(object)

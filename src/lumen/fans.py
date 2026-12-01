@@ -58,9 +58,10 @@ def adopt_other(library, file, target):
         library.merge_works(source['id'],target,commit=False)
     else:
         destination=library.work(target)
-        preference=destination if destination['favorite'] or destination['disliked'] else source
+        from .catalog import merge_personal_marks
+        favorite, liked, disliked = merge_personal_marks(source, destination)
         library.db.execute('UPDATE works SET rating=?,favorite=?,liked=?,disliked=?,watchlist=?,thumbnail=COALESCE(thumbnail,?) WHERE id=?',
-            (destination['rating'] if destination['rating'] is not None else source['rating'],preference['favorite'],preference['favorite'],preference['disliked'],
+            (destination['rating'] if destination['rating'] is not None else source['rating'],favorite,liked,disliked,
              max(destination['watchlist'],source['watchlist']),source['thumbnail'],target))
         library.db.execute('UPDATE files SET work_id=? WHERE id=?',(target,file['id']))
         queue=library.setting('queue')

@@ -1,30 +1,41 @@
 """Visible discovery controls, with separate local and provider searches."""
 from PySide6.QtCore import Qt,QTimer,Signal
-from PySide6.QtWidgets import QWidget,QVBoxLayout,QHBoxLayout,QLabel,QLineEdit,QComboBox,QPushButton,QInputDialog
+from PySide6.QtWidgets import QFrame,QVBoxLayout,QHBoxLayout,QLabel,QLineEdit,QComboBox,QPushButton,QInputDialog
+from . import design_tokens as tokens
+from .components import FlowLayout, icon
 from .plugins import Plugins
 
 
-class DiscoveryPanel(QWidget):
+class DiscoveryPanel(QFrame):
     siteFinished=Signal(int)
     siteFailed=Signal(int,str)
 
     def __init__(self,window):
         super().__init__(window);self._window=window;self.mode='local';self.applied_tag='';self.token=0
         from .ui import FilterCombo
-        layout=QVBoxLayout(self);layout.setContentsMargins(0,0,0,0);layout.setSpacing(8)
-        fields=QHBoxLayout();fields.setSpacing(10);layout.addLayout(fields)
+        self.setObjectName('discoveryPanel')
+        layout=QVBoxLayout(self)
+        layout.setContentsMargins(tokens.SPACE_16, tokens.SPACE_12, tokens.SPACE_16, tokens.SPACE_12)
+        layout.setSpacing(tokens.SPACE_8)
+        fields=QHBoxLayout();fields.setSpacing(tokens.SPACE_8);layout.addLayout(fields)
         self.name=QLineEdit();self.name.setObjectName('discoveryName');self.name.setPlaceholderText('按影片名称搜索');self.name.setClearButtonEnabled(True)
         self.tag=FilterCombo([]);self.tag.setObjectName('discoveryTag');self.tag.setMinimumWidth(160);self.tag.lineEdit().setPlaceholderText('标签，可输入关键词')
         for caption,control,stretch in [('名称',self.name,2),('标签',self.tag,1),('来源',window.source_filter,1)]:
-            fields.addWidget(QLabel(caption));fields.addWidget(control,stretch)
-        actions=QHBoxLayout();actions.setSpacing(10);layout.addLayout(actions)
+            caption_label=QLabel(caption);caption_label.setObjectName('secondaryText');caption_label.setBuddy(control)
+            control.setAccessibleName(caption);fields.addWidget(caption_label);fields.addWidget(control,stretch)
+        for control in (window.source_filter, window.category_filter):
+            control.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+            control.setMinimumContentsLength(8)
+        actions=FlowLayout(spacing=tokens.SPACE_8);layout.addLayout(actions)
         self.local=QPushButton('筛选已发现');self.local.setObjectName('discoveryLocalSearch');self.local.clicked.connect(self.apply_local)
+        self.local.setIcon(icon('filter', tokens.ACCENT_TEXT))
         self.site=QPushButton('搜索站点');self.site.setObjectName('discoverySiteSearch');self.site.clicked.connect(self.search_sites)
-        self.reset=QPushButton('清空');self.reset.clicked.connect(self.clear)
+        self.site.setIcon(icon('search'))
+        self.reset=QPushButton('清空');self.reset.setObjectName('quietAction');self.reset.clicked.connect(self.clear)
         for control in (self.local,self.site,self.reset):actions.addWidget(control)
         self.mode_label=QLabel('当前：已发现资料');self.mode_label.setObjectName('subtitle');actions.addWidget(self.mode_label)
-        actions.addStretch();actions.addWidget(QLabel('排序'))
         self.sort=QComboBox();self.sort.setObjectName('discoverySort')
+        self.sort.setAccessibleName('排序字段')
         for caption,key in [('首次发现时间','discovered'),('网站收录时间','site_added'),('名称','title'),('年份','year'),('来源评分','community_rating')]:self.sort.addItem(caption,key)
         self.sort.setCurrentIndex(max(0,self.sort.findData(window.library.setting('discovery_sort','discovered'))))
         self.descending=bool(window.library.setting('discovery_descending',True))
@@ -75,7 +86,9 @@ class DiscoveryPanel(QWidget):
         self.notice.setText(text);self.notice.setVisible(bool(text))
 
     def update_mode(self):self.mode_label.setText('当前：站点搜索结果' if self.mode=='online' else '当前：已发现资料')
-    def update_direction(self):self.direction.setText('降序 ↓' if self.descending else '升序 ↑')
+    def update_direction(self):
+        self.direction.setText('降序' if self.descending else '升序')
+        self.direction.setIcon(icon('arrow-down' if self.descending else 'arrow-up', tokens.ACCENT_TEXT))
 
     def set_facets(self,facets):
         text=self.tag.text();self.tag.blockSignals(True);self.tag.clear();self.tag.addItem('');self.tag.addItems([str(tag) for tag in facets.get('tags',[])]);self.tag.setEditText(text);self.tag.blockSignals(False)

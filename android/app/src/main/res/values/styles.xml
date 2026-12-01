@@ -3,21 +3,21 @@
         <item name="android:alertDialogTheme">@style/LumenDialog</item>
         <item name="android:editTextStyle">@style/LumenInput</item>
         <item name="android:fontFamily">sans</item>
-        <item name="android:colorAccent">#79D8EC</item>
-        <item name="android:colorControlNormal">#91A9B8</item>
-        <item name="android:colorButtonNormal">#15212C</item>
-        <item name="android:colorBackgroundFloating">#131E28</item>
-        <item name="android:textColorPrimary">#EEF3F5</item>
-        <item name="android:textColorSecondary">#91A9B8</item>
-        <item name="android:windowBackground">#0B1117</item>
-        <item name="android:statusBarColor">#0B1117</item>
-        <item name="android:navigationBarColor">#0B1117</item>
+        <item name="android:colorAccent">@color/lumen_dark_primary</item>
+        <item name="android:colorControlNormal">@color/lumen_dark_on_surface_variant</item>
+        <item name="android:colorButtonNormal">@color/lumen_dark_surface_container</item>
+        <item name="android:colorBackgroundFloating">@color/lumen_dark_surface_container_high</item>
+        <item name="android:textColorPrimary">@color/lumen_dark_on_surface</item>
+        <item name="android:textColorSecondary">@color/lumen_dark_on_surface_variant</item>
+        <item name="android:windowBackground">@color/lumen_dark_background</item>
+        <item name="android:statusBarColor">@color/lumen_dark_background</item>
+        <item name="android:navigationBarColor">@color/lumen_dark_background</item>
         <item name="android:windowLightStatusBar">false</item>
     </style>
     <style name="LumenDialog" parent="android:style/Theme.Material.Dialog.Alert">
         <item name="android:windowBackground">@drawable/dialog_surface</item>
-        <item name="android:colorAccent">#79D8EC</item><item name="android:colorButtonNormal">#15212C</item>
-        <item name="android:textColorPrimary">#EEF3F5</item><item name="android:textColorSecondary">#91A9B8</item>
+        <item name="android:colorAccent">@color/lumen_dark_primary</item><item name="android:colorButtonNormal">@color/lumen_dark_surface_container</item>
+        <item name="android:textColorPrimary">@color/lumen_dark_on_surface</item><item name="android:textColorSecondary">@color/lumen_dark_on_surface_variant</item>
         <item name="android:fontFamily">sans</item>
     </style>
     <style name="LumenInput" parent="android:style/Widget.Material.EditText">
@@ -25,7 +25,7 @@
         <item name="android:minHeight">48dp</item>
         <item name="android:paddingLeft">12dp</item><item name="android:paddingRight">12dp</item>
         <item name="android:paddingTop">8dp</item><item name="android:paddingBottom">8dp</item>
-        <item name="android:textSize">14sp</item><item name="android:textColorHint">#91A9B8</item>
+        <item name="android:textSize">14sp</item><item name="android:textColorHint">@color/lumen_dark_on_surface_variant</item>
     </style>
     <style name="LumenNativeActionsDark" parent="Theme.Material3.Dark.NoActionBar">
         <item name="materialButtonStyle">@style/Widget.Material3.Button.TonalButton</item>

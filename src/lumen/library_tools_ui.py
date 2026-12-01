@@ -25,7 +25,14 @@ class LibraryTools(QDialog):
         top.addWidget(self.kind_filter,1)
         refresh=QPushButton('立即刷新当前分类');refresh.setObjectName('refreshCategoryDirectories');refresh.clicked.connect(lambda:self.refresh_directories(False));top.addWidget(refresh)
         content.addWidget(self._note('稳定的新视频自动入库；缺失记录经确认后清理。离线目录保留资料。自动监听需要应用运行。'))
-        self.folders=copy.deepcopy(self.library.setting('watched_folders',[]));self.list=QListWidget();self.list.setMinimumHeight(90);self.list.setMaximumHeight(150);content.addWidget(self.list,1)
+        self.folders=copy.deepcopy(self.library.setting('watched_folders',[]));self.list=QListWidget();self.list.setMinimumHeight(90);self.list.setMaximumHeight(150)
+        if embedded:
+            from .management_widgets import EmptyListStack
+            list_view = EmptyListStack(self.list, 'folder', '当前分类没有监听目录', '添加目录后可开启自动入库。')
+            list_view.setMaximumHeight(150)
+            content.addWidget(list_view, 1)
+        else:
+            content.addWidget(self.list, 1)
         self.kind_filter.currentIndexChanged.connect(self.reload);self.list.currentRowChanged.connect(self.selection_changed)
         row=QHBoxLayout();content.addLayout(row);self.context_controls=[]
         for title,action,selected in [('添加目录',self.add,False),('目录详情 / 规则',self.edit_rule,True),('启用 / 暂停',self.toggle,True),('移除监控',self.remove,True)]:

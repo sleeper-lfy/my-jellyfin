@@ -260,7 +260,7 @@ def test_silent_start_read_does_not_load_qt_or_image_toolkits(library):
 
 def test_startup_page_is_visible_and_silent_mode_is_independent_of_login_registration(installation,qapp,monkeypatch):
     import sqlite3
-    from PySide6.QtWidgets import QTabWidget,QWidget
+    from PySide6.QtWidgets import QWidget
     from lumen.core import Library
     from lumen.settings import Settings
     _,directory,registry=installation
@@ -270,7 +270,7 @@ def test_startup_page_is_visible_and_silent_mode_is_independent_of_login_registr
     window.updater=lambda:SimpleNamespace(panel=lambda parent:QWidget(parent))
     dialog=Settings(window)
     try:
-        tabs=dialog.findChild(QTabWidget);assert tabs.tabText(0)=='启动与后台'
+        assert dialog.navigation.group.button(0).text() == '启动与后台'
         panel=dialog.startup_page
         assert panel.silent_startup.isEnabled() and not panel.silent_startup.isChecked()
         panel.silent_startup.setChecked(True)

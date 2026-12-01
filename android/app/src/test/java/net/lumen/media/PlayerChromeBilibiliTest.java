@@ -71,6 +71,204 @@ public class PlayerChromeBilibiliTest {
             layout(root,852,393);assertEquals(393,video.getHeight());assertEquals(View.GONE,((View)get(activity,"portraitInfo")).getVisibility());snapshot(root,"native-player-landscape.png");
         }
     }
+    @Test public void landscapePromotesPersonalActionsAndBlankTapHidesThem()throws Exception{
+        try(ActivityController<PlayerActivity> lifecycle=Robolectric.buildActivity(PlayerActivity.class).create()){
+            PlayerActivity activity=lifecycle.get();
+            FrameLayout root=build(activity);
+            scenery((View)get(activity,"video"),false);
+            for(int[] size:new int[][]{{852,393},{640,360},{320,240}}){
+                layout(root,size[0],size[1]);
+                LinearLayout toolbar=root.findViewWithTag("landscapePersonalActions");
+                assertEquals(View.VISIBLE,toolbar.getVisibility());
+                assertEquals(View.VISIBLE,((View)get(activity,"topBar")).getVisibility());
+                assertEquals(3,toolbar.getChildCount());
+                for(String tag:new String[]{"playerLike","playerFavorite","playerRating"}){
+                    View action=toolbar.findViewWithTag(tag);
+                    Rect hit=bounds(root,action);
+                    assertTrue(hit.width()>=48&&hit.height()>=48);
+                    assertTrue(new Rect(0,0,size[0],size[1]).contains(hit));
+                }
+                assertTrue(root.findViewWithTag("playerFavorite").isSelected());
+                assertTrue(root.findViewWithTag("playerRating").isSelected());
+                View gestures=root.findViewWithTag("videoGestures");
+                gestures.performClick();
+                assertEquals(View.GONE,((View)get(activity,"topBar")).getVisibility());
+                gestures.performClick();
+                assertEquals(View.VISIBLE,((View)get(activity,"topBar")).getVisibility());
+                if(size[0]==852)snapshot(root,"native-player-landscape-personal.png");
+            }
+            layout(root,393,852);
+            assertEquals(View.GONE,root.findViewWithTag("landscapePersonalActions").getVisibility());
+            assertEquals(4,((LinearLayout)get(activity,"personalRow")).getChildCount());
+        }
+    }
+    @Test public void landscapeHasOnePlaybackToggleAndASeparateReadableTimeline()throws Exception{
+        try(ActivityController<PlayerActivity> lifecycle=Robolectric.buildActivity(PlayerActivity.class).create()){
+            PlayerActivity activity=lifecycle.get();
+            FrameLayout root=build(activity);
+            scenery((View)get(activity,"video"),false);
+            layout(root,852,393);
+
+            View center=root.findViewWithTag("playerCenterTransport");
+            View transport=root.findViewWithTag("playbackTransport");
+            View statusPause=root.findViewWithTag("playerNoticePause");
+            assertEquals(View.GONE,center.getVisibility());
+            assertEquals(View.VISIBLE,transport.getVisibility());
+            assertEquals(View.GONE,statusPause.getVisibility());
+
+            View seek=root.findViewWithTag("playerSeek");
+            TextView time=root.findViewWithTag("playerTime");
+            assertTrue(bounds(root,seek).right<=bounds(root,time).left);
+            assertTrue(Math.abs(bounds(root,seek).centerY()-bounds(root,time).centerY())<=1);
+            assertEquals(48,seek.getHeight());
+            assertEquals(0,time.getLayout().getEllipsisCount(0));
+            assertNotNull(((View)get(activity,"bottomBar")).getBackground());
+            assertNull(root.findViewWithTag("landscapePersonalActions").getBackground());
+            Button like=root.findViewWithTag("playerLike");
+            Rect likeBounds=bounds(root,like);
+            Bitmap painted=Bitmap.createBitmap(root.getWidth(),root.getHeight(),Bitmap.Config.ARGB_8888);
+            root.draw(new Canvas(painted));
+            boolean glyphDrawn=false;
+            for(int y=likeBounds.top;y<likeBounds.centerY();y++){
+                for(int x=likeBounds.left;x<likeBounds.right;x++){
+                    glyphDrawn|=painted.getPixel(x,y)==like.getCurrentTextColor();
+                }
+            }
+            painted.recycle();
+            assertTrue("The like symbol must be drawn above the label in the wide layout",glyphDrawn);
+
+            LinearLayout quick=root.findViewWithTag("playerQuickActions");
+            assertEquals(4,quick.getChildCount());
+            assertEquals("字幕",quick.getChildAt(1).getContentDescription());
+            snapshot(root,"after-852x393.png");
+
+            Method state=PlayerActivity.class.getDeclaredMethod("renderPlaybackState",boolean.class);
+            state.setAccessible(true);
+            state.invoke(activity,true);
+            assertEquals(View.GONE,center.getVisibility());
+            assertEquals("pause",((PlaybackIconButton)get(activity,"pause")).symbol());
+            layout(root,640,360);
+            snapshot(root,"after-640x360.png");
+            layout(root,320,240);
+            assertTrue(bounds(root,time).bottom<=bounds(root,seek).top);
+            assertEquals(View.VISIBLE,transport.getVisibility());
+
+            layout(root,393,852);
+            assertEquals(View.GONE,transport.getVisibility());
+            assertEquals(View.VISIBLE,center.getVisibility());
+        }
+    }
+    @Test public void captureLandscapePlayingPausedAndFadedWithACompactDock()throws Exception{
+        for(int[] size:new int[][]{{1280,720},{1920,1080}}){
+            try(ActivityController<PlayerActivity> lifecycle=Robolectric.buildActivity(PlayerActivity.class).create()){
+                PlayerActivity activity=lifecycle.get();
+                FrameLayout root=build(activity);
+                scenery((View)get(activity,"video"),false);
+                layout(root,size[0],size[1]);
+                View panel=root.findViewWithTag("playerControlPanel");
+                View top=(View)get(activity,"topBar");
+                Rect dock=bounds(root,panel);
+                assertEquals(960,dock.width());
+                assertEquals(dock.height(),((View)get(activity,"backdrop")).getHeight());
+                assertEquals(size[0]/2,dock.centerX());
+                assertEquals(16,size[1]-dock.bottom);
+                assertTrue("Panel height exceeds 15%: "+dock.height(),dock.height()<=size[1]*.15f);
+                assertEquals(48,root.findViewWithTag("playerSeek").getHeight());
+                android.graphics.drawable.GradientDrawable shade=(android.graphics.drawable.GradientDrawable)((View)get(activity,"bottomBar")).getBackground();
+                int brightest=androidx.core.graphics.ColorUtils.compositeColors(shade.getColor().getDefaultColor(),android.graphics.Color.WHITE);
+                assertTrue(androidx.core.graphics.ColorUtils.calculateContrast(android.graphics.Color.WHITE,brightest)>=4.5);
+                View personal=root.findViewWithTag("landscapePersonalActions");
+                assertNull(personal.getBackground());
+                for(int i=0;i<((ViewGroup)personal).getChildCount();i++){
+                    MaterialButton action=(MaterialButton)((ViewGroup)personal).getChildAt(i);
+                    assertEquals(0,android.graphics.Color.alpha(action.getBackgroundTintList().getDefaultColor()));
+                }
+
+                Method state=PlayerActivity.class.getDeclaredMethod("renderPlaybackState",boolean.class);
+                state.setAccessible(true);
+                state.invoke(activity,true);
+                assertEquals("pause",((PlaybackIconButton)get(activity,"pause")).symbol());
+                String dimensions=size[0]+"x"+size[1];
+                snapshot(root,"playing-"+dimensions+".png");
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(
+                    java.time.Duration.ofMillis(2999));
+                assertTrue((boolean)get(activity,"controlsVisible"));
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(
+                    java.time.Duration.ofMillis(400));
+                assertFalse((boolean)get(activity,"controlsVisible"));
+                assertEquals(View.GONE,panel.getVisibility());
+                assertEquals(View.GONE,top.getVisibility());
+                snapshot(root,"faded-"+dimensions+".png");
+
+                state.invoke(activity,false);
+                assertEquals(View.VISIBLE,root.findViewWithTag("playerPlaybackFeedback").getVisibility());
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(
+                    java.time.Duration.ofMillis(3600));
+                layout(root,size[0],size[1]);
+                assertTrue((boolean)get(activity,"controlsVisible"));
+                assertEquals(View.VISIBLE,panel.getVisibility());
+                assertEquals("play",((PlaybackIconButton)get(activity,"pause")).symbol());
+                snapshot(root,"paused-"+dimensions+".png");
+                assertEquals(View.GONE,root.findViewWithTag("playerPlaybackFeedback").getVisibility());
+                set(activity,"buffering",true);
+                call(activity,"refreshBufferingIndicator");
+                assertEquals(View.VISIBLE,root.findViewWithTag("playerBuffering").getVisibility());
+            }
+        }
+    }
+
+    @Test public void landscapeKeepsVolumeAndFullscreenAt1024AndHandlesDesktopInput()throws Exception{
+        try(ActivityController<PlayerActivity> lifecycle=Robolectric.buildActivity(PlayerActivity.class).create()){
+            PlayerActivity activity=lifecycle.get();
+            FrameLayout root=build(activity);
+            layout(root,1024,576);
+            Button volume=root.findViewWithTag("playerVolume"),fullscreen=root.findViewWithTag("playerFullscreen");
+            for(Button action:new Button[]{volume,fullscreen}){
+                assertEquals(View.VISIBLE,action.getVisibility());
+                assertTrue(new Rect(0,0,1024,576).contains(bounds(root,action)));
+                assertTrue(action.getWidth()>=48&&action.getHeight()>=48);
+                assertEquals("",action.getText().toString());
+                assertNotNull(action.getTooltipText());
+            }
+            scenery((View)get(activity,"video"),false);
+            snapshot(root,"controls-1024x576.png");
+            assertTrue(volume.performLongClick());
+            assertEquals(View.VISIBLE,root.findViewWithTag("playerVolumeSlider").getVisibility());
+            assertTrue(fullscreen.performClick());
+            assertFalse((boolean)get(activity,"immersive"));
+            assertTrue(activity.dispatchKeyEvent(keyboard(android.view.KeyEvent.KEYCODE_F)));
+            assertTrue((boolean)get(activity,"immersive"));
+            assertTrue(activity.dispatchKeyEvent(keyboard(android.view.KeyEvent.KEYCODE_ESCAPE)));
+            assertFalse((boolean)get(activity,"immersive"));
+            View gestures=root.findViewWithTag("videoGestures");
+            Method touch=PlayerActivity.class.getDeclaredMethod("playbackTouch",View.class,MotionEvent.class);
+            touch.setAccessible(true);
+            for(long at:new long[]{100,210}){
+                MotionEvent down=MotionEvent.obtain(at,at,MotionEvent.ACTION_DOWN,320,180,0);
+                MotionEvent up=MotionEvent.obtain(at,at+40,MotionEvent.ACTION_UP,320,180,0);
+                touch.invoke(activity,gestures,down);
+                touch.invoke(activity,gestures,up);
+                down.recycle();
+                up.recycle();
+            }
+            assertTrue((boolean)get(activity,"immersive"));
+            assertTrue(activity.dispatchKeyEvent(keyboard(android.view.KeyEvent.KEYCODE_DPAD_UP)));
+            assertTrue(activity.dispatchKeyEvent(keyboard(android.view.KeyEvent.KEYCODE_M)));
+
+            ((JSONObject)get(activity,"file")).put("duration",6480);
+            View seek=root.findViewWithTag("playerSeek");
+            MotionEvent hover=MotionEvent.obtain(1,1,MotionEvent.ACTION_HOVER_MOVE,seek.getWidth()/2f,10,0);
+            hover.setSource(android.view.InputDevice.SOURCE_MOUSE);
+            seek.onHoverEvent(hover);
+            hover.recycle();
+            assertEquals(View.VISIBLE,root.findViewWithTag("playerSeekPreview").getVisibility());
+            assertEquals("0:54:00",((TextView)get(activity,"previewTime")).getText().toString());
+        }
+    }
+    private android.view.KeyEvent keyboard(int key){
+        return new android.view.KeyEvent(1,1,android.view.KeyEvent.ACTION_DOWN,key,0,0,0,0,0,
+            android.view.InputDevice.SOURCE_KEYBOARD);
+    }
     @Test public void settingTabsContainDividedRowsAndDislikeIsARealDisabledActionWhenSaving()throws Exception{
         try(ActivityController<PlayerActivity> lifecycle=Robolectric.buildActivity(PlayerActivity.class).create()){
             PlayerActivity activity=lifecycle.get();FrameLayout root=build(activity);layout(root,393,852);call(activity,"playbackSettings");AlertDialog dialog=ShadowAlertDialog.getLatestAlertDialog();View decor=dialog.getWindow().getDecorView();layout(decor,393,700);
@@ -86,9 +284,9 @@ public class PlayerChromeBilibiliTest {
         for(float scale:new float[]{1f,1.5f,2f})try(ActivityController<PlayerActivity> lifecycle=Robolectric.buildActivity(PlayerActivity.class).create()){
             PlayerActivity activity=lifecycle.get();Configuration configuration=new Configuration(activity.getResources().getConfiguration());configuration.fontScale=scale;activity.getResources().updateConfiguration(configuration,activity.getResources().getDisplayMetrics());FrameLayout root=build(activity);layout(root,320,800);
             LinearLayout quick=(LinearLayout)get(activity,"quickRow");for(int i=0;i<quick.getChildCount();i++){View child=quick.getChildAt(i);Rect rect=bounds(root,child);assertTrue(child.getWidth()>=48);assertTrue(child.getHeight()>=48);assertTrue(rect.right<=320);assertTrue(rect.bottom<=800);}
-            assertTrue(bounds(root,(View)get(activity,"portraitInfo")).bottom<=bounds(root,(View)get(activity,"bottomBar")).top);
+            assertTrue(bounds(root,(View)get(activity,"portraitInfo")).bottom<=bounds(root,root.findViewWithTag("playerControlPanel")).top);
             set(activity,"file",null);set(activity,"vrEnabled",true);call(activity,"updateRenderMode");layout(root,852,393);View vr=(View)get(activity,"vrVideo");scenery(vr,true);LinearLayout toolbar=(LinearLayout)get(activity,"vrBar");assertEquals(5,toolbar.getChildCount());
-            if(toolbar.getVisibility()==View.VISIBLE){Rect rect=bounds(root,toolbar);assertTrue(rect.top>=bounds(root,(View)get(activity,"topBar")).bottom);assertTrue(rect.bottom<=bounds(root,(View)get(activity,"bottomBar")).top);}
+            if(toolbar.getVisibility()==View.VISIBLE){Rect rect=bounds(root,toolbar);assertTrue(rect.top>=bounds(root,(View)get(activity,"topBar")).bottom);assertTrue(rect.bottom<=bounds(root,root.findViewWithTag("playerControlPanel")).top);}
             Button eye=(Button)get(activity,"eyeMode");assertTrue(eye.getContentDescription().toString().contains("单眼 / 双眼"));eye.performClick();assertEquals(true,get(activity,"vrHeadset"));assertTrue(eye.isSelected());eye.performClick();assertEquals(false,get(activity,"vrHeadset"));
             if(scale==1f)snapshot(root,"native-player-vr.png");
         }

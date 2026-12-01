@@ -95,6 +95,23 @@ class DiscoveryAppThemeTest {
         server.shutdown()
     }
 
+    @Test @Config(qualifiers = "w360dp-h800dp-mdpi")
+    fun discoveryScreenshotAt360Dp() {
+        compose.runOnIdle {
+            val resources = compose.activity.resources
+            val cfg = Configuration(resources.configuration).apply { fontScale = 1.3f }
+            resources.updateConfiguration(cfg, resources.displayMetrics)
+        }
+        enterDiscovery()
+        snapshot("discovery-360.png")
+    }
+
+    @Test @Config(qualifiers = "w412dp-h915dp-mdpi")
+    fun discoveryScreenshotAt412Dp() {
+        enterDiscovery()
+        snapshot("discovery-412.png")
+    }
+
     @Test fun realDayModeNavigationAndFilterDialogKeepTheAppDarkAcrossAllDestinations() {
         enterDiscovery()
         assertDiscoveryDark()

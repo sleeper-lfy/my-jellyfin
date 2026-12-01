@@ -20,7 +20,7 @@ object NativeActionTokens {
     @JvmStatic fun iconGapDp() = AppSpacing().xs.value
     @JvmStatic fun actionGapDp() = AppSpacing().md.value
     @JvmStatic fun cornerDp() = AppShapes.small.topStart.toPx(Size.Zero, Density(1f))
-    @JvmStatic fun sheetCornerDp() = AppShapes.large.topStart.toPx(Size.Zero, Density(1f))
+    @JvmStatic fun sheetCornerDp() = AppShapes.extraLarge.topStart.toPx(Size.Zero, Density(1f))
     @JvmStatic fun primary(dark: Boolean) = scheme(dark).primary.toArgb()
     @JvmStatic fun onSurfaceVariant(dark: Boolean) = scheme(dark).onSurfaceVariant.toArgb()
     @JvmStatic fun surfaceContainer(dark: Boolean) = scheme(dark).surfaceContainer.toArgb()
@@ -38,9 +38,11 @@ object NativeActionTokens {
     @JvmStatic fun surfaceContainerHighest(dark: Boolean) = scheme(dark).surfaceContainerHighest.toArgb()
     @JvmStatic fun scrim(dark: Boolean) = scheme(dark).scrim.toArgb()
     @JvmStatic fun onPhotoScrim(selected: Boolean) =
-        (if (selected) DarkColors.primary else DarkColors.onSurface).toArgb()
+        (if (selected) PosterAccent else DarkColors.onSurface).toArgb()
     @JvmStatic fun cardCornerDp() = AppShapes.medium.topStart.toPx(Size.Zero, Density(1f))
     @JvmStatic fun buttonCornerDp() = cornerDp()
+    @JvmStatic fun pillButtonCornerDp() = AppDimensions.ButtonCorner.value
+    @JvmStatic fun filterChipDp() = AppDimensions.FilterChipHeight.value
     @JvmStatic fun titleLargeSp() = AppTypography.titleLarge.fontSize.value
     @JvmStatic fun titleMediumSp() = AppTypography.titleMedium.fontSize.value
     @JvmStatic fun bodyLargeSp() = AppTypography.bodyLarge.fontSize.value
