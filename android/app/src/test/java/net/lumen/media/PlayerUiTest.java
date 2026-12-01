@@ -62,9 +62,9 @@ public class PlayerUiTest {
                     View surface=(View)field(activity,vrMode?"vrVideo":"video");assertEquals(View.VISIBLE,surface.getVisibility());
                     assertEquals("Portrait keeps a complete 16:9 viewport; cinema and VR use the active full-window surface",portrait?Math.round(width*9f/16):height,surface.getHeight());
                     assertEquals(width,surface.getWidth());assertEquals(vrMode?View.GONE:View.VISIBLE,((View)field(activity,"video")).getVisibility());
-                    assertTrue("layout "+size[0]+"x"+size[1]+" vr="+vrMode+" top="+top.getBottom()+" bottom="+bottom.getTop()+" bottomHeight="+bottom.getHeight(),top.getBottom()<=bottom.getTop());
-                    for(View row:new View[]{top,bottom}){
-                        Rect rect=new Rect(0,0,row.getWidth(),row.getHeight());root.offsetDescendantRectToMyCoords(row,rect);
+                    Rect topBounds=bounds(root,top),bottomBounds=bounds(root,bottom);
+                    assertTrue("layout "+size[0]+"x"+size[1]+" vr="+vrMode+" top="+topBounds+" bottom="+bottomBounds,topBounds.bottom<=bottomBounds.top);
+                    for(Rect rect:new Rect[]{topBounds,bottomBounds}){
                         assertTrue(rect.left>=left);assertTrue(rect.top>=topInset);assertTrue(rect.right<=width);assertTrue(rect.bottom<=height-nav);
                     }
                     ArrayList<View> buttons=new ArrayList<>();bottom.addTouchables(buttons);
@@ -74,8 +74,14 @@ public class PlayerUiTest {
                 }
             }
             call(activity,"showControls",boolean.class,false);assertEquals(View.GONE,bottom.getVisibility());
-            root.getChildAt(1).performClick();assertEquals(View.VISIBLE,bottom.getVisibility());assertEquals(View.VISIBLE,top.getVisibility());
+            root.findViewWithTag("videoGestures").performClick();assertEquals(View.VISIBLE,bottom.getVisibility());assertEquals(View.VISIBLE,top.getVisibility());
         }
+    }
+
+    private Rect bounds(FrameLayout root,View child){
+        Rect rect=new Rect(0,0,child.getWidth(),child.getHeight());
+        root.offsetDescendantRectToMyCoords(child,rect);
+        return rect;
     }
     @Test public void websiteLinksAlwaysOpenThePrivateViewer()throws Exception{
         try(ActivityController<PlayerActivity> lifecycle=Robolectric.buildActivity(PlayerActivity.class).create()){
