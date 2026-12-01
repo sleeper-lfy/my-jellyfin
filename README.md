@@ -2,35 +2,33 @@
 
 Windows 本地影音管理软件，配套 Android 局域网客户端：真实文件扫描与播放、电影/整部电视剧/VR 电影/其他目录、插件刮削、安全整理、完整候选随机队列、个人评分与统计、女演员墙、可解释推荐和新片发现。无需云账号。
 
-最新测试预发布为 [Lumen 0.4.25 Preview 1](https://github.com/sleeper-lfy/my-jellyfin/releases/tag/v0.4.25-preview.1)。自带分类与自定义媒体库按文件隔离，PC 内置 TMDB 普通影视与动漫刮削。[Windows 安装包](https://github.com/sleeper-lfy/my-jellyfin/releases/download/v0.4.25-preview.1/Lumen-Setup-x64.exe) · [Android APK](https://github.com/sleeper-lfy/my-jellyfin/releases/download/v0.4.25-preview.1/Lumen-android-debug.apk) · [版本说明](docs/releases/0.4.25.md) · [发布验证](docs/validation/preview-0.4.25-1.json)。
+最新测试预发布 Lumen 0.4.26 Preview 1 新增影片发现的下载入库分类选择，并修复第三方插件刮削时的媒体类型误报。[版本说明](https://github.com/sleeper-lfy/my-jellyfin/releases/tag/v0.4.26-preview.1) · [Windows 安装包](https://github.com/sleeper-lfy/my-jellyfin/releases/download/v0.4.26-preview.1/Lumen-Setup-x64.exe) · [Android APK](https://github.com/sleeper-lfy/my-jellyfin/releases/download/v0.4.26-preview.1/Lumen-android-debug.apk)。
 
 采用 PySide6 + libmpv GPU 播放内核 + SQLite，提供 Qt Multimedia 兼容播放模式。所有页面读取本地真实数据，空库不伪造影片、评分或观影记录。优先站点插件为用户指定的 TVmaze。
 
 ## 软件界面
 
-0.4.22 新增 [自定义媒体库](docs/media-libraries.md)：一库一个类型、多个目录，各库独立配置刮削来源、回退顺序和整理规则。PC 创建配置，Android 只读切换浏览；原有目录可显式迁移，文件和个人记录保留。已提供双端安装包，当前下载见下方；建议 PC 与手机同时升级。
+截图使用 **Lumen 0.4.26** 发布源码和独立示例资料库。PC 界面在 Linux 上用 Qt 绘制，Android 界面在 Robolectric 原生图形环境中绘制。点击图片可查看原尺寸。
 
-以下 PC 图片来自此前实际运行的 Qt 程序（Linux 云环境），使用独立示例资料库；封面、标题和评分仅用于展示界面，不写入用户资料库。本轮源码已调整导航与菜单，最新入口见[界面导航与管理入口](docs/navigation-and-layout.md)，下方旧截图仅供了解整体样式。
+### PC
 
-### PC 媒体库
+[![Lumen PC 首页，展示我的媒体、继续观看与最新电影](docs/screenshots/0.4.26/pc-home.png)](docs/screenshots/0.4.26/pc-home.png)
 
-![Lumen PC 媒体库：深色海报墙、来源评分、收藏与想看操作](docs/screenshots/ui-library.png)
-
-| 已选筛选条件 | 影片详情 |
+| 电影媒体库 | 影片详情 |
 | --- | --- |
-| [![标签、演员和年份筛选条件可逐项移除](docs/screenshots/ui-filter-results.png)](docs/screenshots/ui-filter-results.png) | [![详情页展示海报、播放、收藏、想看和个人评分](docs/screenshots/ui-detail.png)](docs/screenshots/ui-detail.png) |
+| [![PC 电影媒体库海报墙和工具栏](docs/screenshots/0.4.26/pc-library.png)](docs/screenshots/0.4.26/pc-library.png) | [![PC 影片详情、续播、收藏和个人评分](docs/screenshots/0.4.26/pc-detail.png)](docs/screenshots/0.4.26/pc-detail.png) |
 
-[查看 PC 筛选侧面板](docs/screenshots/ui-filters.png) · [查看小窗口详情布局](docs/screenshots/ui-detail-compact.png)
+[影片发现](docs/screenshots/0.4.26/pc-discovery.png) · [下载入库分类](docs/screenshots/0.4.26/pc-download-category.png) · [自定义媒体库说明](docs/media-libraries.md)
 
-### Android 界面预览
+### Android
 
-以下是 0.4.19 实际 Activity 在 Android 原生图形测试环境中的绘制结果，使用虚构资料与合成图片，尚非手机实机截图。
-
-| 媒体库 | 筛选 | 详情 |
+| 首页 | 媒体库 | 发现 |
 | --- | --- | --- |
-| [![Android 媒体库分类导航与海报](docs/screenshots/android-actions-0.4.19/bilibili-main-library-393.png)](docs/screenshots/android-actions-0.4.19/bilibili-main-library-393.png) | [![Android 媒体库底部筛选面板](docs/screenshots/android-actions-0.4.19/bilibili-main-filters-393.png)](docs/screenshots/android-actions-0.4.19/bilibili-main-filters-393.png) | [![Android 详情页与个人操作](docs/screenshots/android-actions-0.4.19/bilibili-main-detail-393.png)](docs/screenshots/android-actions-0.4.19/bilibili-main-detail-393.png) |
+| [![Android 首页的继续观看和最近入库](docs/screenshots/0.4.26/android-home.png)](docs/screenshots/0.4.26/android-home.png) | [![Android 媒体库分类标签、排序与海报网格](docs/screenshots/0.4.26/android-library.png)](docs/screenshots/0.4.26/android-library.png) | [![Android 发现页的搜索、筛选和影片网格](docs/screenshots/0.4.26/android-discovery.png)](docs/screenshots/0.4.26/android-discovery.png) |
+| **影片详情** | **我的** | **媒体库筛选** |
+| [![Android 影片详情、续播和收藏想看评分](docs/screenshots/0.4.26/android-detail.png)](docs/screenshots/0.4.26/android-detail.png) | [![Android 我的页面和个人影片数量](docs/screenshots/0.4.26/android-mine.png)](docs/screenshots/0.4.26/android-mine.png) | [![Android 媒体库的观看状态和标签筛选](docs/screenshots/0.4.26/android-filters.png)](docs/screenshots/0.4.26/android-filters.png) |
 
-[查看首页、全局随机、播放器及其他页面](docs/android-actions-0.4.19.md)。0.4.20 修复另有 [系统浅色模式下的深色发现页](docs/screenshots/android-fixes-unreleased/app-daymode-discovery-dark.png)、[筛选抽屉](docs/screenshots/android-fixes-unreleased/app-daymode-discovery-sheet-dark.png) 和 [Activity 重建后](docs/screenshots/android-fixes-unreleased/app-daymode-discovery-recreated-dark.png) 的实际绘制截图。交互规范见 [UI 设计说明](docs/ui-design.md)。
+[横屏播放器](docs/screenshots/0.4.26/android-player.png) · [Android 使用说明](docs/android.md) · [UI 设计说明](docs/ui-design.md)
 
 ### 0.4.9 播放中评分，喜欢即收藏
 
@@ -38,11 +36,11 @@ PC 和手机播放器直接评分、喜欢／收藏、确认不喜欢；喜欢�
 
 ### 0.4.10 导航、头像与响应性修复
 
-标签和演员结果支持返回实际来源页面；为我推荐、影片发现提升为一级入口。详情封面可点击缩放查看，新增独立演员头像插件匹配。目录与筛选读取、播放记录保存和大图解码移到后台，并自动记录界面卡顿堆栈。[操作与日志位置](docs/navigation-portraits-and-responsiveness.md) · [放大封面截图](docs/screenshots/ui-cover-fullscreen.png)。这些修复已包含在 [0.4.10 Release](https://github.com/sleeper-lfy/my-jellyfin/releases/tag/v0.4.10)，并修复 Windows 筛选窗口后台对象释放后的异常。
+标签和演员结果支持返回实际来源页面；为我推荐、影片发现提升为一级入口。详情封面可点击缩放查看，新增独立演员头像插件匹配。目录与筛选读取、播放记录保存和大图解码移到后台，并自动记录界面卡顿堆栈。[操作与日志位置](docs/navigation-portraits-and-responsiveness.md) · [放大封面截图](docs/screenshots/ui-cover-fullscreen.png)。0.4.10 同时修复了 Windows 筛选窗口后台对象释放后的异常。[0.4.10 版本说明](docs/releases/0.4.10.md)
 
 ### 0.4.11 透明字幕、在线发现与 Fans 视频
 
-字幕取消应用添加的黑底；发现支持按名称、标签筛选已发现资料，也能通过插件在线搜索，并按名称、年份、来源评分或时间升降序排列。Fans 视频按总目录下的作者文件夹归组，可手动合并同作者的多个目录，保留文件、进度与书签。[使用说明](docs/discovery-and-fans.md) · [发现页截图](docs/screenshots/discovery-search-pc.png) · [Fans 作者墙](docs/screenshots/fans-library-pc.png) · [作者详情](docs/screenshots/fans-author-pc.png)。这些功能已包含在 [0.4.11 Release](https://github.com/sleeper-lfy/my-jellyfin/releases/tag/v0.4.11)。截图来自实际 Qt 程序与独立示例资料库。
+字幕取消应用添加的黑底；发现支持按名称、标签筛选已发现资料，也能通过插件在线搜索，并按名称、年份、来源评分或时间升降序排列。Fans 视频按总目录下的作者文件夹归组，可手动合并同作者的多个目录，保留文件、进度与书签。[使用说明](docs/discovery-and-fans.md) · [发现页截图](docs/screenshots/discovery-search-pc.png) · [Fans 作者墙](docs/screenshots/fans-library-pc.png) · [作者详情](docs/screenshots/fans-author-pc.png)。这些功能随 0.4.11 发布。截图来自实际 Qt 程序与独立示例资料库。[0.4.11 版本说明](docs/releases/0.4.11.md)
 
 ### 0.4.7 基础功能补全
 
@@ -62,15 +60,15 @@ PC 和手机播放器直接评分、喜欢／收藏、确认不喜欢；喜欢�
 
 ## 下载
 
-当前测试预发布为 [Lumen 0.4.25 Preview 1 · Windows + Android](https://github.com/sleeper-lfy/my-jellyfin/releases/tag/v0.4.25-preview.1)。
+当前测试预发布为 [Lumen 0.4.26 Preview 1 · Windows + Android](https://github.com/sleeper-lfy/my-jellyfin/releases/tag/v0.4.26-preview.1)。
 
-- Windows 10/11 x64 使用 [Lumen-Setup-x64.exe](https://github.com/sleeper-lfy/my-jellyfin/releases/download/v0.4.25-preview.1/Lumen-Setup-x64.exe)。
-- Android 8.0+ 使用 [Lumen-android-debug.apk](https://github.com/sleeper-lfy/my-jellyfin/releases/download/v0.4.25-preview.1/Lumen-android-debug.apk)，versionCode 44，沿用原签名，可覆盖安装。
-- Release 同时附带 SHA-256、Windows 安装验收和 Android 签名验证记录。target 目录保留历史构建。
+- Windows 10/11 x64 使用 [Lumen-Setup-x64.exe](https://github.com/sleeper-lfy/my-jellyfin/releases/download/v0.4.26-preview.1/Lumen-Setup-x64.exe)。
+- Android 8.0+ 使用 [Lumen-android-debug.apk](https://github.com/sleeper-lfy/my-jellyfin/releases/download/v0.4.26-preview.1/Lumen-android-debug.apk)，versionCode 45，沿用原签名，可覆盖安装。
+- 发布页附带 SHA-256、Windows 安装验收和 Android 签名验证记录。
 
-Windows 1062 项测试及安装、卸载验收通过，Android 279 项测试及 lint 通过。六个公开附件已下载核验。媒体库隔离建议两端同步升级。[更新说明](docs/releases/0.4.25.md) · [完整发布验证](docs/validation/preview-0.4.25-1.json)。
+Windows 1069 项自动测试及安装、卸载验收通过，Android 280 项自动测试及 lint 通过。六个公开附件均已下载并核对 SHA-256。[发布验证](https://github.com/sleeper-lfy/my-jellyfin/actions/runs/46133541092)
 
-此前已按要求删除 14 个历史 Release，保留 Git 标签和源码历史；后续测试预发布另行保留。[清理记录](docs/validation/release-cleanup-0.4.14.json)。本版已将 PC / Android 更新检测切回 GitHub；旧版仍使用 Gitee 渠道的客户端需手动升级。更新检测只接收正式 Release，测试预发布可从上述页面下载。
+PC 和 Android 从 GitHub 检查正式版本，测试预发布可从上述发布页手动下载。
 
 下载资源的默认目录、HTTP 下载后自动入库及外部磁力工具设置见 [下载与影视入库](docs/downloads.md)。
 
@@ -182,4 +180,4 @@ PC 支持按插件批量获取演员头像，以及将本地图片拖到演员�
 
 PC / Android 实时视频美颜支持本地 GPU 磨皮和肤色提亮，默认关闭，详见 [使用说明](docs/video-beauty.md)。0.4.12 首次以测试预发布提供，设备验收范围和手机签名变化见 [版本说明](docs/releases/0.4.12.md)。
 
-[历史 0.4.12 版本说明](docs/releases/0.4.12.md) · [历史 0.4.15 测试预发布](https://github.com/sleeper-lfy/my-jellyfin/releases/tag/v0.4.15-preview.2)。当前公开下载见上方“下载”章节。
+[历史 0.4.12 版本说明](docs/releases/0.4.12.md) · [0.4.15 版本说明](docs/releases/0.4.15.md)。当前公开下载见上方“下载”章节。
