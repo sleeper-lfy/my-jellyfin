@@ -11,11 +11,12 @@ from .components import ActionButton
 from .management_widgets import ManagementDialog, EmptyPanel, SettingForm, Switch, action, compact_controls, setting_row, text_label
 from .plugins import Plugins
 from .tmdb import ID as TMDB_ID
+from .bangumi import ID as BANGUMI_ID
 from .ui import button, label, KINDS
 
 
 class SettingsNavigation(QWidget):
-    symbols = ('home', 'settings', 'refresh', 'grid', 'movie', 'library', 'search', 'folder', 'series')
+    symbols = ('home', 'settings', 'refresh', 'grid', 'movie', 'video', 'library', 'search', 'folder', 'series')
 
     def __init__(self):
         super().__init__()
@@ -174,6 +175,11 @@ class Settings(ManagementDialog):
         tmdb_tab = tabs.addTab(tmdb, '影视刮削', tmdb.save_action)
         if section == TMDB_ID:
             tabs.setCurrentIndex(tmdb_tab)
+        from .bangumi_ui import BangumiSettings
+        bangumi = BangumiSettings(self.library)
+        bangumi_tab = tabs.addTab(bangumi, 'Bangumi', bangumi.save_action)
+        if section == BANGUMI_ID:
+            tabs.setCurrentIndex(bangumi_tab)
         media = QWidget();media_layout = QVBoxLayout(media)
         notice=text_label('媒体目录、分类默认来源、备用顺序、整理目标和命名模板统一在媒体管理中配置。目录详情会显示实际生效规则及继承关系。')
         notice.setWordWrap(True);media_layout.addWidget(notice)
@@ -303,7 +309,7 @@ class Settings(ManagementDialog):
         self.ffmpeg_status.setText('正在后台下载 FFmpeg 组件（约 110MB，仅一次）…')
 
     def reload(self):
-        self.plugins = [p for p in self.manager.installed() if not p.get('engine') and p['id'] != TMDB_ID]
+        self.plugins = [p for p in self.manager.installed() if not p.get('engine') and p['id'] not in {TMDB_ID, BANGUMI_ID}]
         self.list.clear()
         for p in self.plugins:
             self.list.addItem(f"{'●' if p['config'].get('enabled') else '○'} {p['name']}  ·  {p['version']}")

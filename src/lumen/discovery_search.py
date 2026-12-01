@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from .core import check_cancelled, identity
+from .bangumi import ID as BANGUMI_ID
 from .plugins import Plugins, validate_metadata
 
 
@@ -24,7 +25,7 @@ def search_parameters(query='', tag='', plugin_id=''):
 def search_providers(library):
     result = []
     for plugin in Plugins(library).installed():
-        if not plugin['config'].get('enabled') or 'search' not in plugin['capabilities']:
+        if plugin['id'] == BANGUMI_ID or not plugin['config'].get('enabled') or 'search' not in plugin['capabilities']:
             continue
         filters = plugin.get('search_filters', ['name'])
         result.append({'id': plugin['id'], 'name': plugin['name'],

@@ -2,7 +2,7 @@
 import time
 from .core import check_cancelled, ImportCancelled
 from .plugins import Plugins
-from . import tmdb
+from . import bangumi, tmdb
 
 
 class SourceLookupError(Exception):
@@ -30,7 +30,7 @@ def resolve(library, work, primary, fallbacks=None, cancelled=None):
         candidates=[]
         try:
             search=source_search(work,identifier)
-            by_title=identifier==tmdb.ID
+            by_title=identifier in {tmdb.ID, bangumi.ID}
             candidates=manager.run(identifier,'search',**search,**({'cancelled':cancelled} if cancelled else {}))
             candidate=choose(work,candidates,by_title=by_title)
             if 'detail' in plugin['capabilities']:

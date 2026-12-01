@@ -100,9 +100,9 @@ def _providers(library, work, manager, plugin_ids):
 
 
 def _detail(library, work, manager, plugin, source, *, refresh=False, cancelled=None):
-    from . import tmdb
+    from . import bangumi, tmdb
     from .ingestion import choose, source_search, work_codes
-    by_title = plugin['id'] == tmdb.ID
+    by_title = plugin['id'] in {tmdb.ID, bangumi.ID}
     parameters={'cancelled':cancelled,**({'refresh':True} if refresh else {})}
     if by_title:
         parameters['kind'] = work['kind']

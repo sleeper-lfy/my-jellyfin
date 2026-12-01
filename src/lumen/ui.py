@@ -1554,12 +1554,13 @@ class Details(QWidget):
         return merge_catalog_work(self)
 
     def scrape(self):
-        from . import tmdb
+        from . import bangumi, tmdb
         known = {source['plugin'] for source in self.work['sources']}
         available = [p for p in Plugins(self.library).installed() if p['config'].get('enabled')
                      and (p['id'] in known or self.work['kind'] in p.get('media_kinds', ['movie','series','vr']))
                      and ('search' in p['capabilities'] or 'detail' in p['capabilities'])]
         setup_tmdb = self.work['kind'] in {'movie', 'series'} and not any(p['id'] == tmdb.ID for p in available)
+        setup_bangumi = self.work['kind'] == 'series' and not any(p['id'] == bangumi.ID for p in available)
         if not available and not setup_tmdb:
             QMessageBox.information(self, '刮削插件', '请先在设置 → 按需刮削引擎中安装并启用 Javinizer-Go，或启用支持搜索的站点插件。')
             return
@@ -1574,20 +1575,26 @@ class Details(QWidget):
             default=next((i for i,p in enumerate(available) if p['id']==preferred),default)
         names = [p['name'] for p in available]
         setup_label = '配置内置 TMDB…'
+        bangumi_setup_label = '配置 Bangumi…'
         if setup_tmdb:
             names.append(setup_label)
+        if setup_bangumi:
+            names.append(bangumi_setup_label)
         name, ok = QInputDialog.getItem(self, '刮削来源', '选择刮削来源', names, default, False)
         if not ok:
             return
         if setup_tmdb and name == setup_label:
             self.window.settings(tmdb.ID)
             return
+        if setup_bangumi and name == bangumi_setup_label:
+            self.window.settings(bangumi.ID)
+            return
         plugin = next(p for p in available if p['name'] == name)
         initial = self.work['title']
         if plugin.get('engine') == 'javinizer-go':
             from .javinizer import work_query
             initial = work_query(self.work)
-        elif plugin['id'] == tmdb.ID:
+        elif plugin['id'] in {tmdb.ID, bangumi.ID}:
             from .ingestion import title_for_search
             initial = title_for_search(self.work)
         text, ok = QInputDialog.getText(self, '匹配影片', plugin.get('input_hint', '输入关键词或完整详情页 URL'), text=initial)
@@ -1602,7 +1609,10 @@ class Details(QWidget):
             if self.window.detail_page is not self:
                 return
             if not results:
-                message = '所选来源未收录此番号，请核对番号或调整来源顺序。' if plugin.get('engine') else '未找到候选，请手动指定详情页'
+                if plugin['id'] == bangumi.ID:
+                    message = 'Bangumi 未返回候选，请核对片名及账号访问权限，或直接粘贴条目链接。'
+                else:
+                    message = '所选来源未收录此番号，请核对番号或调整来源顺序。' if plugin.get('engine') else '未找到候选，请手动指定详情页'
                 self.library.task(__import__('uuid').uuid4().hex, 'match', 'pending', {'work_id': self.work_id, 'plugin': plugin['id']}, error=message)
                 QMessageBox.information(self.window, '待处理', message + '\n已记录到任务列表。')
                 return

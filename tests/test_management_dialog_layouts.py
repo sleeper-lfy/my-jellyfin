@@ -19,7 +19,7 @@ def test_settings_uses_fixed_footer_and_switches_for_the_existing_pages(qapp, tm
         dialog.show()
         qapp.processEvents()
         navigation = dialog.navigation
-        assert navigation.pages.count() == 9
+        assert navigation.pages.count() == 10
         assert navigation.group.checkedButton().text() == '启动与后台'
         assert len(dialog.findChildren(QLabel, 'shortcutBadge')) == 4
         assert dialog.findChild(QPushButton, 'managementClose').toolTip() == '关闭窗口'
@@ -29,7 +29,7 @@ def test_settings_uses_fixed_footer_and_switches_for_the_existing_pages(qapp, tm
         assert '双击快捷方式' in startup.silent_status.text()
         assert startup.silent_status.font().pixelSize() == tokens.AUXILIARY
         assert startup.silent_status.font().weight() == QFont.Weight.Normal
-        for index in range(9):
+        for index in range(navigation.pages.count()):
             navigation.setCurrentIndex(index)
             qapp.processEvents()
             current = navigation.pages.currentWidget()

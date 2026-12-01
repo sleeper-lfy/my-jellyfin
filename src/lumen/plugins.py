@@ -10,7 +10,7 @@ import time
 from urllib.parse import urljoin, urlparse
 import httpx
 from .core import identity, now, check_cancelled, ImportCancelled, media_process
-from . import tmdb
+from . import bangumi, tmdb
 
 CAPABILITIES = {'search', 'detail', 'discover', 'actors'}
 
@@ -123,6 +123,8 @@ class Plugins:
             raise ValueError('javinizer-go 是应用内置引擎的保留 ID，不能安装为脚本插件')
         if manifest.get('id') == tmdb.ID:
             raise ValueError('TMDB 是应用内置来源，请在“设置 → 影视刮削”配置')
+        if manifest.get('id') == bangumi.ID:
+            raise ValueError('Bangumi 是应用内置来源，请在“设置 → Bangumi”配置')
         import re
         if not re.fullmatch(r'[a-z][a-z0-9-]{1,50}', manifest['id']):
             raise ValueError('无效插件 ID')
@@ -147,7 +149,7 @@ class Plugins:
         result = []
         for path in sorted(self.root.glob('*/manifest.json')):
             manifest = json.loads(path.read_text(encoding='utf-8'))
-            if manifest['id'] == tmdb.ID:
+            if manifest['id'] in {tmdb.ID, bangumi.ID}:
                 continue
             manifest['config'] = self.library.setting('plugin:' + manifest['id'], {})
             if manifest['id'] == 'javsp-local':
@@ -168,6 +170,9 @@ class Plugins:
             manifest = json.loads((folder / 'manifest.json').read_text(encoding='utf-8'))
             manifest['config'] = {'enabled': bool(config.get('enabled')), 'base_url': manifest['base_url']}
             result.append(manifest)
+        animation = bangumi.provider(self.library)
+        if animation:
+            result.append(animation)
         return sorted(result, key=lambda p: p['config'].get('priority', 100))
 
     def configure(self, plugin_id, config):
@@ -253,6 +258,8 @@ class Plugins:
         return manifest
 
     def uninstall(self, plugin_id):
+        if plugin_id == bangumi.ID:
+            raise ValueError('Bangumi 随应用提供，可在“设置 → Bangumi”停用')
         if plugin_id == tmdb.ID:
             raise ValueError('TMDB 随应用提供，可在“设置 → 影视刮削”停用')
         if plugin_id == 'javinizer-go':
@@ -299,6 +306,10 @@ class Plugins:
             from .plugin_access import origin
             if origin(url) not in {tmdb.API_ORIGIN, tmdb.IMAGE_ORIGIN}:
                 raise ValueError('TMDB 请求必须使用官方 HTTPS 地址')
+        if plugin.get('id') == bangumi.ID:
+            from .plugin_access import origin
+            if origin(url) not in {bangumi.API_ORIGIN, bangumi.IMAGE_ORIGIN}:
+                raise ValueError('Bangumi 请求必须使用官方 HTTPS 地址')
 
     @staticmethod
     def _curl_binary():
@@ -334,6 +345,12 @@ class Plugins:
         if plugin.get('id') == tmdb.ID:
             token = tmdb.settings(self.library).get('token')
             if token and origin(url) == tmdb.API_ORIGIN:
+                defaults.update(Authorization='Bearer ' + token, Accept='application/json')
+            return defaults
+        if plugin.get('id') == bangumi.ID:
+            defaults['User-Agent'] = bangumi.USER_AGENT
+            token = bangumi.settings(self.library).get('token')
+            if token and origin(url) == bangumi.API_ORIGIN:
                 defaults.update(Authorization='Bearer ' + token, Accept='application/json')
             return defaults
         headers=request_headers(self.library,plugin,url,defaults)
@@ -395,7 +412,15 @@ class Plugins:
                     return bytes(data), response.headers.get('content-type', '')
         raise ValueError('重定向次数过多（最多 3 次）')
 
-    def _fetch_httpx_cancellable(self,plugin,url,proxy,maximum):
+    def fetch_bangumi(self, plugin, url, body):
+        from .plugin_access import origin
+        if plugin.get('id') != bangumi.ID or origin(url) != bangumi.API_ORIGIN:
+            raise ValueError('Bangumi API 请求地址无效')
+        data, _ = self._fetch_httpx_cancellable(plugin, url, self.library.setting('proxy', ''), 4_000_000,
+                                                json_body=body, follow_redirects=False)
+        return data
+
+    def _fetch_httpx_cancellable(self,plugin,url,proxy,maximum,*,json_body=None,follow_redirects=True):
         import asyncio
         from .plugin_access import check_response
         async def fetch():
@@ -403,8 +428,12 @@ class Plugins:
             async with httpx.AsyncClient(proxy=proxy or None,trust_env=False,timeout=20,follow_redirects=False) as client:
                 for redirects in range(4):
                     self._approved_url(plugin,current)
-                    async with client.stream('GET',current,headers=self._request_headers(plugin,current)) as response:
+                    options = {'json': json_body} if json_body is not None else {}
+                    method = 'POST' if json_body is not None else 'GET'
+                    async with client.stream(method,current,headers=self._request_headers(plugin,current),**options) as response:
                         if response.status_code in {301,302,303,307,308}:
+                            if not follow_redirects:
+                                raise ValueError('Bangumi API 返回了未预期的跳转')
                             location=response.headers.get('location','')
                             if not location:raise ValueError('重定向缺少目标地址')
                             if redirects>=3:raise ValueError('重定向次数过多（最多 3 次）')
@@ -505,6 +534,12 @@ class Plugins:
         self.library.task(task_id, 'scrape', 'running', payload)
         try:
             check_cancelled(cancelled)
+            if plugin_id == bangumi.ID:
+                result = bangumi.run(self, plugin, operation, parameters)
+                for item in result:
+                    validate_metadata(item)
+                self.library.task(task_id, 'scrape', 'done', payload, {'count': len(result)})
+                return result
             if plugin_id == 'javinizer-go' and plugin.get('engine') == plugin_id:
                 if parameters.get('tag'):
                     raise ValueError('番号引擎不支持站点标签搜索')

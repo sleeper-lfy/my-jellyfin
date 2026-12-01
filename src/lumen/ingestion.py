@@ -8,7 +8,7 @@ import unicodedata
 from pathlib import Path
 from .core import check_cancelled, ImportCancelled
 from .plugins import Plugins
-from . import tmdb
+from . import bangumi, tmdb
 from .files import plan_move, execute_move
 from .media_libraries import BUILTIN_SCOPE
 
@@ -47,7 +47,7 @@ def work_codes(work):
 
 
 def source_search(work, plugin_id):
-    if plugin_id == tmdb.ID:
+    if plugin_id in {tmdb.ID, bangumi.ID}:
         return {'query': title_for_search(work), 'kind': work['kind']}
     identifiers = work_codes(work)
     if len(identifiers) > 1:
