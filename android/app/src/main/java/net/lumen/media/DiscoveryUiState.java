@@ -31,11 +31,11 @@ public final class DiscoveryUiState {
     }
     public static final class Work {
         public final long id;
-        public final String title,cover,year,kind;
+        public final String title,cover,releaseLabel,kind;
         public final Double communityRating;
         public final Integer rating;
         public final boolean favorite,pending;
-        public Work(JSONObject value,boolean pending){id=value.optLong("id");title=value.optString("title");cover=value.isNull("cover")?"":value.optString("cover");year=value.isNull("year")?"":value.optString("year");kind=value.optString("kind");communityRating=value.isNull("community_rating")?null:value.optDouble("community_rating");rating=value.isNull("rating")?null:value.optInt("rating");favorite=value.optInt("favorite")==1;this.pending=pending;}
+        public Work(JSONObject value,boolean pending){id=value.optLong("id");title=value.optString("title");cover=value.isNull("cover")?"":value.optString("cover");releaseLabel=MediaDates.label(value);kind=value.optString("kind");communityRating=value.isNull("community_rating")?null:value.optDouble("community_rating");rating=value.isNull("rating")?null:value.optInt("rating");favorite=value.optInt("favorite")==1;this.pending=pending;}
     }
     public static final class Chip {
         public final String id,value,label;

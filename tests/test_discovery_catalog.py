@@ -38,6 +38,19 @@ def test_discovery_sort_scores_dates_nulls_and_equal_values_consistent(library):
     with pytest.raises(ValueError):query_discovery(library,{'sort':'invalid'})
 
 
+def test_discovery_and_lan_share_release_day_sorting(lan, library):
+    client, _, _, _ = lan
+    year_only = discovered(library, 'Year only', year=2026, date='2026-12-01')
+    november = discovered(library, 'November', year=2026, date='2026-01-02')
+    january = discovered(library, 'January', year=2026, date='2026-12-02')
+    library.edit_metadata(november, {'released': '2026-11-27'}, [])
+    library.edit_metadata(january, {'released': '2026-01-03'}, [])
+
+    assert [work['id'] for work in query_discovery(library, {'sort': 'year'})] == [november, january, year_only]
+    result = client.get('/api/discover?sort=year&direction=asc&offset=1&limit=2').json()
+    assert [work['id'] for work in result['items']] == [november, year_only]
+
+
 def test_exact_online_hits_allow_safe_local_matches_and_empty_hits_do_not_show_entire_catalog(library):
     local=add_work(library,'Local safe match')
     remote=discovered(library,'Remote match',tags=['Tag'])

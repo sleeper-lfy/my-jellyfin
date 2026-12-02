@@ -141,7 +141,7 @@ private fun discoveryMetadata(work: DiscoveryUiState.Work): String {
         "other" -> stringResource(R.string.discovery_kind_other)
         else -> ""
     }
-    return listOf(work.year, kind).filter { it.isNotEmpty() }
+    return listOf(work.releaseLabel, kind).filter { it.isNotEmpty() }
         .joinToString(stringResource(R.string.discovery_metadata_separator))
 }
 

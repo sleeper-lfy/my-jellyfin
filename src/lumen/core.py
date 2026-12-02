@@ -932,8 +932,10 @@ class Library(CatalogActions):
         if sort_key not in sorts:
             raise ValueError('无效排序字段')
         expression = sorts[sort_key]
-        direction = 'DESC' if f.get('descending', True) else 'ASC'
-        order = f' ORDER BY ({expression} IS NULL), {expression} {direction}, id ASC'
+        descending = f.get('descending', True)
+        direction = 'DESC' if descending else 'ASC'
+        # Release sorting uses the same parsed date keys as the discovery catalog.
+        order = '' if sort_key == 'year' else f' ORDER BY ({expression} IS NULL), {expression} {direction}, id ASC'
         where = 'SELECT * FROM works WHERE ' + ' AND '.join(clauses)
         from .media_libraries import scoped_files
         prefix, scope_args = scoped_files(self, f.get('media_library_id'))
@@ -969,6 +971,8 @@ class Library(CatalogActions):
             item['watch_state'] = watch_state(item['files'])
             item['watched'] = watches.get(item['id'], 0)
             items.append(item)
+        if sort_key == 'year':
+            items = sort_items(items, sort_key, descending)
         return items[offset:offset + limit if limit is not None else None]
 
     def filter_options(self, kinds=None, local=True, media_library_id=None):

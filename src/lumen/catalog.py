@@ -2,6 +2,7 @@
 import json
 import time
 from pathlib import Path
+from .media_date import release_order_key
 
 SORTS = {'added','title','year','rating','duration'}
 
@@ -14,6 +15,8 @@ def watch_state(files):
 
 def sort_items(items, field='added', descending=True):
     if field not in SORTS: raise ValueError('无效排序字段')
+    if field == 'year':
+        return sorted(items, key=lambda work: release_order_key(work, descending))
     def value(w):
         if field == 'duration': return sum(f['duration'] for f in w['files'])
         if field == 'title': return w['title'].casefold()

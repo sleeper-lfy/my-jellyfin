@@ -65,7 +65,7 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
     String sortField="added",watchFilter="",savedList="";
     private boolean sortDescending=true;
     private static final String[] DISCOVERY_SORT_KEYS={"discovered","site_added","title","year","community_rating"};
-    private static final String[] DISCOVERY_SORT_NAMES={"首次发现","网站收录时间","影片名称","发行年份","来源评分"};
+    private static final String[] DISCOVERY_SORT_NAMES={"首次发现","网站收录时间","影片名称","上映 / 首播日期","来源评分"};
     String discoverySort="discovered";
     boolean discoveryDescending=true;
     boolean discoveryOnline=false,discoveryProvidersLoaded=false;
@@ -623,9 +623,9 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
                 title.setPadding(0,dp(8),0,0);
                 title.setEllipsize(android.text.TextUtils.TruncateAt.END);
                 card.addView(title);
-                String year=work.optInt("year")>0?work.optString("year"):"";
+                String release=MediaDates.label(work);
                 String score=work.isNull("community_rating")?"":String.format(java.util.Locale.ROOT,"★ %.1f",work.optDouble("community_rating"));
-                String details=year.isEmpty()?score:score.isEmpty()?year:year+" · "+score;
+                String details=release.isEmpty()?score:score.isEmpty()?release:release+" · "+score;
                 if(!details.isEmpty()){
                     TextView meta=text(details,12,MUTED);
                     meta.setMaxLines(1);
@@ -768,14 +768,15 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
         if(duration<=0&&files.length()==1)duration=totalDuration;
         String category=work.optString("kind").equals("series")?"电视剧":work.optString("kind").equals("vr")?"VR 电影":work.optString("kind").equals("fans")?"Fans视频":work.optString("kind").equals("movie")?"电影":"视频";
         java.util.ArrayList<String> metadata=new java.util.ArrayList<>();
-        if(work.optInt("year")>0)metadata.add(work.optString("year"));
+        String release=MediaDates.label(work);
+        if(!release.isEmpty())metadata.add(release);
         metadata.add(category);
         if(totalDuration>0)metadata.add(getString(R.string.mobile_detail_compact_minutes,(int)(totalDuration/60)));
         if(!work.isNull("community_rating"))metadata.add(String.format(java.util.Locale.ROOT,"★%.1f",work.optDouble("community_rating")));
         TextView facts=text(android.text.TextUtils.join(" · ",metadata),12,net.lumen.media.ui.theme.NativeActionTokens.onSurfaceVariant(true));
         facts.setTag("detailMetadata");
         facts.setPadding(0,dp(8),0,0);
-        facts.setMaxLines(1);
+        facts.setMaxLines(2);
         facts.setEllipsize(android.text.TextUtils.TruncateAt.END);
         facts.setTooltipText(facts.getText());
         info.addView(facts);
@@ -1115,7 +1116,7 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
         if(discovery){
             if(discoveryCoordinator!=null)discoveryCoordinator.onSelectSort(discoverySort);return;
         }
-        showDialog(new AlertDialog.Builder(this).setTitle("排序").setItems(new String[]{"入库时间","名称","年份","个人评分","时长","切换升序 / 降序"},(d,index)->{
+        showDialog(new AlertDialog.Builder(this).setTitle("排序").setItems(new String[]{"入库时间","名称","上映 / 首播日期","个人评分","时长","切换升序 / 降序"},(d,index)->{
             if(index==5)sortDescending=!sortDescending;else sortField=new String[]{"added","title","year","rating","duration"}[index];
             getSharedPreferences("catalog",0).edit().putString("sort",sortField).putBoolean("descending",sortDescending).apply();showLibrary();
         }));

@@ -18,6 +18,7 @@ import threading
 import time
 import uuid
 from .core import Library, now
+from .media_date import release_day
 from .media_libraries import BUILTIN_SCOPE, scoped_files
 
 
@@ -104,6 +105,7 @@ def public_resume(library, work, resume):
 
 def public_work(work, detail=False, *, library=None):
     result = {key: work[key] for key in ['id','kind','title','year','rating','favorite','watchlist','disliked','liked','added']}
+    result['release_date'] = release_day(work)
     cover_route = f"/api/works/{work['id']}/cover"
     remote = work['sources'] and isinstance(work['metadata'].get('poster'), str) and work['metadata']['poster'] and 'poster' not in work['locked']
     result.update(cover=cover_route if work['thumbnail'] or remote else None,

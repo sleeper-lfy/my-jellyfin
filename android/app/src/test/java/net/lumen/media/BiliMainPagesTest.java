@@ -83,7 +83,12 @@ public class BiliMainPagesTest {
                 }catch(Exception error){throw new RuntimeException(error);}
             }});server.start();
         }
-        private static JSONObject work(int id)throws Exception{String[] titles={"海岸纪行","星夜环游","雪山之上","深空回响"},covers={"coast","stars","snow","signal"};return new JSONObject().put("id",id).put("title",titles[id-7]).put("kind",id==8?"vr":"movie").put("year",id==8?2024:2025).put("cover","/api/poster-"+covers[id-7]).put("favorite",id==8?1:0).put("watchlist",0).put("rating",8).put("community_rating",id==8?8.4:8.1).put("file_count",1);}
+        private static JSONObject work(int id)throws Exception{
+            String[] titles={"海岸纪行","星夜环游","雪山之上","深空回响"},covers={"coast","stars","snow","signal"};
+            JSONObject item=new JSONObject().put("id",id).put("title",titles[id-7]).put("kind",id==8?"vr":"movie").put("year",id==8?2024:2025).put("cover","/api/poster-"+covers[id-7]).put("favorite",id==8?1:0).put("watchlist",0).put("rating",8).put("community_rating",id==8?8.4:8.1).put("file_count",1);
+            if(id==7)item.put("release_date","2025-11-27");
+            return item;
+        }
         private static MockResponse json(JSONObject body){return new MockResponse().setHeader("Content-Type","application/json").setBody(body.toString());}
         private static okio.Buffer picture(int width,int height,int color){Bitmap bitmap=Bitmap.createBitmap(width,height,Bitmap.Config.ARGB_8888);Canvas canvas=new Canvas(bitmap);Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);paint.setShader(new LinearGradient(0,0,width,height,color,0xff14273a,Shader.TileMode.CLAMP));canvas.drawRect(0,0,width,height,paint);paint.setShader(null);paint.setColor(0xffd9e7e1);canvas.drawCircle(width*.72f,height*.2f,width*.15f,paint);paint.setColor(0xff41665d);Path mountain=new Path();mountain.moveTo(0,height*.8f);mountain.lineTo(width*.45f,height*.3f);mountain.lineTo(width,height*.9f);mountain.lineTo(width,height);mountain.lineTo(0,height);mountain.close();canvas.drawPath(mountain,paint);paint.setColor(0xff98c9c6);canvas.drawRect(0,height*.85f,width,height,paint);okio.Buffer bytes=new okio.Buffer();bitmap.compress(Bitmap.CompressFormat.PNG,100,bytes.outputStream());bitmap.recycle();return bytes;}
         Api api()throws Exception{return new Api(new Connection(server.url("/").toString(),TOKEN));}
@@ -122,8 +127,9 @@ public class BiliMainPagesTest {
             assertTrue(androidx.core.graphics.ColorUtils.calculateContrast(play.getCurrentTextColor(),
                 play.getBackgroundTintList().getColorForState(play.getDrawableState(),0))>=4.5);
             TextView facts=detail.findViewWithTag("detailMetadata");
-            assertEquals(1,facts.getLineCount());
-            assertEquals(0,facts.getLayout().getEllipsisCount(0));
+            assertTrue(facts.getLineCount()<=2);
+            for(int line=0;line<facts.getLineCount();line++)assertEquals(0,facts.getLayout().getEllipsisCount(line));
+            assertTrue(facts.getText().toString().contains("2025-11-27"));
             assertTrue(facts.getText().toString().contains("★8.1"));
             assertEquals("已看 38 分钟 · 剩余 70 分钟",value(detail,"detailResumeInfo"));
             if(width==360){

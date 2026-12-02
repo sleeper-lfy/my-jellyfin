@@ -59,6 +59,17 @@ def test_discovery_is_authenticated_and_includes_unimported_source_metadata(lan,
     assert client.get('/api/discover?q=nomatch').json()['total']==0
 
 
+def test_release_date_is_exposed_on_cards_and_details_without_replacing_year(lan, library):
+    client, _, _, _ = lan
+    card, = client.get('/api/works').json()['items']
+    assert card['year'] == 2024 and card['release_date'] is None
+    library.edit_metadata(card['id'], {'released': '2024-02-29'}, [])
+    card, = client.get('/api/works').json()['items']
+    detail = client.get(f"/api/works/{card['id']}").json()
+    assert card['release_date'] == detail['release_date'] == '2024-02-29'
+    assert card['year'] == detail['year'] == 2024
+
+
 def test_video_ranges_and_subtitles(lan):
     client, _, source, _ = lan
     work = client.get('/api/works').json()['items'][0]

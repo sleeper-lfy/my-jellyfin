@@ -17,7 +17,7 @@
     <string name="discovery_sort_discovered">首次发现</string>
     <string name="discovery_sort_site_added">网站收录时间</string>
     <string name="discovery_sort_title">影片名称</string>
-    <string name="discovery_sort_year">发行年份</string>
+    <string name="discovery_sort_year">上映 / 首播日期</string>
     <string name="discovery_sort_community_rating">来源评分</string>
     <string name="discovery_sort_ascending">升序</string>
     <string name="discovery_sort_descending">降序</string>

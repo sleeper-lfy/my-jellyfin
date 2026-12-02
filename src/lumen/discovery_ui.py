@@ -36,7 +36,7 @@ class DiscoveryPanel(QFrame):
         self.mode_label=QLabel('当前：已发现资料');self.mode_label.setObjectName('subtitle');actions.addWidget(self.mode_label)
         self.sort=QComboBox();self.sort.setObjectName('discoverySort')
         self.sort.setAccessibleName('排序字段')
-        for caption,key in [('首次发现时间','discovered'),('网站收录时间','site_added'),('名称','title'),('年份','year'),('来源评分','community_rating')]:self.sort.addItem(caption,key)
+        for caption,key in [('首次发现时间','discovered'),('网站收录时间','site_added'),('名称','title'),('上映 / 首播日期','year'),('来源评分','community_rating')]:self.sort.addItem(caption,key)
         self.sort.setCurrentIndex(max(0,self.sort.findData(window.library.setting('discovery_sort','discovered'))))
         self.descending=bool(window.library.setting('discovery_descending',True))
         self.direction=QPushButton();self.direction.setObjectName('discoveryDirection');self.update_direction()

@@ -1,7 +1,7 @@
 import copy
 import pytest
 from PySide6.QtCore import QTimer
-from PySide6.QtWidgets import QDialog,QDialogButtonBox,QLineEdit,QPushButton,QPlainTextEdit,QInputDialog
+from PySide6.QtWidgets import QCheckBox,QDialog,QDialogButtonBox,QLabel,QLineEdit,QPushButton,QPlainTextEdit,QInputDialog
 from lumen.ui import MainWindow
 from lumen.metadata_ui import MetadataEditor,MetadataList
 from lumen.metadata_edit import snapshot,save_lists
@@ -111,3 +111,33 @@ def test_general_metadata_dialog_uses_same_list_editors(qapp,tmp_path):
         QTimer.singleShot(0,inspect);window.detail_page.edit()
         assert {editor.field for editor in found}=={'tags','actors'}
     finally:window.close()
+
+
+def test_release_date_can_be_edited_and_appears_in_the_media_card_and_details(qapp, tmp_path):
+    window = MainWindow(tmp_path / 'date-data')
+    try:
+        identifier = add(window.library, tmp_path, 'Media date')
+        window.library.edit_metadata(identifier, {'year': 2025}, ['year', 'overview'])
+        window.open_details(identifier, fetch=False)
+        detail = window.detail_page
+        initial = []
+
+        def save_date():
+            dialog = next(child for child in detail.findChildren(QDialog) if child.isVisible())
+            field = dialog.findChild(QLineEdit, 'mediaReleaseDate')
+            lock = next(box for box in dialog.findChildren(QCheckBox) if box.text() == '日期')
+            initial.extend((field.text(), lock.isChecked()))
+            field.setText('2026-11-27')
+            next(button for button in dialog.findChildren(QPushButton) if button.text() == '保存资料').click()
+
+        QTimer.singleShot(0, save_date)
+        detail.edit()
+        assert initial == ['2025', True]
+        saved = window.library.work(identifier)
+        assert saved['year'] == 2026 and saved['metadata']['released'] == '2026-11-27'
+        assert {'year', 'released', 'overview'} <= set(saved['locked'])
+        assert window.card_data(saved)['_release_label'] == '2026-11-27'
+        window.open_details(identifier, fetch=False)
+        assert any('2026-11-27' in label.text() for label in window.detail_page.hero_text.findChildren(QLabel))
+    finally:
+        window.close()

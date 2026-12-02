@@ -23,6 +23,7 @@ from .files import plan_move, execute_move
 from .import_ui import accept_path_drop
 from .player import Player
 from .presentation import rating_text
+from .media_date import release_fields, release_label
 from .theme import STYLE
 from .components import ActionButton,FlowLayout,chip,icon,ElidedLabel,motion_allowed
 from .catalog_widgets import (
@@ -524,7 +525,7 @@ class PosterDelegate(QStyledItemDelegate):
                          painter.fontMetrics().elidedText(title, Qt.TextElideMode.ElideRight, title_bounds.width()))
         painter.setFont(font)
         painter.setPen(QColor(theme_tokens.TEXT_SECONDARY if compact or view.score_in_title else theme_tokens.TEXT_TERTIARY))
-        subtitle = data.get('_subtitle') or str(data.get('year') or '')
+        subtitle = data.get('_subtitle') or data.get('_release_label') or release_label(data)
         caption.moveTop(caption.bottom() + 1)
         caption.setHeight(theme_tokens.AUXILIARY_LINE - theme_tokens.SPACE_4 if compact else theme_tokens.AUXILIARY_LINE)
         if source and compact:
@@ -875,7 +876,7 @@ class Details(QWidget):
         heading.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse | Qt.TextInteractionFlag.TextSelectableByKeyboard)
         heading.setFocusPolicy(Qt.FocusPolicy.StrongFocus);info.addWidget(heading)
         facts=[]
-        if w['kind']!='fans':facts.append(str(w['year'] or '年份待补充'))
+        if w['kind']!='fans':facts.append(release_label(w) or '日期待补充')
         facts.append('Fans · 作者文件夹' if w['kind']=='fans' else KINDS[w['kind']])
         duration=sum(file['duration'] for file in w['files']) if w['kind']=='fans' else max((file['duration'] for file in w['files']),default=0)
         if w['kind']=='fans':facts.append(f"{len(w['files'])} 个视频")
@@ -1100,8 +1101,6 @@ class Details(QWidget):
             control.setProperty('detailSourceLink', True)
             control.setToolTip(f"默认使用无痕 / 隐私窗口\n{source['url']}\n元数据更新：{source['updated']}\n站点收录：{source['site_added'] or '未知'}")
             sources.body.addWidget(control, alignment=Qt.AlignmentFlag.AlignLeft)
-        if w['metadata'].get('released'):
-            sources.body.addWidget(label('上映 / 首播 · '+str(w['metadata']['released']), 'detailSecondaryText'))
         if w['discovered']:
             sources.body.addWidget(label('首次发现：' + w['discovered'], 'detailSecondaryText'))
         if not sources.body.count():
@@ -1507,12 +1506,13 @@ class Details(QWidget):
         title = QLineEdit(self.work['title'])
         layout.addWidget(label('影片名称'))
         layout.addWidget(title)
-        year = QSpinBox()
-        year.setRange(0, 2100)
-        year.setSpecialValueText('未知')
-        year.setValue(self.work['year'] or 0)
-        layout.addWidget(label('年份'))
-        layout.addWidget(year)
+        initial_release = release_label(self.work)
+        release = QLineEdit(initial_release)
+        release.setObjectName('mediaReleaseDate')
+        release.setAccessibleName('上映 / 首播日期')
+        release.setPlaceholderText('YYYY-MM-DD 或 YYYY')
+        layout.addWidget(label('上映 / 首播日期'))
+        layout.addWidget(release)
         overview = QPlainTextEdit(self.work['metadata'].get('overview', ''))
         overview.setMaximumHeight(120)
         layout.addWidget(label('简介'));layout.addWidget(overview)
@@ -1522,9 +1522,12 @@ class Details(QWidget):
         actors=MetadataList('actors',original.get('actors',[]));lists.addTab(actors,'演员')
         row = QHBoxLayout()
         locks = {}
-        for field in ['title', 'year', 'tags', 'overview', 'actors', 'poster']:
-            check = QCheckBox({'title':'名称','year':'年份','tags':'标签','overview':'简介','actors':'演员','poster':'海报'}[field])
-            check.setChecked(field in self.work['locked'])
+        original_locks = set(self.work['locked'])
+        date_fields = {'year', 'released'}
+        for field, caption in [('title', '名称'), ('released', '日期'), ('tags', '标签'),
+                               ('overview', '简介'), ('actors', '演员'), ('poster', '海报')]:
+            check = QCheckBox(caption)
+            check.setChecked(bool(original_locks & date_fields) if field == 'released' else field in original_locks)
             row.addWidget(check)
             locks[field] = check
         layout.addWidget(label('锁定字段'))
@@ -1538,9 +1541,17 @@ class Details(QWidget):
                     if value!=original.get(field,[]):locks[field].setChecked(True)
                 if not title.text().strip():
                     raise ValueError('名称不能为空')
-                self.library.edit_metadata(self.work_id, {'title': title.text().strip(), 'year': year.value() or None,
-                    'tags': tag_values, 'overview': overview.toPlainText(), 'actors': people},
-                    [k for k, c in locks.items() if c.isChecked()])
+                changes = {'title': title.text().strip(), 'tags': tag_values,
+                           'overview': overview.toPlainText(), 'actors': people}
+                date_changed = release.text().strip() != initial_release
+                if date_changed:
+                    changes.update(release_fields(release.text()))
+                selected_locks = original_locks.difference(locks, date_fields)
+                selected_locks.update(field for field, checkbox in locks.items() if field != 'released' and checkbox.isChecked())
+                if locks['released'].isChecked():
+                    prior_date_locks = original_locks & date_fields
+                    selected_locks.update(date_fields if date_changed or not prior_date_locks else prior_date_locks)
+                self.library.edit_metadata(self.work_id, changes, sorted(selected_locks))
                 dialog.accept()
                 self.accept()
                 self.window.refresh()
@@ -1935,7 +1946,7 @@ class MainWindow(QMainWindow):
         self.toolbar.addWidget(self.view_mode)
         self.catalog_sort=QComboBox()
         self.catalog_sort.setAccessibleName('排序字段')
-        for text,key in [('入库时间','added'),('名称','title'),('年份','year'),('个人评分','rating'),('时长','duration')]:self.catalog_sort.addItem(text,key)
+        for text,key in [('入库时间','added'),('名称','title'),('上映 / 首播日期','year'),('个人评分','rating'),('时长','duration')]:self.catalog_sort.addItem(text,key)
         self.catalog_sort.setCurrentIndex(max(0,self.catalog_sort.findData(self.library.setting('catalog_sort','added'))))
         self.catalog_sort.currentIndexChanged.connect(self.change_catalog_sort);self.toolbar.addWidget(self.catalog_sort)
         self.catalog_direction=QPushButton()
@@ -2494,6 +2505,7 @@ class MainWindow(QMainWindow):
 
     def card_data(self, data, landscape=False, *, cover_paths=None):
         record = {key:data[key] for key in ('id','kind','title','name','year','thumbnail','photo_cache','average','count','rated','favorite','watchlist','rating','_subtitle','_resume','reasons') if key in data}
+        record['_release_label'] = release_label(data)
         if 'work_ids' in data:record['work_ids']=[]
         record['files']=[{key:file[key] for key in ('id','work_id','path','digest','duration','position','completed','season','episode') if key in file} for file in data.get('files',[])]
         record['sources']=[{'rating':source.get('rating')} for source in data.get('sources',[])]

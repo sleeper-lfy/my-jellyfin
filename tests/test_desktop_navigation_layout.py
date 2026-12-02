@@ -350,7 +350,8 @@ def test_saved_list_restores_sort_controls_and_first_toggle_preserves_scope(qapp
     from PySide6.QtCore import QTimer
     from PySide6.QtWidgets import QListWidget
     window=MainWindow(tmp_path/'list-sort')
-    a=add_work(window.library,'Alpha',metadata={'tags':['keep']});b=add_work(window.library,'Bravo',metadata={'tags':['keep']})
+    a=add_work(window.library,'Alpha',metadata={'tags':['keep'],'released':'2024-11-27'})
+    b=add_work(window.library,'Bravo',metadata={'tags':['keep'],'released':'2024-01-03'})
     add_work(window.library,'Outside',metadata={'tags':['outside']})
     for identifier in (a,b):window.library.update_personal(identifier,favorite=True)
     saved={'kinds':['movie'],'tags_all':['keep'],'favorite':True,'sort':'title','descending':False}
@@ -368,6 +369,10 @@ def test_saved_list_restores_sort_controls_and_first_toggle_preserves_scope(qapp
         assert [item['id'] for item in window.current_items]==[b,a]
         assert window.catalog_direction.text()=='降序'
         window.catalog_sort.setCurrentIndex(window.catalog_sort.findData('year'));settle(qapp)
+        assert window.catalog_sort.currentText()=='上映 / 首播日期'
+        assert [item['id'] for item in window.current_items]==[a,b]
+        window.flip_catalog_sort();settle(qapp)
+        assert [item['id'] for item in window.current_items]==[b,a]
         assert window.filters['tags_all']==['keep'] and window.filters['favorite']
         window.shuffle();assert set(window.library.setting('queue')['ids'])=={a,b} and played
         assert json.loads(window.library.db.execute('SELECT filters FROM lists').fetchone()[0])==saved

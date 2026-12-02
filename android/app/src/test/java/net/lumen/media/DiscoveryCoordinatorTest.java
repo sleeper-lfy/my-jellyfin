@@ -17,6 +17,15 @@ import static org.junit.Assert.*;
 
 @RunWith(RobolectricTestRunner.class) @Config(sdk=33)
 public class DiscoveryCoordinatorTest {
+    @Test public void releaseLabelUsesDayAndFallsBackToTheYearFromOlderServers()throws Exception{
+        JSONObject work=new JSONObject().put("year",2026);
+        assertEquals("2026",new DiscoveryUiState.Work(work,false).releaseLabel);
+        work.put("release_date","2026-11-27");
+        assertEquals("2026-11-27",new DiscoveryUiState.Work(work,false).releaseLabel);
+        work.put("release_date",JSONObject.NULL);
+        assertEquals("2026",new DiscoveryUiState.Work(work,false).releaseLabel);
+    }
+
     private void set(Object target,String name,Object value)throws Exception{Field f=target.getClass().getDeclaredField(name);f.setAccessible(true);f.set(target,value);}
     private Object get(Object target,String name)throws Exception{Field f=target.getClass().getDeclaredField(name);f.setAccessible(true);return f.get(target);}
     private Object call(Object target,String name)throws Exception{Method m=target.getClass().getDeclaredMethod(name);m.setAccessible(true);return m.invoke(target);}

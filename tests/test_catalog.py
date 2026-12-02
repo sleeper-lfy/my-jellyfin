@@ -13,6 +13,18 @@ def test_sort_full_result_before_pagination_and_nulls_last(library):
     with pytest.raises(ValueError):library.query({'sort':'title; DROP TABLE works'})
 
 
+def test_release_sort_uses_days_and_keeps_year_only_items_last_within_each_year(library):
+    year_only = add_work(library, 'Year only', year=2026)
+    november = add_work(library, 'November', year=2026, metadata={'released': '2026-11-27'})
+    january = add_work(library, 'January', year=None, metadata={'released': '2026-01-03'})
+    older = add_work(library, 'Older', year=2025)
+    unknown = add_work(library, 'Unknown', year=None, metadata={'released': 'not-a-date'})
+    assert [row['id'] for row in library.query({'sort': 'year'})] == [november, january, year_only, older, unknown]
+    ascending = {'sort': 'year', 'descending': False}
+    assert [row['id'] for row in library.query(ascending)] == [older, january, november, year_only, unknown]
+    assert [row['id'] for row in library.query(ascending, offset=1, limit=2)] == [january, november]
+
+
 def test_manual_status_does_not_fabricate_or_erase_history(library):
     w=add_work(library,'Status');f=library.work(w)['files'][0]
     with library.db:

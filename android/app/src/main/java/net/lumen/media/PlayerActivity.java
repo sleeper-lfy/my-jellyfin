@@ -752,7 +752,9 @@ public final class PlayerActivity extends Activity {
         if(externalPlayback){portraitTitle.setText(externalSource==null?"外部视频":externalSource.title());portraitMeta.setText("外部视频 · "+(externalSource!=null&&externalSource.isNetwork()?"网络直连播放":"本机独立播放"));return;}
         if(work==null)return;portraitTitle.setText(work.optString("title"));
         String kind=work.optString("kind"),category=kind.equals("series")?"剧集":kind.equals("vr")?"VR":kind.equals("fans")?"Fans 视频":kind.equals("other")?"其他视频":kind.equals("music")?"音乐":kind.equals("movie")?"电影":"视频";
-        StringBuilder metadata=new StringBuilder(category);int year=work.optInt("year");if(year>0)metadata.append(" · ").append(year);
+        StringBuilder metadata=new StringBuilder(category);
+        String release=MediaDates.label(work);
+        if(!release.isEmpty())metadata.append(" · ").append(release);
         if(file!=null){int pixelHeight=file.optInt("height");if(pixelHeight>0)metadata.append(" · ").append(pixelHeight).append('P');long bytes=file.optLong("size");if(bytes>0)metadata.append(String.format(java.util.Locale.ROOT," · %.1f GB",bytes/1073741824.0));if(kind.equals("series"))metadata.append(" · S").append(file.optInt("season")).append(" E").append(file.optInt("episode"));}
         portraitMeta.setText(metadata.toString());
     }
