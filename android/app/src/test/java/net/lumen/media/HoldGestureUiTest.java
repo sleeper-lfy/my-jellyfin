@@ -18,25 +18,48 @@ import org.robolectric.annotation.Implements;
 import org.robolectric.annotation.LooperMode;
 import org.robolectric.android.controller.ActivityController;
 import org.robolectric.shadow.api.Shadow;
+import org.videolan.libvlc.Media;
 import org.videolan.libvlc.MediaPlayer;
 import org.videolan.libvlc.interfaces.ILibVLC;
+import org.videolan.libvlc.interfaces.IMedia;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
 import static org.junit.Assert.*;
 
 @RunWith(RobolectricTestRunner.class)
-@Config(sdk=33,qualifiers="w393dp-h852dp-mdpi",shadows=HoldGestureUiTest.DecoderShadow.class,instrumentedPackages="org.videolan.libvlc")
+@Config(sdk=33,qualifiers="w393dp-h852dp-mdpi",shadows={HoldGestureUiTest.DecoderShadow.class,HoldGestureUiTest.MediaShadow.class},instrumentedPackages="org.videolan.libvlc")
 @LooperMode(LooperMode.Mode.PAUSED)
 public class HoldGestureUiTest {
     @Implements(value=MediaPlayer.class,isInAndroidSdk=false)
     public static class DecoderShadow {
         float speed=1.25f;boolean playing=true,rejectRestore;
+        final List<Float> rateWrites=new ArrayList<>();
+        MediaPlayer.EventListener listener;
         @Implementation protected void __constructor__(ILibVLC ignored){}
+        @Implementation protected void setMedia(IMedia media){}
+        @Implementation protected void setEventListener(MediaPlayer.EventListener next){listener=next;}
         @Implementation protected boolean isPlaying(){return playing;}
+        @Implementation protected boolean isSeekable(){return true;}
+        @Implementation protected long getTime(){return 0;}
+        @Implementation protected long getLength(){return 0;}
+        @Implementation protected IMedia.VideoTrack getCurrentVideoTrack(){return null;}
+        @Implementation protected boolean setSpuDelay(long delay){return true;}
         @Implementation protected float getRate(){return speed;}
-        @Implementation protected void setRate(float next){if(!rejectRestore||next!=1.25f)speed=next;}
+        @Implementation protected void setRate(float next){rateWrites.add(next);if(!rejectRestore||next!=1.25f)speed=next;}
         @Implementation protected void pause(){playing=false;}
+    }
+    @Implements(value=Media.class,isInAndroidSdk=false)
+    public static class MediaShadow {
+        @Implementation protected void __constructor__(ILibVLC ignored,String path){}
+        @Implementation protected void setHWDecoderEnabled(boolean enabled,boolean force){}
+        @Implementation protected void addOption(String option){}
+    }
+    private static final class DecoderEvent extends MediaPlayer.Event {
+        DecoderEvent(int type){super(type);}
+        DecoderEvent(float buffering){super(Buffering,buffering);}
     }
     private Object get(Object target,String name)throws Exception{Field field=target.getClass().getDeclaredField(name);field.setAccessible(true);return field.get(target);}
     private void set(Object target,String name,Object value)throws Exception{Field field=target.getClass().getDeclaredField(name);field.setAccessible(true);field.set(target,value);}
@@ -57,6 +80,41 @@ public class HoldGestureUiTest {
                 long down=gesture(root,MotionEvent.ACTION_DOWN,android.os.SystemClock.uptimeMillis(),80,240);Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(399));assertEquals(1.25f,engine.speed,0);
                 Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(1));assertEquals(2f,engine.speed,0);assertTrue(((HoldSpeed)get(activity,"holdSpeed")).active());assertEquals(false,get(activity,"controlsVisible"));noSpeedPopup((View)get(activity,"overlay"));assertEquals(1.25f,activity.getSharedPreferences("player",0).getFloat("speed",0),0);
                 gesture(root,MotionEvent.ACTION_UP,down,80,240);assertEquals(1.25f,engine.speed,0);assertFalse(((HoldSpeed)get(activity,"holdSpeed")).active());assertEquals(true,get(activity,"controlsVisible"));
+            }finally{set(activity,"player",null);}
+        }
+    }
+    @Test public void bufferingAndRepeatedPlayingEventsDoNotChangeTheHeldRate()throws Exception{
+        try(ActivityController<PlayerActivity> lifecycle=Robolectric.buildActivity(PlayerActivity.class).create()){
+            PlayerActivity activity=lifecycle.get();FrameLayout root=build(activity);
+            activity.getSharedPreferences("player",0).edit().putFloat("speed",1.25f).apply();
+            MediaPlayer decoder=new MediaPlayer((ILibVLC)null);
+            DecoderShadow engine=Shadow.extract(decoder);
+            engine.speed=1f;
+            set(activity,"player",decoder);
+            set(activity,"started",true);
+            set(activity,"externalPlayback",true);
+            set(activity,"buffering",true);
+            try{
+                Method prepare=PlayerActivity.class.getDeclaredMethod("finishStartPlayback",Media.class,boolean.class);
+                prepare.setAccessible(true);
+                prepare.invoke(activity,new Media(null,"sample.mp4"),true);
+                assertEquals(List.of(1.25f),engine.rateWrites);
+                assertTrue((boolean)get(activity,"externalPlayWhenResumed"));
+                engine.listener.onEvent(new DecoderEvent(MediaPlayer.Event.Playing));
+
+                long down=gesture(root,MotionEvent.ACTION_DOWN,android.os.SystemClock.uptimeMillis(),80,240);
+                Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(400));
+                engine.listener.onEvent(new DecoderEvent(20f));
+                assertEquals(2f,engine.speed,0);
+                engine.listener.onEvent(new DecoderEvent(MediaPlayer.Event.Playing));
+                assertTrue(((HoldSpeed)get(activity,"holdSpeed")).active());
+                assertEquals(2f,engine.speed,0);
+
+                gesture(root,MotionEvent.ACTION_UP,down,80,240);
+                engine.listener.onEvent(new DecoderEvent(20f));
+                engine.listener.onEvent(new DecoderEvent(MediaPlayer.Event.Playing));
+                assertEquals(1.25f,engine.speed,0);
+                assertEquals(List.of(1.25f,2f,1.25f),engine.rateWrites);
             }finally{set(activity,"player",null);}
         }
     }

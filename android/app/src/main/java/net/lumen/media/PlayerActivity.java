@@ -981,7 +981,7 @@ public final class PlayerActivity extends Activity {
         cancelHoldSpeed();
         showDialog(new AlertDialog.Builder(this).setTitle("播放速度").setSingleChoiceItems(new String[]{"0.5×","0.75×","1×","1.25×","1.5×","1.75×","2×"},
             java.util.Arrays.binarySearch(new float[]{.5f,.75f,1f,1.25f,1.5f,1.75f,2f},getSharedPreferences("player",0).getFloat("speed",1)),(d,n)->{
-                float rate=new float[]{.5f,.75f,1f,1.25f,1.5f,1.75f,2f}[n];getSharedPreferences("player",0).edit().putFloat("speed",rate).apply();if(player!=null)player.setRate(rate);refreshQuickSpeed();d.dismiss();
+                float rate=new float[]{.5f,.75f,1f,1.25f,1.5f,1.75f,2f}[n];getSharedPreferences("player",0).edit().putFloat("speed",rate).apply();if(player!=null&&player.getRate()!=rate)player.setRate(rate);refreshQuickSpeed();d.dismiss();
             }).setNegativeButton("取消",null));
     }
     private void autoNextSettings(){
@@ -1144,6 +1144,9 @@ public final class PlayerActivity extends Activity {
             media.addOption(":start-time="+(resumeMs/1000.0));
             player.setMedia(media);if(!sourceOwnsMedia)media.release();
             final MediaPlayer current=player;
+            // Set the initial rate before VLC starts its audio clock. Playing also fires on resume.
+            float initialRate=getSharedPreferences("player",0).getFloat("speed",1f);
+            if(current.getRate()!=initialRate)current.setRate(initialRate);
             player.setEventListener(event->{
                 if(player!=current||!started)return;
                 // Native clock events can arrive much more often than the one-second UI heartbeat.
@@ -1163,10 +1166,10 @@ public final class PlayerActivity extends Activity {
                     updateVideoGeometry();scheduleHide();
                     current.setSpuDelay((long)(filePreferences.optDouble("subtitle_delay",0)*1_000_000));
                     if(pauseAfterStyleChange){pauseAfterStyleChange=false;current.pause();showControls(true);}
-                    current.setRate(getSharedPreferences("player",0).getFloat("speed",1f));
                     setPlaybackNotice(PlaybackDecoderPolicy.description(software?PlaybackDecoderPolicy.SOFTWARE:decoderMode),Notice.NONE);
                 }
                 if(event.type==MediaPlayer.Event.EncounteredError){
+                    cancelHoldSpeed();
                     if(!software){
                         handler.post(()->{if(player==current && started){restartDecoder(true);setPlaybackNotice("正在改用软件解码重试…",Notice.LOADING);}});
                     }else {buffering=true;tick(false,false);showFinalPlaybackError();}
@@ -1242,7 +1245,8 @@ public final class PlayerActivity extends Activity {
         seek.setEnabled(player.isSeekable());renderPlaybackState(player.isPlaying());
         time.setText(clock(position)+" / "+clock(duration));
         if(portraitControls&&!holdSpeed.active())transportControls.setVisibility(controlsVisible?View.VISIBLE:View.GONE);
-        if(buffering&&playbackNotice!=Notice.ERROR)cancelHoldSpeed();
+        // Buffering during a rate change can be transient. Only cancel a pending hold here.
+        if(buffering)handler.removeCallbacks(beginHoldSpeed);
         if(!swipeSeeking)gestureHint.setVisibility(View.GONE);
         refreshBufferingIndicator();
         if(controller!=null)controller.state(player.isPlaying(),buffering,position,duration,title.getText().toString());
