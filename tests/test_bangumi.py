@@ -40,8 +40,8 @@ def test_bangumi_uses_title_matches_and_official_detail(library, monkeypatch):
         if request.method == 'POST':
             assert request.url.path == '/v0/search/subjects'
             assert json.loads(request.content) == {'keyword': 'テスト作品', 'sort': 'match',
-                                                   'filter': {'type': [2], 'nsfw': True}}
-            return httpx.Response(200, json={'data': [SUBJECT, {**SUBJECT, 'id': 234, 'nsfw': False}]})
+                                                   'filter': {'type': [2]}}
+            return httpx.Response(200, json={'data': [SUBJECT, {**SUBJECT, 'id': 234, 'type': 1, 'nsfw': False}]})
         assert request.url.path == '/v0/subjects/123'
         return httpx.Response(200, json=SUBJECT)
 
@@ -53,6 +53,27 @@ def test_bangumi_uses_title_matches_and_official_detail(library, monkeypatch):
     assert candidate['aliases'] == ['テスト作品'] and candidate['title'] == '测试动画'
     assert candidate['episode_count'] == 2 and candidate['rating'] == 8.2
     assert candidate['external_ids'] == {'bangumi': '123'}
+
+
+def test_bangumi_finds_a_regular_anime_from_the_chinese_title(library, monkeypatch):
+    title = '为美好的世界献上祝福'
+    subject = {'id': 135275, 'type': 2, 'name': 'この素晴らしい世界に祝福を！',
+               'name_cn': title + '！', 'nsfw': False, 'date': '2016-01-13', 'total_episodes': 10}
+    bangumi.save_settings(library, TOKEN, True)
+
+    def handle(request):
+        if request.method == 'POST':
+            assert request.url.path == '/v0/search/subjects'
+            assert json.loads(request.content)['keyword'] == title
+            return httpx.Response(200, json={'data': [subject]})
+        assert request.url.path == '/v0/subjects/135275'
+        return httpx.Response(200, json=subject)
+
+    mock_api(monkeypatch, handle)
+    manager = Plugins(library)
+    candidate, = manager.run(bangumi.ID, 'search', query=title)
+    assert candidate['external_ids'] == {'bangumi': '135275'} and candidate['episode_count'] == 10
+    assert manager.run(bangumi.ID, 'detail', url=candidate['url']) == [candidate]
 
 
 def test_bangumi_detail_validates_url_and_reports_token_permission(library, monkeypatch):

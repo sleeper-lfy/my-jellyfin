@@ -21,8 +21,8 @@ class BangumiSettings(QWidget):
 
         self.enabled = Switch('启用 Bangumi')
         self.enabled.setChecked(bool(config.get('enabled')))
-        form.addRow(setting_row('启用 Bangumi', '关键词搜索使用 Bangumi 的 R18 条目筛选，结果取决于账号权限。', self.enabled))
-        form.addRow(action('打开 Bangumi 令牌管理', lambda: QDesktopServices.openUrl(QUrl('https://next.bangumi.tv/demo/access-token'))))
+        form.addRow(setting_row('启用 Bangumi', '支持关键词搜索动画。R18 条目的可见性由 Bangumi 账号权限决定。', self.enabled))
+        form.addRow(action('创建 Bangumi 个人访问令牌', lambda: QDesktopServices.openUrl(QUrl('https://next.bgm.tv/demo/access-token/create'))))
         form.addRow(text_label('令牌保存在本机数据库及其备份中，仅发送至 api.bgm.tv。'))
         self.status = text_label('')
         form.addRow(self.status)

@@ -85,7 +85,7 @@ def run(manager, plugin, operation, parameters):
         if not keyword or len(keyword) > 200:
             raise ValueError('请输入不超过 200 字的 Bangumi 片名。')
         url = API + '/v0/search/subjects?limit=15'
-        body = {'keyword': keyword, 'sort': 'match', 'filter': {'type': [2], 'nsfw': True}}
+        body = {'keyword': keyword, 'sort': 'match', 'filter': {'type': [2]}}
     data = json.loads(manager.fetch_bangumi(plugin, url, body))
     if explicit_id is not None:
         match = record(data)
@@ -95,5 +95,4 @@ def run(manager, plugin, operation, parameters):
     rows = data.get('data') if isinstance(data, dict) else None
     if not isinstance(rows, list):
         raise ValueError('Bangumi 未返回有效的搜索结果。')
-    return [mapped for row in rows[:15] if isinstance(row, dict) and row.get('nsfw') is True
-            and (mapped := record(row))]
+    return [mapped for row in rows[:15] if (mapped := record(row)) is not None]
