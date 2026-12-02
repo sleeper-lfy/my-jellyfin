@@ -35,4 +35,25 @@ public class PlaybackMeasurementsTest {
         measurements.progress(35250,true,2100);assertTrue(measurements.seeking());
         measurements.progress(10010,true,2200);measurements.progress(10260,true,2450);assertEquals(450,measurements.lastSeekMs);
     }
+    @Test public void rapidReleaseFinishesTheStartObservationAndKeepsTheRestoreSeparate(){
+        PlaybackMeasurements measurements=new PlaybackMeasurements();
+        measurements.progress(1000,true,100);
+        measurements.speedChanged(2,false,true,200);
+        measurements.buffering(true,230);
+        measurements.speedChanged(1.25f,true,true,240);
+        assertFalse(measurements.holdStart.pending);
+        assertEquals(-1,measurements.holdStart.progressMs);
+        assertEquals(1,measurements.holdStart.bufferingStarts);
+        assertEquals(10,measurements.holdStart.bufferedMs);
+        measurements.buffering(false,280);
+        measurements.progress(1000,true,300);
+        assertEquals(-1,measurements.holdRestore.progressMs);
+        measurements.progress(1120,true,350);
+        measurements.buffering(true,450);
+        measurements.buffering(false,480);
+        measurements.finishElapsedSpeedChange(2000);
+        assertEquals(110,measurements.holdRestore.progressMs);
+        assertEquals(1,measurements.holdRestore.bufferingStarts);
+        assertEquals(70,measurements.holdRestore.bufferedMs);
+    }
 }

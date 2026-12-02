@@ -2,7 +2,7 @@ package net.lumen.media;
 import org.junit.Test;
 import static org.junit.Assert.*;
 public class HoldSpeedTest {
-    static final class Fake implements HoldSpeed.Decoder {float value;boolean reject;int writes;Fake(float value){this.value=value;}public float rate(){return value;}public boolean rate(float next){writes++;if(reject)return false;value=next;return true;}}
+    static final class Fake implements HoldSpeed.Decoder {float value;boolean reject;int writes;Fake(float value){this.value=value;}public float rate(){return value;}public boolean rate(float next,boolean restoring){writes++;if(reject)return false;value=next;return true;}}
     @Test public void restoresTheActualSelectedRateAndCancelIsIdempotent(){
         for(float selected:new float[]{.75f,1,1.25f,1.5f}){HoldSpeed hold=new HoldSpeed();Fake decoder=new Fake(selected);assertTrue(hold.begin(decoder));assertEquals(2,decoder.value,0);assertTrue(hold.active());assertTrue(hold.end());assertEquals(selected,decoder.value,0);assertTrue(hold.end());assertEquals(2,decoder.writes);}
     }

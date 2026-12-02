@@ -33,6 +33,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 public final class PlayerActivity extends Activity {
+    private static final long BACKDROP_SAMPLE_INTERVAL_MS=400;
     private final ExecutorService network=Executors.newSingleThreadExecutor();
     private final Handler handler=new Handler(Looper.getMainLooper());
     private final AtomicBoolean pendingTick=new AtomicBoolean(false);
@@ -75,7 +76,7 @@ public final class PlayerActivity extends Activity {
     };
     private final Runnable sampleBackdrop=this::updateBackdrop;
     private LinearLayout topBar,bottomBar,vrBar,playbackRow,transportControls;
-    private boolean compactTransport=false,portraitControls=false,holdActivated=false,holdControlsVisible=true,vrToolbarFits=false;
+    private boolean compactTransport=false,portraitControls=false,holdActivated=false,vrToolbarFits=false;
     private int controlWidth=-1,controlHeight=-1;
     private float controlFont=-1;
     private LinearLayout personalRow,landscapePersonal,quickRow,portraitInfo,bottomActions,timelineRow;
@@ -87,8 +88,22 @@ public final class PlayerActivity extends Activity {
     private void beginTemporarySpeed(){
         if(player==null||!player.isPlaying()||this.buffering||vrEnabled||this.swipeCancelled||this.swipeSeeking||this.dragging||this.playbackDialogs>0)return;
         final MediaPlayer decoder=player;
-        if(holdSpeed.begin(new HoldSpeed.Decoder(){public float rate(){return decoder.getRate();}public boolean rate(float value){decoder.setRate(value);return Math.abs(decoder.getRate()-value)<.05f;}})){
-            holdActivated=true;holdControlsVisible=controlsVisible;showControls(false);
+        if(holdSpeed.begin(new HoldSpeed.Decoder(){
+            public float rate(){return decoder.getRate();}
+            public boolean rate(float value,boolean restoring){
+                long requestedAt=android.os.SystemClock.elapsedRealtime();
+                decoder.setRate(value);
+                boolean accepted=Math.abs(decoder.getRate()-value)<.05f;
+                measurements.speedChanged(value,restoring,accepted,requestedAt);
+                return accepted;
+            }
+        })){
+            holdActivated=true;
+            // Preserve control layout and suspend backdrop readback during the rate switch.
+            overlay.setVisibility(View.INVISIBLE);
+            handler.removeCallbacks(sampleBackdrop);
+            hideSeekPreview();
+            showVolume(false);
         }
     }
 
@@ -362,8 +377,8 @@ public final class PlayerActivity extends Activity {
         loadingIndicator.setContentDescription(getString(R.string.player_buffering));
         loadingIndicator.setTag("playerBuffering");
         loadingIndicator.setIndeterminate(true);
-        loadingIndicator.setVisibility(View.GONE);
-        overlay.addView(loadingIndicator,new FrameLayout.LayoutParams(dp(56),dp(56),Gravity.CENTER));
+        loadingIndicator.setVisibility(View.INVISIBLE);
+        root.addView(loadingIndicator,new FrameLayout.LayoutParams(dp(56),dp(56),Gravity.CENTER));
 
         seekPreview=new FrameLayout(this);
         seekPreview.setTag("playerSeekPreview");
@@ -468,7 +483,7 @@ public final class PlayerActivity extends Activity {
             playbackFeedback.animate().cancel();
             playbackFeedback.setVisibility(View.GONE);
         }
-        loadingIndicator.setVisibility(loading?View.VISIBLE:View.GONE);
+        loadingIndicator.setVisibility(loading?View.VISIBLE:View.INVISIBLE);
     }
     private void showPlaybackFeedback(boolean playing){
         if(playbackFeedback==null)return;
@@ -480,14 +495,14 @@ public final class PlayerActivity extends Activity {
         playbackFeedback.animate().alpha(1).setDuration(100).start();
         handler.postDelayed(endFeedback,400);
     }
-    private void queueBackdropSample(){
+    private void queueBackdropSample(long delayMs){
         handler.removeCallbacks(sampleBackdrop);
-        if(started&&controlsVisible&&!portraitControls)handler.post(sampleBackdrop);
+        if(started&&controlsVisible&&!portraitControls&&!holdSpeed.active())handler.postDelayed(sampleBackdrop,delayMs);
     }
     private void updateBackdrop(){
-        if(!started||!controlsVisible||portraitControls||player==null)return;
+        if(!started||!controlsVisible||portraitControls||holdSpeed.active()||player==null)return;
         backdrop.sample(usesGlVideo()?vrVideo:video,handler);
-        if(Boolean.TRUE.equals(chromePlaying))handler.postDelayed(sampleBackdrop,400);
+        if(Boolean.TRUE.equals(chromePlaying))handler.postDelayed(sampleBackdrop,BACKDROP_SAMPLE_INTERVAL_MS);
     }
     private void handleVideoTap(View view,MotionEvent event){
         long delta=event.getEventTime()-lastTapTime;
@@ -578,7 +593,15 @@ public final class PlayerActivity extends Activity {
         return true;
     }
     private void videoTap(){showControls(!controlsVisible);}
-    private void cancelHoldSpeed(){handler.removeCallbacks(beginHoldSpeed);boolean wasActive=holdSpeed.active();boolean restored=holdSpeed.end();if(wasActive){showControls(holdControlsVisible);if(!restored&&status!=null)setPlaybackNotice("恢复原速失败，请重新选择播放速度",Notice.WARNING);}}
+    private void cancelHoldSpeed(){
+        handler.removeCallbacks(beginHoldSpeed);
+        if(!holdSpeed.active())return;
+        boolean restored=holdSpeed.end();
+        overlay.setVisibility(View.VISIBLE);
+        scheduleHide();
+        queueBackdropSample(BACKDROP_SAMPLE_INTERVAL_MS);
+        if(!restored&&status!=null)setPlaybackNotice("恢复原速失败，请重新选择播放速度",Notice.WARNING);
+    }
     private void arrangePlayerControls(int width,int height){
         if(overlay==null||bottomBar==null||personalRow==null||timelineRow==null)return;
         int w=Math.max(1,width-overlay.getPaddingLeft()-overlay.getPaddingRight()),h=Math.max(1,height-overlay.getPaddingTop()-overlay.getPaddingBottom());float font=getResources().getConfiguration().fontScale;boolean portrait=h>w&&!vrEnabled;
@@ -637,7 +660,7 @@ public final class PlayerActivity extends Activity {
         int vrHeight=dp(large?104:64);vrToolbarFits=h>=bottomHeight+vrHeight+dp(68);for(int i=0;i<vrBar.getChildCount();i++)vrBar.getChildAt(i).setLayoutParams(new LinearLayout.LayoutParams(0,vrHeight,1));FrameLayout.LayoutParams vr=new FrameLayout.LayoutParams(Math.min(dp(430),Math.max(dp(280),w-dp(32))),vrHeight,Gravity.BOTTOM|Gravity.CENTER_HORIZONTAL);vr.bottomMargin=bottomHeight+dp(16);vrBar.setLayoutParams(vr);vrBar.setVisibility(vrEnabled&&controlsVisible&&vrToolbarFits?View.VISIBLE:View.GONE);
         time.setVisibility(View.VISIBLE);
         status.setVisibility(controlsVisible&&playbackNotice!=Notice.NONE?View.VISIBLE:View.GONE);
-        if(!portrait&&controlsVisible)queueBackdropSample();
+        if(!portrait&&controlsVisible)queueBackdropSample(0);
     }
     private void arrangeQuickActions(boolean portrait,boolean showQuickActions,int width,int height){
         int gap=dp(8);
@@ -813,7 +836,7 @@ public final class PlayerActivity extends Activity {
         if(status!=null)status.setVisibility(visible&&playbackNotice!=Notice.NONE?View.VISIBLE:View.GONE);
         if(visible){
             scheduleHide();
-            if(changed){refreshVolume();queueBackdropSample();}
+            if(changed){refreshVolume();queueBackdropSample(0);}
         }
         else {
             handler.removeCallbacks(hideControls);
@@ -1055,6 +1078,7 @@ public final class PlayerActivity extends Activity {
         if(status==null)return;
         // An asynchronous record/session success must not erase a visible decoding error.
         if(notice==Notice.NONE&&(playbackNotice==Notice.ERROR||playbackNotice==Notice.WARNING))return;
+        if(notice==Notice.NONE&&playbackNotice==Notice.NONE&&TextUtils.equals(status.getText(),text))return;
         playbackNotice=notice;refreshBufferingIndicator();status.setText(text);status.setTextColor(notice==Notice.ERROR?NativeActionTokens.error(true):PlayerChrome.text());status.setContentDescription("播放状态："+text+"。点击查看完整信息");status.setVisibility(notice==Notice.NONE?View.GONE:View.VISIBLE);
         controlWidth=-1;if(root!=null)root.requestLayout();if(notice!=Notice.NONE)showControls(true);
     }
@@ -1153,6 +1177,7 @@ public final class PlayerActivity extends Activity {
                 // They must not rebuild text/layout and publish a MediaSession state each time.
                 if(handleClockEvent(event))return;
                 if(event.type==MediaPlayer.Event.Buffering){boolean active=event.getBuffering()<100;measurements.buffering(active,android.os.SystemClock.elapsedRealtime());if(buffering==active)return;buffering=active;}
+                if(event.type==MediaPlayer.Event.Paused)measurements.playbackPaused(android.os.SystemClock.elapsedRealtime());
                 if(event.type==MediaPlayer.Event.Playing){
                     buffering=false;measurements.buffering(false,android.os.SystemClock.elapsedRealtime());
                     if(!ready){
@@ -1216,12 +1241,12 @@ public final class PlayerActivity extends Activity {
     }
     private void stopPlayback(boolean completed) {
         chromePlaying=null;
+        cancelHoldSpeed();
         handler.removeCallbacks(hideControls);
         handler.removeCallbacks(sampleBackdrop);
         if(backdrop!=null)backdrop.clear();
         hideSeekPreview();
-        cancelHoldSpeed();
-        handler.removeCallbacks(heartbeat);handler.removeCallbacks(hideControls);
+        handler.removeCallbacks(heartbeat);
         if(controller!=null)controller.state(false,false,resumeMs,durationMs(),title.getText().toString());
         if(player!=null) {
             resumeMs=completed?0:positionMs();
@@ -1258,7 +1283,7 @@ public final class PlayerActivity extends Activity {
         Boolean previous=chromePlaying;
         chromePlaying=playing;
         if(previous==null||previous!=playing){
-            if(!playing&&previous!=null)showControls(true,true);
+            if(!playing&&previous!=null&&!holdSpeed.active())showControls(true,true);
             if(previous!=null&&!buffering&&!holdSpeed.active())showPlaybackFeedback(playing);
             scheduleHide();
         }
@@ -1510,12 +1535,24 @@ public final class PlayerActivity extends Activity {
                     data.append("\n读取速度为服务端视频正文，缓存在手机时可能暂为 0。");
                 }else data.append("\n局域网读取：不可用");
                 data.append(String.format(java.util.Locale.ROOT,"\n缓冲：%d 次 · 累计 %.1f 秒（含首次加载）",measurements.bufferingCount,measurements.bufferingMs(now)/1000.0));
+                measurements.finishElapsedSpeedChange(now);
+                appendSpeedChange(data,"长按切入",measurements.holdStart);
+                appendSpeedChange(data,"松手或取消恢复",measurements.holdRestore);
                 if(measurements.seeking())data.append("\n最近跳转：等待恢复播放…");
                 else if(measurements.lastSeekMs>=0)data.append("\n跳转后进度响应：").append(measurements.lastSeekMs).append(" ms（目标附近进度推进，非首帧实测）");
                 data.append("\n状态：").append(buffering?"缓冲":player.isPlaying()?"播放":"暂停").append("\n播放位置：").append(clock(positionMs())).append("\n字幕延后：").append(filePreferences.optDouble("subtitle_delay",0)).append(" 秒\n诊断不包含文件路径、服务器地址或访问密钥。");
                 text.setText(data);handler.postDelayed(this,1000);
             }
         };dialog.setOnDismissListener(d->handler.removeCallbacks(update));dialog.show();MediaStyle.dialogActions(dialog);handler.post(update);
+    }
+    private void appendSpeedChange(StringBuilder data,String label,PlaybackMeasurements.SpeedChange change){
+        if(change==null)return;
+        data.append('\n').append(label).append(' ').append(change.rate).append('×');
+        if(!change.accepted){data.append(" · 倍速请求失败");return;}
+        if(change.progressMs>=0)data.append(" · 进度推进 ").append(change.progressMs).append(" ms（内核事件）");
+        else if(!change.pending)data.append(" · 观测期间无进度推进");
+        if(change.pending)data.append(" · 正在采样");
+        else data.append(" · 新增缓冲 ").append(change.bufferingStarts).append(" 次 · 缓冲 ").append(change.bufferedMs).append(" ms");
     }
     private void decoder(){
         int selected=software?PlaybackDecoderPolicy.SOFTWARE:decoderMode;

@@ -1,5 +1,6 @@
 package net.lumen.media;
 
+import android.os.Handler;
 import android.os.Looper;
 import android.view.InputDevice;
 import android.view.MotionEvent;
@@ -60,6 +61,7 @@ public class HoldGestureUiTest {
     private static final class DecoderEvent extends MediaPlayer.Event {
         DecoderEvent(int type){super(type);}
         DecoderEvent(float buffering){super(Buffering,buffering);}
+        DecoderEvent(long position){super(TimeChanged,position);}
     }
     private Object get(Object target,String name)throws Exception{Field field=target.getClass().getDeclaredField(name);field.setAccessible(true);return field.get(target);}
     private void set(Object target,String name,Object value)throws Exception{Field field=target.getClass().getDeclaredField(name);field.setAccessible(true);field.set(target,value);}
@@ -77,9 +79,14 @@ public class HoldGestureUiTest {
         try(ActivityController<PlayerActivity> lifecycle=Robolectric.buildActivity(PlayerActivity.class).create()){
             PlayerActivity activity=lifecycle.get();FrameLayout root=build(activity);activity.getSharedPreferences("player",0).edit().putFloat("speed",1.25f).apply();MediaPlayer decoder=new MediaPlayer((ILibVLC)null);DecoderShadow engine=Shadow.extract(decoder);set(activity,"player",decoder);
             try{
+                View overlay=(View)get(activity,"overlay"),panel=(View)get(activity,"bottomDock");
                 long down=gesture(root,MotionEvent.ACTION_DOWN,android.os.SystemClock.uptimeMillis(),80,240);Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(399));assertEquals(1.25f,engine.speed,0);
-                Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(1));assertEquals(2f,engine.speed,0);assertTrue(((HoldSpeed)get(activity,"holdSpeed")).active());assertEquals(false,get(activity,"controlsVisible"));noSpeedPopup((View)get(activity,"overlay"));assertEquals(1.25f,activity.getSharedPreferences("player",0).getFloat("speed",0),0);
-                gesture(root,MotionEvent.ACTION_UP,down,80,240);assertEquals(1.25f,engine.speed,0);assertFalse(((HoldSpeed)get(activity,"holdSpeed")).active());assertEquals(true,get(activity,"controlsVisible"));
+                Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(1));
+                assertEquals(2f,engine.speed,0);assertTrue(((HoldSpeed)get(activity,"holdSpeed")).active());
+                assertEquals(View.INVISIBLE,overlay.getVisibility());assertEquals(View.VISIBLE,panel.getVisibility());
+                noSpeedPopup(overlay);assertEquals(1.25f,activity.getSharedPreferences("player",0).getFloat("speed",0),0);
+                gesture(root,MotionEvent.ACTION_UP,down,80,240);assertEquals(1.25f,engine.speed,0);assertFalse(((HoldSpeed)get(activity,"holdSpeed")).active());
+                assertEquals(View.VISIBLE,overlay.getVisibility());assertEquals(View.VISIBLE,panel.getVisibility());
             }finally{set(activity,"player",null);}
         }
     }
@@ -101,20 +108,62 @@ public class HoldGestureUiTest {
                 assertEquals(List.of(1.25f),engine.rateWrites);
                 assertTrue((boolean)get(activity,"externalPlayWhenResumed"));
                 engine.listener.onEvent(new DecoderEvent(MediaPlayer.Event.Playing));
+                engine.listener.onEvent(new DecoderEvent(1000L));
 
                 long down=gesture(root,MotionEvent.ACTION_DOWN,android.os.SystemClock.uptimeMillis(),80,240);
                 Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(400));
                 engine.listener.onEvent(new DecoderEvent(20f));
                 assertEquals(2f,engine.speed,0);
+                View spinner=root.findViewWithTag("playerBuffering");
+                assertEquals(View.VISIBLE,spinner.getVisibility());
+                assertEquals(root,spinner.getParent());
+                Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(80));
                 engine.listener.onEvent(new DecoderEvent(MediaPlayer.Event.Playing));
+                engine.listener.onEvent(new DecoderEvent(1200L));
+                assertEquals(View.INVISIBLE,spinner.getVisibility());
                 assertTrue(((HoldSpeed)get(activity,"holdSpeed")).active());
                 assertEquals(2f,engine.speed,0);
 
                 gesture(root,MotionEvent.ACTION_UP,down,80,240);
                 engine.listener.onEvent(new DecoderEvent(20f));
+                Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(120));
                 engine.listener.onEvent(new DecoderEvent(MediaPlayer.Event.Playing));
+                engine.listener.onEvent(new DecoderEvent(1320L));
                 assertEquals(1.25f,engine.speed,0);
                 assertEquals(List.of(1.25f,2f,1.25f),engine.rateWrites);
+                PlaybackMeasurements measurements=(PlaybackMeasurements)get(activity,"measurements");
+                Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(1500));
+                measurements.finishElapsedSpeedChange(android.os.SystemClock.elapsedRealtime());
+                assertEquals(80,measurements.holdStart.progressMs);
+                assertEquals(80,measurements.holdStart.bufferedMs);
+                assertEquals(120,measurements.holdRestore.progressMs);
+                assertEquals(120,measurements.holdRestore.bufferedMs);
+            }finally{set(activity,"player",null);}
+        }
+    }
+    @Test public void landscapeBackdropWaitsUntilAfterTheReleaseTransition()throws Exception{
+        try(ActivityController<PlayerActivity> lifecycle=Robolectric.buildActivity(PlayerActivity.class).create()){
+            PlayerActivity activity=lifecycle.get();FrameLayout root=build(activity);
+            root.measure(View.MeasureSpec.makeMeasureSpec(852,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(393,View.MeasureSpec.EXACTLY));
+            root.layout(0,0,852,393);
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            MediaPlayer decoder=new MediaPlayer((ILibVLC)null);
+            Handler handler=(Handler)get(activity,"handler");
+            Runnable sample=(Runnable)get(activity,"sampleBackdrop");
+            set(activity,"player",decoder);
+            set(activity,"started",true);
+            try{
+                long down=gesture(root,MotionEvent.ACTION_DOWN,android.os.SystemClock.uptimeMillis(),120,160);
+                handler.postDelayed(sample,500);
+                Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(400));
+                assertTrue(((HoldSpeed)get(activity,"holdSpeed")).active());
+                assertFalse(handler.hasCallbacks(sample));
+
+                gesture(root,MotionEvent.ACTION_UP,down,120,160);
+                Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(399));
+                assertTrue(handler.hasCallbacks(sample));
+                Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(1));
+                assertFalse(handler.hasCallbacks(sample));
             }finally{set(activity,"player",null);}
         }
     }
