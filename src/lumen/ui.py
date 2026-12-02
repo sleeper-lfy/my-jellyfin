@@ -1824,16 +1824,21 @@ class MainWindow(QMainWindow):
         self.display_count = 0
         self.random_active = False
         self.navigation_history=[];self._restore_browse_state=None
-        self.player = Player(self.library, self)
+        self.window_pages = QStackedWidget()
+        self.setCentralWidget(self.window_pages)
+        self.root = QWidget()
+        self.root.setObjectName('root')
+        self.window_pages.addWidget(self.root)
+        self.player = Player(self.library, self.window_pages, embedded=True)
+        self.window_pages.addWidget(self.player)
+        self.player.opening.connect(self.show_playback_page)
+        self.player.closed.connect(self.restore_library_page)
         self.player.queueNext.connect(lambda: self.step_playback(1))
         self.player.queuePrevious.connect(lambda: self.step_playback(-1))
         self.player.refreshed.connect(self.playback_refreshed)
         self.player.bookmarksChanged.connect(lambda:self.detail_page.refresh_bookmarks() if self.detail_page else None)
         from .remote import DesktopRemote
         self.remote=DesktopRemote(self)
-        self.root = QWidget()
-        self.root.setObjectName('root')
-        self.setCentralWidget(self.root)
         root = QVBoxLayout(self.root)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
@@ -1856,7 +1861,7 @@ class MainWindow(QMainWindow):
         header_layout.addStretch()
         self.header_search = HeaderSearch(self.search_all)
         self.search = self.header_search.field
-        self.search_shortcut = QShortcut(QKeySequence('Ctrl+K'), self, activated=self.header_search.focus_search)
+        self.search_shortcut = QShortcut(QKeySequence('Ctrl+K'), self.root, activated=self.header_search.focus_search)
         header_layout.addWidget(self.header_search, 2)
         for title,caption,symbol,callback in [('电脑播放队列','队列','playlist',self.show_queue),('任务中心','任务','tasks',self.show_tasks)]:
             control=ActionButton(title,symbol,callback);control.setText(caption);control.setToolTip(title);header_layout.addWidget(control)
@@ -2062,8 +2067,8 @@ class MainWindow(QMainWindow):
         self.status.setObjectName('subtitle')
         self.status_row.addWidget(self.status, 1)
         root.addLayout(self.status_row)
-        QShortcut(QKeySequence('Ctrl+,'), self, activated=self.settings)
-        QShortcut(QKeySequence('F5'), self, activated=self.refresh)
+        QShortcut(QKeySequence('Ctrl+,'), self.root, activated=self.settings)
+        QShortcut(QKeySequence('F5'), self.root, activated=self.refresh)
         QShortcut(QKeySequence('Esc'), self.browse_page, activated=lambda: self.batch_select.setChecked(False))
         self.navigate('home')
         self.browse_page.setFocus(Qt.FocusReason.OtherFocusReason)
@@ -2184,7 +2189,7 @@ class MainWindow(QMainWindow):
 
     def sync_playback_budget(self):
         if self._closing:return
-        playing=self.player.isVisible() and self.player.file is not None and self.player.media.playbackState()==QMediaPlayer.PlaybackState.PlayingState
+        playing=self.player.is_open() and self.player.file is not None and self.player.media.playbackState()==QMediaPlayer.PlaybackState.PlayingState
         if self.lan_server:
             now=self.lan_server.clock()
             playing=playing or any(state.get('playing') and now-state['time']<5 for state in tuple(self.lan_server.sessions.values()))
@@ -2996,7 +3001,7 @@ class MainWindow(QMainWindow):
                     return
                 current_ids = {file['id'] for file in self.library.work(work_id, BUILTIN_SCOPE)['files']}
                 ids = [file['id'] for file in files if file['id'] in current_ids]
-                if self.player.file and self.player.file['id'] in ids:self.player.finish();self.player.hide()
+                if self.player.file and self.player.file['id'] in ids:self.player.close()
                 if len(ids) == len(self.library.work(work_id)['files']):
                     self.library.remove_catalog(work_id)
                 else:
@@ -3011,7 +3016,7 @@ class MainWindow(QMainWindow):
             except ValueError as error:QMessageBox.warning(self,'未移除',str(error));return
             self.back_details();self.refresh();return
         if QMessageBox.question(self,'仅移出媒体库','移除该条目及其观看记录、书签？原始视频和 NFO 文件保留；再次扫描可能重新入库。')!=QMessageBox.StandardButton.Yes:return
-        if self.player.file and self.player.file['work_id']==work_id:self.player.finish();self.player.hide()
+        if self.player.file and self.player.file['work_id']==work_id:self.player.close()
         try:self.library.remove_catalog(work_id)
         except Exception as error:QMessageBox.warning(self,'未移除',str(error));return
         self.back_details();self.refresh()
@@ -3036,7 +3041,7 @@ class MainWindow(QMainWindow):
         dialog.button(QMessageBox.StandardButton.Ok).setText('永久删除')
         dialog.button(QMessageBox.StandardButton.Cancel).setText('取消')
         if dialog.exec() != QMessageBox.StandardButton.Ok:return
-        if self.player.file and self.player.file['work_id']==work_id and (file_ids is None or self.player.file['id'] in file_ids):self.player.finish();self.player.hide()
+        if self.player.file and self.player.file['work_id']==work_id and (file_ids is None or self.player.file['id'] in file_ids):self.player.close()
         from .files import execute_delete
         def done(result):
             self.status.setText(f"已删除 {result['deleted']} 个文件并移出媒体库")
@@ -3474,6 +3479,21 @@ class MainWindow(QMainWindow):
         job.finished.connect(finished)
         job.start()
 
+    def show_playback_page(self):
+        if self.window_pages.currentWidget() is self.player:
+            return
+        self.window_pages.setCurrentWidget(self.player)
+        if self.isHidden() or self.isMinimized():
+            self._tray_requested = False
+            self.setWindowState(self.windowState() & ~Qt.WindowState.WindowMinimized)
+            self.show()
+            self.raise_()
+            self.activateWindow()
+
+    def restore_library_page(self):
+        if self.window_pages.currentWidget() is self.player:
+            self.window_pages.setCurrentWidget(self.root)
+
     def step_playback(self, direction):
         if self.random_active:
             self.queue_play(direction)
@@ -3891,6 +3911,8 @@ class MainWindow(QMainWindow):
         if client is not None and not client.exit_requested and not getattr(self,'_update_pending',False) and not self._closing:
             if client.gui_active(self):
                 self._tray_requested=True
+                if self.isFullScreen():
+                    self.player.toggle_fullscreen()
                 self.hide()
                 event.ignore()
                 return

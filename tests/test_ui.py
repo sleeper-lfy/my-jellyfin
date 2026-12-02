@@ -171,6 +171,61 @@ def test_direction_buttons_and_keys_seek_ten_seconds(qapp,library,video_factory)
     player.close()
 
 
+def test_playback_stays_in_main_window_and_returns_to_details(qapp, tmp_path, video_factory, monkeypatch):
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QPushButton
+    import lumen.player as player_module
+
+    fullscreen_calls = []
+    monkeypatch.setattr(player_module, 'set_fullscreen_window',
+                        lambda hwnd, enabled: fullscreen_calls.append((int(hwnd), enabled)))
+    window = MainWindow(tmp_path / 'embedded-playback')
+    try:
+        window.library.import_folder(video_factory('Embedded.mp4', 'blue', 30).parent, 'movie')
+        work = window.library.query()[0]
+        window.showMaximized()
+        window.open_details(work['id'], fetch=False)
+        details = window.details_scroll
+
+        window.play_file(work['files'][0])
+        player = window.player
+        spin(qapp, 300)
+        assert window.centralWidget().currentWidget() is player
+        assert player.isVisible() and not player.isWindow() and player.window() is window
+        assert player.media.playbackState() == QMediaPlayer.PlaybackState.PlayingState
+
+        player.media.pause()
+        window.activateWindow()
+        player.timeline.setFocus()
+        player.timeline.setValue(15000)
+        player.seek()
+        qapp.processEvents()
+        QTest.keyClick(player.timeline, Qt.Key.Key_Left)
+        assert player.media.position() == 5000
+        QTest.keyClick(player.timeline, Qt.Key.Key_Right)
+        assert player.media.position() == 15000
+
+        player.fullscreen_control.click()
+        qapp.processEvents()
+        assert window.isFullScreen() and fullscreen_calls[-1] == (int(window.winId()), True)
+        assert player.media.position() == 15000
+        QTest.keyClick(player, Qt.Key.Key_Escape)
+        qapp.processEvents()
+        assert window.isMaximized() and not window.isFullScreen()
+
+        player.fullscreen_control.click()
+        back = next(button for button in player.header.findChildren(QPushButton) if button.toolTip() == '返回媒体库')
+        back.click()
+        qapp.processEvents()
+        assert fullscreen_calls[-1] == (int(window.winId()), False)
+        assert window.isMaximized() and not window.isFullScreen()
+        assert window.centralWidget().currentWidget() is window.root
+        assert window.pages.currentWidget() is details and details.isVisible()
+        assert player.session is None and not player.isVisible()
+    finally:
+        window.close()
+
+
 def test_detail_artwork_preserves_ratio_and_background_does_not_leak(qapp,tmp_path,video_factory):
     from PySide6.QtGui import QImage,QColor
     from lumen.design_tokens import BASE

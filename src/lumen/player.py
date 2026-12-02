@@ -9,22 +9,22 @@ from .playback_journal import PlaybackJournal, PlaybackSession
 from .windows_fullscreen import set_fullscreen_window
 
 
-class Player(QDialog):
+class Player(QWidget):
     queueNext = Signal()
     queuePrevious = Signal()
     refreshed = Signal()
     bookmarksChanged = Signal()
+    opening = Signal()
+    closed = Signal()
 
-    def __init__(self, library, parent=None):
-        # A normal top-level window lets the Windows shell recognize fullscreen;
-        # an owned dialog can leave Explorer's taskbar above the video.
-        super().__init__(parent, Qt.WindowType.Window)
+    def __init__(self, library, parent=None, *, embedded=False):
+        super().__init__(parent, Qt.WindowType.Widget if embedded else Qt.WindowType.Window)
         self._windowed_geometry = None
-        self._windowed_flags = None
         self.library = library
         self.playback_journal = PlaybackJournal(library.directory)
         self.setWindowTitle('Lumen · 播放器')
         self.resize(1100, 720)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.session = None
         self._open_generation = 0
         self.file = None
@@ -32,10 +32,11 @@ class Player(QDialog):
         self.subtitle_preferences={}
         self.seek_guard = 0
         self.cues = []
+        self._video_click_start = None
         self.external_subtitle_enabled = True
         self.setObjectName('cinema')
         self.setStyleSheet("""
-            QDialog#cinema { background: black; }
+            QWidget#cinema { background: black; }
             QLabel { color: #eeeeee; background: transparent; }
             QWidget#playerBar { background: rgba(8,8,8,225); }
             QPushButton { background: transparent; border: none; color: white; padding: 8px; }
@@ -50,6 +51,9 @@ class Player(QDialog):
         if QApplication.platformName() != 'offscreen' and not self.library.setting('player_compat', False):
             try:
                 from .mpv_backend import MpvMedia, MpvAudio, MpvCanvas
+                if embedded:
+                    # Keep the canvas and the native controls overlay under the same HWND.
+                    self.winId()
                 self.canvas = MpvCanvas(self)
                 self.media = MpvMedia(self, window_id=int(self.canvas.winId()))
                 self.audio = MpvAudio(self.media)
@@ -281,6 +285,8 @@ class Player(QDialog):
         for widget in [self, self.canvas.viewport(), self.overlay, *self.overlay.findChildren(QWidget)]:
             widget.setMouseTracking(True)
             widget.installEventFilter(self)
+        if embedded:
+            self.window().installEventFilter(self)
         self.media.tracksChanged.connect(self.tracks_changed)
         self.media.durationChanged.connect(self.duration_changed)
         self.media.positionChanged.connect(self.position_changed)
@@ -299,13 +305,16 @@ class Player(QDialog):
         self.timer.start()
 
     def native_key(self, key):
+        if not self.is_open():
+            return
         self.show_controls()
         if key=='LEFT':self.jump(-10000)
         elif key=='RIGHT':self.jump(10000)
         elif key=='SPACE':self.toggle()
+        elif key=='MBTN_LEFT_DBL':self.toggle_from_video()
         elif key=='f':self.toggle_fullscreen()
         elif key=='ESC':
-            if self.isFullScreen():self.toggle_fullscreen()
+            if self.window().isFullScreen():self.toggle_fullscreen()
             else:self.close()
 
     def set_error(self, message):
@@ -355,17 +364,30 @@ class Player(QDialog):
         return QIcon(pixmap)
 
     def eventFilter(self, watched, event):
+        window = self.window()
+        if watched is window and event.type() == QEvent.Type.WindowStateChange and self.is_open():
+            QTimer.singleShot(0, self.show_controls)
+            if window.isFullScreen():
+                QTimer.singleShot(0, self.apply_native_fullscreen)
+        if watched is window and window is not self:
+            return super().eventFilter(watched, event)
         if not self.mpv_backend and watched is self.canvas.viewport() and event.type() == QEvent.Type.Resize:
             size = QSizeF(self.canvas.viewport().size())
             self.video.setSize(size)
             self.scene.setSceneRect(0, 0, size.width(), size.height())
         video_surface=watched in (self,self.canvas.viewport(),self.overlay,self.caption)
-        if video_surface and event.type()==QEvent.Type.MouseButtonPress and event.button()==Qt.MouseButton.LeftButton:
-            self._video_click_start=event.position().toPoint();return True
-        if video_surface and event.type()==QEvent.Type.MouseButtonRelease and event.button()==Qt.MouseButton.LeftButton:
-            start=getattr(self,'_video_click_start',None);self._video_click_start=None
-            if start is not None and (event.position().toPoint()-start).manhattanLength()<=QApplication.startDragDistance():
-                self.toggle_controls();return True
+        if video_surface and event.type() in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonDblClick,
+                                               QEvent.Type.MouseButtonRelease) and event.button() == Qt.MouseButton.LeftButton:
+            if event.type() == QEvent.Type.MouseButtonPress:
+                self._video_click_start = event.globalPosition().toPoint()
+            elif event.type() == QEvent.Type.MouseButtonDblClick:
+                self._video_click_start = None
+                self.toggle_from_video()
+            else:
+                start, self._video_click_start = self._video_click_start, None
+                if start is not None and (event.globalPosition().toPoint() - start).manhattanLength() <= QApplication.startDragDistance():
+                    self.toggle_controls()
+            return True
         if event.type()==QEvent.Type.KeyPress:
             self._controls_hidden_by_click=False;self.show_controls()
         elif event.type()==QEvent.Type.MouseMove and not getattr(self,'_controls_hidden_by_click',False):
@@ -412,15 +434,14 @@ class Player(QDialog):
         self.last_cursor = QCursor.pos()
         self.pointer_timer.start()
         self.show_controls()
-        if self.isFullScreen():
+        if self.window().isFullScreen():
             QTimer.singleShot(0, self.apply_native_fullscreen)
 
-    def changeEvent(self, event):
-        super().changeEvent(event)
-        if event.type() == QEvent.Type.WindowStateChange and hasattr(self, 'idle'):
-            QTimer.singleShot(0, self.show_controls)
-            if self.isFullScreen():
-                QTimer.singleShot(0, self.apply_native_fullscreen)
+    def hideEvent(self, event):
+        self.pointer_timer.stop()
+        self.idle.stop()
+        self._video_click_start = None
+        super().hideEvent(event)
 
     def check_pointer(self):
         # Some Windows video/fullscreen paths do not deliver unpressed mouse
@@ -531,7 +552,7 @@ class Player(QDialog):
             for action_button in [self.personal_rating,self.like,self.negative]:action_button.setEnabled(False)
             self.title.setText('视频文件离线');self.caption.clear();self.caption.hide()
             self.set_error('文件不存在，请检查磁盘或重新导入：' + file['path'])
-            self.show()
+            self.show_playback()
             return
         self.file = file
         from .media_tools import preferences
@@ -560,14 +581,14 @@ class Player(QDialog):
         self.resume = file['position'] if not file['completed'] else 0
         self.session = PlaybackSession(self.playback_journal, file['id'])
         # libmpv's render context must exist before opening its first video.
-        self.show()
+        self.show_playback()
         if self.mpv_backend:
             self.media.attach_window(int(self.canvas.winId()))
             self.audio.setVolume(self.audio.volume)
             self.audio.setMuted(self.audio.muted)
         generation = self._open_generation
         def start_source():
-            if generation != self._open_generation or not self.isVisible():
+            if generation != self._open_generation or not self.is_open():
                 return
             self.media.setSource(QUrl.fromLocalFile(file['path']))
             self.media.play()
@@ -575,8 +596,20 @@ class Player(QDialog):
             self.canvas.when_ready(start_source)
         else:
             start_source()
+
+    def show_playback(self):
+        self.opening.emit()
         self.show()
-        self.raise_()
+        if self.isWindow():
+            self.raise_()
+        self.setFocus(Qt.FocusReason.OtherFocusReason)
+
+    def is_open(self):
+        # The selected playback page can keep playing when the main window goes to the tray.
+        return not self.isHidden()
+
+    def _owner_window(self):
+        return self.parentWidget() if self.isWindow() else self.window()
 
     def duration_changed(self, milliseconds):
         self.timeline.setRange(0, milliseconds)
@@ -623,6 +656,12 @@ class Player(QDialog):
     def toggle(self):
         self.media.pause() if self.media.playbackState() == QMediaPlayer.PlaybackState.PlayingState else self.media.play()
 
+    def toggle_from_video(self):
+        if self.file is not None:
+            self._controls_hidden_by_click = False
+            self.toggle()
+            self.show_controls()
+
     def status_changed(self, status):
         if status in {QMediaPlayer.MediaStatus.LoadedMedia, QMediaPlayer.MediaStatus.BufferedMedia} and self.resume is not None:
             self.seek_guard = 2
@@ -634,7 +673,8 @@ class Player(QDialog):
             if self.playback_work()['kind'] in {'series','fans'}:
                 if not self.library.setting('auto_next',True):return
                 if self.next_episode():return
-            if getattr(self.parent(),'random_active',False) and self.library.setting('queue',{}).get('repeat')=='one':
+            owner = self._owner_window()
+            if getattr(owner,'random_active',False) and self.library.setting('queue',{}).get('repeat')=='one':
                 work=self.playback_work()
                 first=work['files'][0] if work['kind'] in {'series','fans'} else self.library.resume_file(work['id'],media_library_id=self.file.get('_media_library_id'))
                 self.open_file({**first,'position':0});return
@@ -744,7 +784,7 @@ class Player(QDialog):
             try:item=add_bookmark(self.library,file['id'],time.value(),name.text(),note.toPlainText())
             except (ValueError,RuntimeError) as error:message.setText(str(error));return
             capture=screenshot.isChecked();dialog.accept();self.bookmarksChanged.emit()
-            owner=self.parentWidget()
+            owner=self._owner_window()
             if capture and hasattr(owner,'run_job'):owner.run_job('书签截图',lambda lib,p:capture_bookmark(lib,item['id'],p.cancelled),lambda _:self.bookmarksChanged.emit(),resource='cpu')
         buttons.accepted.connect(save);dialog.finished.connect(lambda _:setattr(self,'_bookmark_dialog',None));dialog.show();name.setFocus();return dialog
 
@@ -778,7 +818,7 @@ class Player(QDialog):
         def capture():
             if not items.currentItem():return
             from .media_tools import capture_bookmark
-            identifier=items.currentItem().data(Qt.ItemDataRole.UserRole)['id'];parent=self.parentWidget()
+            identifier=items.currentItem().data(Qt.ItemDataRole.UserRole)['id'];parent=self._owner_window()
             if hasattr(parent,'run_job'):parent.run_job('书签截图',lambda lib,p:capture_bookmark(lib,identifier,p.cancelled),lambda _:self.bookmarksChanged.emit(),resource='cpu')
         layout.addWidget(QPushButton('添加当前时间点…',clicked=lambda:self.add_bookmark(file=dict(self.library.db.execute('SELECT * FROM files WHERE id=?',(file_id,)).fetchone()),parent=dialog)))
         items.itemDoubleClicked.connect(lambda _:jump());layout.addWidget(QPushButton('跳转到选中书签',clicked=jump));layout.addWidget(QPushButton('生成 / 更新选中截图',clicked=capture));layout.addWidget(QPushButton('删除选中书签',clicked=remove))
@@ -809,20 +849,20 @@ class Player(QDialog):
         timer=QTimer(dialog);timer.setInterval(1000);timer.timeout.connect(update);timer.start();update();dialog.show()
 
     def toggle_fullscreen(self):
-        self._controls_hidden_by_click=False;
-        entering = not self.isFullScreen()
+        self._controls_hidden_by_click = False
+        window = self.window()
+        entering = not window.isFullScreen()
         canvas_id=int(self.canvas.winId()) if self.mpv_backend else None
         if entering:
-            self._windowed_geometry = self.saveGeometry()
-            self._windowed_flags = self.windowFlags()
+            self._windowed_geometry = window.saveGeometry()
             # Qt removes native decorations in fullscreen itself. Changing flags
             # hides/recreates the window and used to force a decoder restart.
-            self.showFullScreen()
+            window.showFullScreen()
         else:
-            set_fullscreen_window(self.winId(), False)
+            set_fullscreen_window(window.winId(), False)
             self.restore_windowed()
-        self.raise_()
-        self.activateWindow()
+        window.raise_()
+        window.activateWindow()
         if entering:
             self.apply_native_fullscreen()
         if self.mpv_backend and int(self.canvas.winId())!=canvas_id:
@@ -834,23 +874,28 @@ class Player(QDialog):
     def apply_native_fullscreen(self):
         # Queued state/resize events must not re-enter fullscreen after Esc or
         # after the player has closed. Do not promote it on Alt+Tab either.
-        if self.isFullScreen() and self.isVisible() and not self.isMinimized():
-            set_fullscreen_window(self.winId(), True)
+        window = self.window()
+        if window.isFullScreen() and self.isVisible() and not window.isMinimized():
+            set_fullscreen_window(window.winId(), True)
             self.sync_overlay()
 
     def restore_windowed(self, show=True):
-        self.setWindowState(self.windowState() & ~Qt.WindowState.WindowFullScreen)
+        window = self.window()
+        window.setWindowState(window.windowState() & ~Qt.WindowState.WindowFullScreen)
         if self._windowed_geometry is not None:
-            self.restoreGeometry(self._windowed_geometry)
+            window.restoreGeometry(self._windowed_geometry)
         else:
-            self.setWindowState(Qt.WindowState.WindowNoState)
+            window.setWindowState(Qt.WindowState.WindowNoState)
         if show:
-            self.show()
-        self._windowed_geometry = self._windowed_flags = None
+            window.show()
+        self._windowed_geometry = None
 
     def keyPressEvent(self, event):
-        if event.key() == Qt.Key.Key_Escape and self.isFullScreen():
-            self.toggle_fullscreen()
+        if event.key() == Qt.Key.Key_Escape:
+            if self.window().isFullScreen():
+                self.toggle_fullscreen()
+            else:
+                self.close()
         elif event.key() == Qt.Key.Key_F:
             self.toggle_fullscreen()
         elif event.key() in {Qt.Key.Key_Left, Qt.Key.Key_Right}:
@@ -874,10 +919,12 @@ class Player(QDialog):
         self.finish()
         if self.mpv_backend:
             self.media.detach_window(False)
-        if self.isFullScreen():
-            set_fullscreen_window(self.winId(), False)
+        window = self.window()
+        if window.isFullScreen():
+            set_fullscreen_window(window.winId(), False)
             self.restore_windowed(show=False)
         for dialog in self.findChildren(QDialog):dialog.close()
         self.idle.stop()
         self.pointer_timer.stop()
         super().closeEvent(event)
+        self.closed.emit()

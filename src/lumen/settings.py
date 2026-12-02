@@ -407,7 +407,7 @@ class Settings(ManagementDialog):
             return
         try:
             from .backup import restore_database
-            self.window.player.finish()
+            self.window.player.close()
             restore_database(self.library, path)
             self.window.random_active = False
             self.accept()

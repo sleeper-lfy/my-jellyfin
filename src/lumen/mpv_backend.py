@@ -79,7 +79,7 @@ class MpvMedia(QObject):
             input_default_bindings=False, input_vo_keyboard=True, osc=False,
             audio_channels='stereo', sub_auto='no', gpu_sw=os.environ.get('LUMEN_ALLOW_SOFTWARE_GPU')=='1', **({'ao': 'null'} if headless else {'wid':str(window_id)}))
         if not headless:
-            for key in ('LEFT','RIGHT','SPACE','f','ESC'):
+            for key in ('LEFT','RIGHT','SPACE','f','ESC','MBTN_LEFT_DBL'):
                 engine.on_key_press(key)(lambda key=key:self.keyPressed.emit(key))
         return engine
 

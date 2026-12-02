@@ -296,7 +296,7 @@ class GuiRuntimeClient(QObject):
         from PySide6.QtMultimedia import QMediaPlayer
         player=window.player
         playing=player.media.playbackState()!=QMediaPlayer.PlaybackState.StoppedState
-        playback=player.session is not None or (player.isVisible() and player.file is not None) or playing
+        playback=player.session is not None or (player.is_open() and player.file is not None) or playing
         return bool(playback or window.jobs or window.job_queue or window._browse_job or window._auxiliary_jobs)
 
     def _run(self):

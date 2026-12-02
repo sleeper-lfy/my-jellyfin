@@ -138,7 +138,7 @@ class DesktopUpdates(QObject):
     def download_progress(self,done,total):self.progress=done*1000//max(1,total);self.notify(f'下载 {done/1048576:.1f} / {total/1048576:.1f} MiB · {done*100//max(1,total)}%')
     def idle(self,automatic=False,ignore=None):
         window=self.window
-        if window._closing or window.task_budget.active or window.jobs or window.job_queue or window._browse_job or window._auxiliary_jobs-({ignore} if ignore else set()) or (window.player.isVisible() and window.player.file):return False
+        if window._closing or window.task_budget.active or window.jobs or window.job_queue or window._browse_job or window._auxiliary_jobs-({ignore} if ignore else set()) or (window.player.is_open() and window.player.file):return False
         if automatic and QApplication.activeModalWidget() is not None:return False
         client=getattr(window,'desktop_client',None)
         if client is not None and not client.idle():return False

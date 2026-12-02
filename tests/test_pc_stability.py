@@ -142,8 +142,9 @@ def test_bookmark_visible_entry_saves_original_moment_and_actual_screenshot(qapp
     listing=player.show_bookmarks();next(button for button in listing.findChildren(QPushButton) if button.text().startswith('跳转')).click()
     assert abs(player.media.position()-1000)<100
     listing=player.show_bookmarks();next(button for button in listing.findChildren(QPushButton) if button.text().startswith('删除')).click()
-    assert not window.library.db.execute('SELECT 1 FROM bookmarks').fetchone() and detail.bookmark_empty.isVisible()
+    assert not window.library.db.execute('SELECT 1 FROM bookmarks').fetchone() and not detail.bookmark_empty.isHidden()
     listing.close();player.close();spin(qapp)
+    assert detail.bookmark_empty.isVisible()
     baseline=len(player.findChildren(QDialog))
     for _ in range(12):player.add_bookmark(file=file,parent=detail).reject();spin(qapp,.01)
     assert len(player.findChildren(QDialog))==baseline and window.library.stats()['valid']==0

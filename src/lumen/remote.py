@@ -80,7 +80,7 @@ class DesktopRemote(QObject):
                     if file is None:raise ValueError('影片没有此视频')
                     self.window.play_file(file)
                     if not player.file or player.file['id']!=file['id']:raise ValueError('视频文件离线或已移动')
-                elif not player.isVisible() or not player.file:raise ValueError('电脑当前没有播放视频')
+                elif not player.is_open() or not player.file:raise ValueError('电脑当前没有播放视频')
                 elif action=='toggle':player.toggle()
                 elif action=='play':player.media.play()
                 elif action=='pause':player.media.pause()
@@ -95,7 +95,7 @@ class DesktopRemote(QObject):
                 self.result={'id':identifier,'ok':True,'action':action}
             except Exception as exc:self.result={'id':identifier,'ok':False,'error':str(exc)}
         self.pump_power(enabled)
-        file=player.file if player.isVisible() else None
+        file=player.file if player.is_open() else None
         def tracks(items):
             return [{'index':i,'name':track.stringValue(QMediaMetaData.Key.Title) or track.stringValue(QMediaMetaData.Key.Language) or str(i+1)} for i,track in enumerate(items)]
         value={'available':bool(enabled),'active':bool(file),'work_id':file['work_id'] if file else None,'file_id':file['id'] if file else None,
