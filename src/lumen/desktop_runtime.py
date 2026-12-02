@@ -190,7 +190,6 @@ class DesktopRuntime:
         self.child = None
         self.gui_snapshot = {}
         self.exit_requested = False
-        self.exit_sent = 0
         self.exit_request_id = None
         self.show_request_id = None
         self.stopping = threading.Event()
@@ -226,6 +225,8 @@ class DesktopRuntime:
         return result
 
     def _launch(self):
+        if self.exit_requested:
+            return
         if self.child is not None and self.child.poll() is None:
             self.show_request_id = secrets.token_hex(8)
             try: self.gui_events.put_nowait('show')
@@ -245,10 +246,10 @@ class DesktopRuntime:
         if action == 'open':
             self._launch(); return self._status()
         if action == 'exit':
-            self.exit_requested = True
-            self.exit_request_id = secrets.token_hex(8)
-            if self.child is not None and self.child.poll() is None:
-                self.gui_events.put('quit'); self.exit_sent = time.monotonic()
+            if not self.exit_requested:
+                self.exit_requested = True
+                self.exit_request_id = secrets.token_hex(8)
+                self.show_request_id = None
             return {'exiting': True}
         if action == 'poll':
             value = fields.get('snapshot', {})
@@ -256,7 +257,7 @@ class DesktopRuntime:
                 raise ValueError('无效界面状态')
             self.gui_snapshot = value
             if self.exit_requested and value.get('exit_cancelled') is True and value.get('exit_request_id') == self.exit_request_id:
-                self.exit_requested = False; self.exit_sent = 0; self.exit_request_id = None
+                self.exit_requested = False; self.exit_request_id = None
             if self.show_request_id and value.get('show_ack_id') == self.show_request_id:
                 self.show_request_id = None
             with self.remote.lock:
@@ -265,6 +266,8 @@ class DesktopRuntime:
             while not self.gui_events.empty():
                 try: events.append(self.gui_events.get_nowait())
                 except queue.Empty: break
+            if self.exit_requested:
+                return {'commands': [], 'events': ['quit'], 'status': self._status()}
             return {'commands': self.remote.take() if value.get('accept_commands', True) else [],
                     'events': events, 'status': self._status()}
         if action == 'lan':
@@ -411,7 +414,7 @@ class DesktopRuntime:
                     if self.child is None: break
                 else:
                     self.service.tick(gui_busy=self.child is not None, gui_playing=bool(self.gui_snapshot.get('playing')))
-                if time.monotonic() - self.last_refresh >= 2:
+                if not self.exit_requested and time.monotonic() - self.last_refresh >= 2:
                     self.last_refresh = time.monotonic()
                     try:
                         self.service.refresh_configuration()

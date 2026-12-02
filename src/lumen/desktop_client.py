@@ -374,9 +374,12 @@ class GuiRuntimeClient(QObject):
                 self._show_ack_id=status.get('show_request_id')
                 self._capture()
             elif event == 'quit':
+                request_id = status.get('exit_request_id')
+                if self._quit_handled and self._exit_request_id == request_id:
+                    continue
                 self.exit_requested=True
                 self._quit_handled=True
-                self._exit_request_id=status.get('exit_request_id')
+                self._exit_request_id=request_id
                 window.close()
         if not self._stopped.is_set():self._capture()
 

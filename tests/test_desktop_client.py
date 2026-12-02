@@ -149,6 +149,39 @@ def test_closing_a_used_player_allows_idle_gui_to_release(qapp,owner,video_facto
         if not getattr(window,'_shutdown_complete',False):close_window(qapp,window,client)
 
 
+def test_update_closes_managed_window_through_the_real_owner(qapp, owner, monkeypatch):
+    from lumen import updates
+    from test_updates_ui import candidate, executable
+
+    runtime, directory, wire = owner
+    window, client = window_for(qapp, directory)
+    try:
+        monkeypatch.setattr(updates, 'can_install', lambda: True)
+        plans = []
+        helper = SimpleNamespace(poll=lambda: None)
+
+        def launch_installer(plan):
+            plans.append(plan)
+            return helper
+
+        monkeypatch.setattr(updates, 'launch_installer', launch_installer)
+        controller = window.updater()
+        until(qapp, lambda: not controller.restoring and not window._auxiliary_jobs)
+        controller.candidate = candidate()
+        controller.directory.mkdir()
+        controller.staged = controller.directory / 'staged.exe'
+        controller.staged.write_bytes(executable())
+
+        controller.install()
+        until(qapp, lambda: getattr(window, '_shutdown_complete', False))
+        assert len(plans) == 1 and runtime.exit_requested
+        assert client._quit_handled and client._stopped.is_set()
+        plan = json.loads((controller.directory / 'update-request.json').read_text())
+        assert plan['owner_pid'] == client.owner_pid
+    finally:
+        if not getattr(window, '_shutdown_complete', False):close_window(qapp, window, client)
+
+
 def test_runtime_budget_cancels_waiting_lease_and_yields_background_capacity(qapp,owner):
     runtime,directory,wire=owner;client=GuiRuntimeClient(directory);budget=client.task_budget
     until(qapp,lambda:wire.request('lease',op='acquire',identifier='other-worker',resource='cpu',background=False)['acquired'])
@@ -182,8 +215,10 @@ def test_quit_ack_requires_handled_nonce_and_show_ack_only_after_display(qapp,ow
         wire.request('exit');first=wire.request('status');time.sleep(1.1)
         wire.request('poll',snapshot={'remote':{},'closing':False})
         assert wire.request('status')['exit_requested']
-        actual_close=window.close;monkeypatch.setattr(window,'close',lambda:False)
+        closes=[];actual_close=window.close;monkeypatch.setattr(window,'close',lambda:closes.append(True))
         client._deliver({'events':['quit'],'status':first});client._capture()
+        client._deliver({'events':['quit'],'status':first})
+        assert closes==[True]
         with client._state_lock:snapshot=dict(client._snapshot)
         assert snapshot['exit_cancelled'] and snapshot['exit_request_id']==first['exit_request_id']
         wire.request('poll',snapshot=snapshot);assert not wire.request('status')['exit_requested']

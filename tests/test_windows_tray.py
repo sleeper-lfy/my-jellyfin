@@ -10,6 +10,8 @@ import pytest
 
 from lumen import windows_tray as tray
 
+WM_QUIT = 0x0012
+
 
 class FakeWin32:
     def __init__(self, events=(), choices=()):
@@ -77,6 +79,8 @@ class FakeWin32:
             return 0
         self.waiting.set()
         message, wparam, lparam = self.events.get(timeout=3)
+        if message == WM_QUIT:
+            return 0
         value = ctypes.cast(pointer, ctypes.POINTER(tray.MSG)).contents
         value.hwnd, value.message = self.hwnd, message
         value.wParam, value.lParam = wparam, lparam
@@ -180,7 +184,7 @@ def test_cancelling_exit_keeps_the_icon_and_accepts_later_open_actions(monkeypat
     fake = FakeWin32([
         (tray.WM_COMMAND, tray.MENU_EXIT, 0),
         (tray.WM_COMMAND, tray.MENU_OPEN, 0),
-        (tray.WM_CLOSE, 0, 0),
+        (WM_QUIT, 0, 0),
     ])
     native(monkeypatch, fake)
     actions = []
@@ -196,7 +200,7 @@ def test_dismissing_popup_with_stale_win32_error_keeps_tray_usable(monkeypatch,n
         (tray.WM_TRAYICON,0,notification|(1<<16)),
         (tray.WM_COMMAND,tray.MENU_OPEN,0),
         (tray.WM_TRAYICON,0,notification|(1<<16)),
-        (tray.WM_CLOSE,0,0),
+        (WM_QUIT,0,0),
     ])
     native(monkeypatch,fake);monkeypatch.setattr(tray,'_last_error',lambda:1400)
     actions=[]
@@ -207,7 +211,7 @@ def test_dismissing_popup_with_stale_win32_error_keeps_tray_usable(monkeypatch,n
 
 
 def test_reentrant_context_notification_opens_only_one_popup(monkeypatch):
-    fake=FakeWin32([(tray.WM_TRAYICON,0,tray.WM_CONTEXTMENU|(1<<16)),(tray.WM_CLOSE,0,0)])
+    fake=FakeWin32([(tray.WM_TRAYICON,0,tray.WM_CONTEXTMENU|(1<<16)),(WM_QUIT,0,0)])
     native(monkeypatch,fake);popups=[];actions=[]
     def popup(*args):
         popups.append(True)
@@ -225,7 +229,7 @@ def test_transient_popup_failure_keeps_icon_and_later_open_available(monkeypatch
         (tray.WM_TRAYICON,0,tray.WM_CONTEXTMENU|(1<<16)),
         (tray.WM_TRAYICON,0,tray.WM_LBUTTONDBLCLK|(1<<16)),
         (tray.WM_TRAYICON,0,tray.WM_CONTEXTMENU|(1<<16)),
-        (tray.WM_CLOSE,0,0),
+        (WM_QUIT,0,0),
     ])
     native(monkeypatch,fake);created=[];actions=[]
     def create_menu():
@@ -238,12 +242,34 @@ def test_transient_popup_failure_keeps_icon_and_later_open_available(monkeypatch
 
 
 def test_explorer_restart_readds_the_icon_and_sets_its_version(monkeypatch):
-    fake = FakeWin32([(0xC123, 0, 0), (tray.WM_CLOSE, 0, 0)])
+    fake = FakeWin32([(0xC123, 0, 0), (WM_QUIT, 0, 0)])
     native(monkeypatch, fake)
     tray.WindowsTray(lambda: None, lambda: None).run()
     assert fake.calls.count(("notify", tray.NIM_ADD)) == 2
     assert fake.calls.count(("notify", tray.NIM_SETVERSION)) == 2
     assert fake.calls.count(("notify", tray.NIM_DELETE)) == 1
+
+
+@pytest.mark.parametrize('message', [(tray.WM_CLOSE, 0, 0), (tray.WM_ENDSESSION, 1, tray.ENDSESSION_CLOSEAPP)])
+def test_system_requests_coordinated_exit_before_closing_tray(monkeypatch, message):
+    fake = FakeWin32([
+        (tray.WM_QUERYENDSESSION, 0, tray.ENDSESSION_CLOSEAPP),
+        (tray.WM_ENDSESSION, 0, tray.ENDSESSION_CLOSEAPP),
+        message,
+    ])
+    native(monkeypatch, fake)
+    exits = []
+
+    def exit_application():
+        assert not fake.dispatching
+        assert ('notify', tray.NIM_DELETE) not in fake.calls
+        exits.append(True)
+        icon.stop()
+
+    icon = tray.WindowsTray(lambda: None, exit_application)
+    icon.run()
+    assert exits == [True]
+    assert fake.calls.count(('notify', tray.NIM_DELETE)) == 1
 
 
 def test_callback_failure_still_deletes_icon_window_owned_icon_and_class(monkeypatch, tmp_path):

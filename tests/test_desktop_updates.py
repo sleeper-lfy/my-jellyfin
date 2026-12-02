@@ -2,8 +2,12 @@ from dataclasses import asdict
 import hashlib
 import json
 from pathlib import Path
+import shutil
 import struct
+import subprocess
+import sys
 import threading
+import time
 import httpx
 import pytest
 from lumen import updates
@@ -112,12 +116,15 @@ def test_streaming_download_checks_pe_hash_and_size_and_cleans_cancellation(tmp_
 def test_upgrade_helper_waits_for_exit_preserves_install_and_data_paths_and_rechecks_integrity(tmp_path,monkeypatch):
     monkeypatch.setattr(updates,'can_install',lambda:True)
     value=candidate();installer=tmp_path/'updates with spaces'/"Lumen-Setup.exe";installer.parent.mkdir();installer.write_bytes(executable());application=tmp_path/'Program files'/'Lumen.exe';application.parent.mkdir();application.write_bytes(b'old')
-    data=tmp_path/'My data';data.mkdir();plan=updates.prepare_installer(value,installer,data,application)
+    data=tmp_path/'My data';data.mkdir();owner_pid=updates.os.getpid()+1
+    plan=updates.prepare_installer(value,installer,data,application,owner_pid=owner_pid)
     configuration=json.loads((installer.parent/'update-request.json').read_text())
     assert configuration['directory']==str(application.parent) and configuration['data_dir']==str(data)
+    assert configuration['pid']==updates.os.getpid() and configuration['owner_pid']==owner_pid
     assert configuration['sha256']==value.sha256 and plan['command'][-1].endswith('update-request.json')
     script=(installer.parent/'Lumen-update.ps1').read_text(encoding='utf-8-sig')
     assert 'Wait-Process' in script and 'Get-FileHash' in script and '/FORCECLOSEAPPLICATIONS' not in script
+    assert 'Get-Process -Id $processIds' in script and '$processIds += [int]$request.owner_pid' in script
     assert '/DIR=' in script and '--data-dir' in script and 'Start-Process' in script
     calls=[];monkeypatch.setattr(updates.subprocess,'Popen',lambda command,**options:calls.append((command,options)))
     updates.launch_installer(plan);assert calls[0][0]==plan['command'] and not calls[0][1].get('shell')
@@ -125,16 +132,68 @@ def test_upgrade_helper_waits_for_exit_preserves_install_and_data_paths_and_rech
     with pytest.raises(ValueError):updates.prepare_installer(value,installer,data,application)
 
 
-def test_powershell_upgrade_helper_parses_without_executing_it(tmp_path):
-    import base64
-    import shutil
-    import subprocess
+@pytest.fixture
+def powershell():
     shell=shutil.which('pwsh') or shutil.which('powershell')
-    if not shell:pytest.skip('Windows PowerShell parser is checked by Windows CI')
+    if not shell:pytest.skip('PowerShell is unavailable')
+    return shell
+
+
+def test_powershell_upgrade_helper_parses_without_executing_it(tmp_path, powershell):
+    import base64
     script=tmp_path/'helper.ps1';script.write_text(updates.HELPER,encoding='utf-8-sig')
     literal=str(script).replace("'","''")
     source="$parseTokens=$null; $parseErrors=$null; [System.Management.Automation.Language.Parser]::ParseFile('"+literal+"',[ref]$parseTokens,[ref]$parseErrors) | Out-Null; if ($parseErrors.Count) { $parseErrors | ForEach-Object { $_.Message }; exit 1 }"
-    subprocess.run([shell,'-NoProfile','-NonInteractive','-EncodedCommand',base64.b64encode(source.encode('utf-16le')).decode()],check=True,capture_output=True,timeout=30)
+    subprocess.run([powershell,'-NoProfile','-NonInteractive','-EncodedCommand',base64.b64encode(source.encode('utf-16le')).decode()],check=True,capture_output=True,timeout=30)
+
+
+def test_powershell_helper_waits_for_the_gui_even_if_the_owner_has_exited(tmp_path, monkeypatch, powershell):
+    monkeypatch.setattr(updates, 'can_install', lambda: True)
+    installer = tmp_path / 'Lumen-Setup.exe'
+    installer.write_bytes(executable())
+    processes = []
+    try:
+        for _ in range(2):
+            processes.append(subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(90)']))
+        owner, gui = processes
+        candidate_update = candidate()
+        plan = updates.prepare_installer(candidate_update, installer, tmp_path,
+                                         application=tmp_path / 'Lumen.exe', owner_pid=owner.pid)
+        script, configuration = plan['command'][-2:]
+        path = Path(configuration)
+        request = json.loads(path.read_text(encoding='utf-8'))
+        request['pid'] = gui.pid
+        path.write_text(json.dumps(request), encoding='utf-8')
+        installer.write_bytes(b'tampered')
+        ready = tmp_path / 'ready'
+        wrapper = tmp_path / 'run helper.ps1'
+        wrapper.write_text("Set-Content -LiteralPath $args[2] -Value 'ready'\n& $args[0] $args[1]\n", encoding='utf-8')
+        helper = subprocess.Popen([powershell, '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+                                   '-File', str(wrapper), script, configuration, str(ready)],
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        processes.append(helper)
+        deadline = time.monotonic() + 15
+        while not ready.is_file() and helper.poll() is None and time.monotonic() < deadline:
+            time.sleep(.02)
+        assert ready.is_file()
+
+        owner.terminate()
+        owner.wait(timeout=10)
+        with pytest.raises(subprocess.TimeoutExpired):
+            helper.wait(timeout=1)
+        assert not Path(request['result']).exists()
+
+        gui.terminate()
+        gui.wait(timeout=10)
+        output, error = helper.communicate(timeout=15)
+        assert helper.returncode == 0, (output, error)
+        outcome = json.loads(Path(request['result']).read_text(encoding='utf-8-sig'))
+        assert outcome == {'version': candidate_update.version, 'ok': False, 'error': 'Installer integrity check failed'}
+    finally:
+        for process in reversed(processes):
+            if process.poll() is None:
+                process.kill()
+            process.wait(timeout=10)
 
 
 def test_missing_release_is_not_a_network_failure():

@@ -231,9 +231,12 @@ def can_install():
 HELPER=r'''$ErrorActionPreference = 'Stop'
 $request = Get-Content -LiteralPath $args[0] -Raw -Encoding UTF8 | ConvertFrom-Json
 $result = @{ version=$request.version; ok=$false }
+$processIds = @([int]$request.pid)
+if ($request.owner_pid -and $request.owner_pid -ne $request.pid) { $processIds += [int]$request.owner_pid }
 try {
-    Wait-Process -Id $request.pid -Timeout 120 -ErrorAction SilentlyContinue
-    if (Get-Process -Id $request.pid -ErrorAction SilentlyContinue) { throw 'Lumen has not exited; update cancelled' }
+    $running = @(Get-Process -Id $processIds -ErrorAction SilentlyContinue)
+    if ($running.Count) { Wait-Process -InputObject $running -Timeout 120 -ErrorAction SilentlyContinue }
+    if (Get-Process -Id $processIds -ErrorAction SilentlyContinue) { throw 'Lumen GUI or background process has not exited; update cancelled' }
     $installer = Get-Item -LiteralPath $request.installer
     if ($installer.Length -ne $request.bytes -or (Get-FileHash -LiteralPath $request.installer -Algorithm SHA256).Hash.ToLowerInvariant() -ne $request.sha256) { throw 'Installer integrity check failed' }
     $arguments = @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CLOSEAPPLICATIONS',('/DIR="'+$request.directory+'"'),('/LOG="'+$request.log+'"'))
@@ -242,7 +245,8 @@ try {
     $result.ok=$true
 } catch { $result.error=$_.Exception.Message }
 $result | ConvertTo-Json | Set-Content -LiteralPath $request.result -Encoding UTF8
-if (-not (Get-Process -Id $request.pid -ErrorAction SilentlyContinue) -and (Test-Path -LiteralPath $request.application)) {
+if (-not (Get-Process -Id $processIds -ErrorAction SilentlyContinue) -and (Test-Path -LiteralPath $request.application)) {
+    $env:PYINSTALLER_RESET_ENVIRONMENT = '1'
     Start-Process -FilePath $request.application -ArgumentList ('--data-dir "'+$request.data_dir+'"') -WorkingDirectory $request.directory
 }
 '''
@@ -253,7 +257,7 @@ def prepare_installer(candidate,installer,data_dir,application=None,owner_pid=No
     installer=Path(installer).resolve();verify(installer,candidate)
     application=Path(application or sys.executable).resolve();directory=installer.parent
     if owner_pid is not None and (type(owner_pid) is not int or owner_pid <= 0):raise ValueError('无效后台进程编号')
-    request={'pid':owner_pid or os.getpid(),'version':candidate.version,'installer':str(installer),'bytes':candidate.size,'sha256':candidate.sha256,
+    request={'pid':os.getpid(),'owner_pid':owner_pid,'version':candidate.version,'installer':str(installer),'bytes':candidate.size,'sha256':candidate.sha256,
              'application':str(application),'directory':str(application.parent),'data_dir':str(Path(data_dir).resolve()),
              'log':str(directory/'update-install.log'),'result':str(directory/'update-result.json')}
     configuration=directory/'update-request.json';script=directory/'Lumen-update.ps1'

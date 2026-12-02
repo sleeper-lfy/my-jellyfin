@@ -70,6 +70,37 @@ def test_cached_update_recovers_without_network_and_failed_install_does_not_auto
     controller.maybe_install();assert not controller.busy
 
 
+def test_failed_owner_exit_cancels_the_waiting_helper_and_keeps_the_update(qapp, window, monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(updates, 'can_install', lambda: True)
+    controller = window.updater()
+    until(qapp, lambda: not controller.restoring and not window._auxiliary_jobs)
+    controller.candidate = candidate()
+    controller.directory.mkdir()
+    controller.staged = controller.directory / 'staged.exe'
+    controller.staged.write_bytes(executable())
+    calls = []
+
+    def request_exit():
+        calls.append('exit requested')
+        raise OSError('IPC unavailable')
+
+    client = SimpleNamespace(owner_pid=updates.os.getpid() + 1, idle=lambda: True, request_exit=request_exit)
+    helper = SimpleNamespace(poll=lambda: None, terminate=lambda: calls.append('helper cancelled'))
+    monkeypatch.setattr(updates, 'launch_installer', lambda plan: helper)
+    window.desktop_client = client
+    try:
+        controller.install()
+        until(qapp, lambda: not controller.busy)
+        assert calls == ['exit requested', 'helper cancelled']
+        assert window.isVisible() and not window._update_pending
+        assert controller.install_process is None and controller.staged.is_file()
+        assert 'IPC unavailable' in controller.message
+    finally:
+        window.desktop_client = None
+
+
 def test_automatic_checks_respect_daily_interval_and_disabled_preference(qapp,window,monkeypatch):
     controller=window.updater();until(qapp,lambda:not controller.restoring and not window._auxiliary_jobs)
     calls=[];monkeypatch.setattr(controller,'check',lambda:calls.append(True))

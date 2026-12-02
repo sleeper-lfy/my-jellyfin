@@ -3964,6 +3964,8 @@ class MainWindow(QMainWindow):
                 event.ignore()
                 if keep_open:
                     self._closing=False
+                    if getattr(self,'_update_pending',False) and hasattr(self,'desktop_updates'):
+                        self.desktop_updates.abort_installation('已取消退出，已下载的安装包可手动重试。')
                     self.showNormal()
                     self.discovery_images.resume()
                     for timer in (self.scheduler,self.media_scheduler,self.watch_scheduler,self.resource_scheduler,self.remote.timer):timer.start()

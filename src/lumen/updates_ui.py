@@ -1,6 +1,7 @@
 """Nonblocking Windows update controls shared by Settings and the update window."""
 from dataclasses import asdict
 import json
+import logging
 from pathlib import Path
 import time
 from PySide6.QtCore import QObject,Signal,Slot,QTimer,Qt,QUrl
@@ -51,6 +52,7 @@ class DesktopUpdates(QObject):
     changed=Signal(object)
     def __init__(self,window):
         super().__init__(window);self.window=window;self.directory=window.library.directory/'updates';self.candidate=None;self.staged=None;self.busy=False;self.downloading=False;self.worker=None;self.dialog=None;self.progress=0;self.message='点击检查更新，或启用启动时自动检查。';self.failed_version='';self.restoring=True;self.check_requested=False
+        self.install_process=None
         self.restore()
         self.timer=QTimer(self);self.timer.setInterval(5000);self.timer.timeout.connect(self.maybe_install);self.timer.start()
         self.check_timer=QTimer(self);self.check_timer.setInterval(3600000);self.check_timer.timeout.connect(self.startup);self.check_timer.start()
@@ -82,7 +84,7 @@ class DesktopUpdates(QObject):
             return None,None,failed
         def restored(data):
             self.restoring=self.busy=False;self.candidate,self.staged,self.failed_version=data
-            self.notify('上次安装失败，可手动重试；详情见 updates/update-install.log。' if self.failed_version else '已恢复校验过的更新，可安装并重启。' if self.staged else '点击检查更新，或启用启动时自动检查。')
+            self.notify('上次安装失败，可手动重试。详情见 updates/update-result.json。' if self.failed_version else '已恢复校验过的更新，可安装并重启。' if self.staged else '点击检查更新，或启用启动时自动检查。')
             if self.check_requested:self.check_requested=False;self.check()
         def failed(_error):
             self.restoring=self.busy=False;self.notify('缓存更新不可用，请重新检查更新。')
@@ -156,7 +158,21 @@ class DesktopUpdates(QObject):
                 finally:downloads.lock.release()
         return True
     def maybe_install(self):
+        if self.window._closing:return
+        if self.install_process is not None and self.install_process.poll() is not None:
+            self.abort_installation('更新等待程序已退出，可手动重试。详情见 updates/update-result.json。')
+            return
         if updates.can_install() and not self.busy and self.staged and self.window.library.setting('updates:install',False) and self.failed_version!=self.candidate.version and self.idle(True):self.install(automatic=True)
+
+    def abort_installation(self, message):
+        process, self.install_process = self.install_process, None
+        if process is not None and process.poll() is None:
+            try:process.terminate()
+            except OSError:logging.exception('Could not cancel the waiting update helper')
+        self.window._update_pending=False
+        self.failed(message)
+        self.window.status.setText(self.message)
+
     def install(self,automatic=False):
         if self.busy or not self.staged:return
         if not updates.can_install():self.notify('自动安装仅支持打包后的 Windows 客户端。');return
@@ -178,16 +194,17 @@ class DesktopUpdates(QObject):
                 self.busy=False;self.notify('已关闭自动安装，安装包已保留。');return
             if not self.idle(automatic,ignore=self.worker):
                 self.busy=False;self.notify('有新任务或播放开始，已暂缓安装；请空闲后重试。');return
-            try:updates.launch_installer(plan)
+            try:self.install_process=updates.launch_installer(plan)
             except OSError as error:self.failed(str(error));return
+            self.window._update_pending=True
+            self.notify('正在等待 Lumen 界面和托盘后台退出，随后会安装并重启。')
             client=getattr(self.window,'desktop_client',None)
             if client is not None:
                 try:client.request_exit()
-                except Exception:
-                    self.notify('安装器已启动，后台尚未退出。请从系统托盘完全退出 Lumen 后继续安装。')
+                except Exception as error:
+                    self.abort_installation('无法通知托盘后台退出，可手动重试。'+str(error))
                     return
-            self.window._update_pending=True
             for widget in QApplication.topLevelWidgets():
                 if widget is not self.window and widget is not self.window.player:widget.close()
-            self.window.close()
+            if client is None:self.window.close()
         self.worker=run_background(self.window,prepare,prepared,self.failed)

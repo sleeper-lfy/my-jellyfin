@@ -78,9 +78,17 @@ def test_owner_survives_gui_close_and_queues_quit_only_for_explicit_exit(tmp_pat
     owner.child = Child()
     reply = owner._dispatch('poll', {'snapshot': {'closing': True, 'remote': {'available': True}}})
     assert reply['status']['lan']['running'] and not owner.exit_requested
+    owner._dispatch('open', {})
+    assert owner.show_request_id is not None
     owner._dispatch('exit', {})
     assert owner.exit_requested
     assert owner._dispatch('poll', {'snapshot': {}})['events'] == ['quit']
+    assert owner._dispatch('poll', {'snapshot': {}})['events'] == ['quit']
+    request_id = owner.exit_request_id
+    owner._dispatch('exit', {})
+    assert owner.exit_request_id == request_id
+    owner._dispatch('open', {})
+    assert owner.show_request_id is None
 
 
 @pytest.mark.parametrize('use_tray,open_window,silent,expected',[

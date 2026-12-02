@@ -75,6 +75,8 @@ class NOTIFYICONDATAW(ctypes.Structure):
 WM_NULL = 0
 WM_DESTROY = 0x0002
 WM_CLOSE = 0x0010
+WM_QUERYENDSESSION = 0x0011
+WM_ENDSESSION = 0x0016
 WM_COMMAND = 0x0111
 WM_CONTEXTMENU = 0x007B
 WM_LBUTTONDBLCLK = 0x0203
@@ -88,6 +90,7 @@ NIF_MESSAGE, NIF_ICON, NIF_TIP = 1, 2, 4
 NIF_SHOWTIP = 0x0080
 NOTIFYICON_VERSION_4 = 4
 MENU_OPEN, MENU_EXIT = 1001, 1002
+ENDSESSION_CLOSEAPP = 0x00000001
 ERROR_INVALID_WINDOW_HANDLE = 1400
 
 
@@ -264,9 +267,18 @@ class WindowsTray:
             return 0
         if message == WM_ACTIONS:
             return 0
+        if message == WM_QUERYENDSESSION and lparam & ENDSESSION_CLOSEAPP:
+            return 1
+        if message == WM_ENDSESSION and lparam & ENDSESSION_CLOSEAPP:
+            if wparam and not self._stop_requested.is_set():
+                self._queue(self._on_exit)
+            return 0
         if message == WM_CLOSE:
-            # Keep HWND valid until finally removes its Shell icon.
-            api.PostQuitMessage(0)
+            if self._stop_requested.is_set():
+                # Keep HWND valid until finally removes its Shell icon.
+                api.PostQuitMessage(0)
+            else:
+                self._queue(self._on_exit)
             return 0
         if message == WM_DESTROY:
             with self._lock:

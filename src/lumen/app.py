@@ -111,6 +111,7 @@ def main():
             from .desktop_client import GuiRuntimeClient
             desktop_client = GuiRuntimeClient(directory)
         window = MainWindow(directory, desktop_client=desktop_client) if desktop_client else MainWindow(directory)
+        window.shutdownFinished.connect(app.quit)
         if desktop_client:
             desktop_client.attach(window)
     except (ValueError, OSError, sqlite3.Error) as error:
@@ -121,10 +122,10 @@ def main():
         if desktop_client: desktop_client.stop()
         lock.unlock()
         return 1
-    window.shutdownFinished.connect(app.quit)
-    window.show()
-    if sys.platform=='win32' and getattr(sys,'frozen',False) and not args.smoke:
-        QTimer.singleShot(15000,lambda:window.updater().startup())
+    if not window._closing:
+        window.show()
+        if sys.platform=='win32' and getattr(sys,'frozen',False) and not args.smoke:
+            QTimer.singleShot(15000,lambda:window.updater().startup())
     if args.smoke:
         def check():
             for section in ['home','movie','series','vr','fans','other','discover','stats']:
@@ -143,7 +144,8 @@ def main():
                 window.close()
             QTimer.singleShot(0,capture_and_close)
         QTimer.singleShot(100, check)
-    result = app.exec()
+    result = 0 if getattr(window, '_shutdown_complete', False) else app.exec()
+    watchdog.stop()
     if desktop_client: desktop_client.stop()
     lock.unlock()
     return result
