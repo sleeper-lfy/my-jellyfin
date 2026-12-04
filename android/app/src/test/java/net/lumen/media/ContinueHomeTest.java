@@ -37,6 +37,47 @@ public class ContinueHomeTest {
         return null;
     }
     private void pump()throws Exception{Thread.sleep(15);shadowOf(Looper.getMainLooper()).idle();}
+    @Test public void otherVideosShowsFolderPreviewsAndPassesExactPlaybackScope()throws Exception{
+        try(MockWebServer server=new MockWebServer();ActivityController<MainActivity> lifecycle=Robolectric.buildActivity(MainActivity.class).create().start().resume()){
+            final String folderId="5f9c1ce60caf1a30b6c2ca121e5e179e";
+            server.setDispatcher(new Dispatcher(){@Override public MockResponse dispatch(RecordedRequest request){
+                if(!request.getRequestUrl().encodedPath().equals("/api/other-videos"))
+                    return new MockResponse().setBody("{\"items\":[],\"total\":0}");
+                String video="{\"work_id\":42,\"file_id\":77,\"title\":\"Beach walk\",\"duration\":90}";
+                String earlier="{\"work_id\":43,\"file_id\":78,\"title\":\"Earlier video\",\"duration\":60}";
+                String group="{\"id\":\""+folderId+"\",\"name\":\"旅行素材\",\"count\":4}";
+                if(folderId.equals(request.getRequestUrl().queryParameter("folder")))
+                    return new MockResponse().setBody("{\"mode\":\"folder\",\"folder\":"+group+",\"items\":["+video+","+earlier+"],\"total\":2}");
+                return new MockResponse().setBody("{\"mode\":\"folders\",\"total\":1,\"items\":["+
+                        group.substring(0,group.length()-1)+",\"videos\":["+video+","+earlier+"]}]}");
+            }});
+            server.start();
+            MainActivity activity=lifecycle.get();
+            set(activity,"api",new Api(new Connection(server.url("/").toString(),"abcdefghijklmnopqrstuvwxyz123456")));
+            set(activity,"mainPage","library");set(activity,"kind","other");set(activity,"mediaLibraryId",9L);
+            call(activity,"showLibrary");
+            View root=activity.findViewById(android.R.id.content);
+            long deadline=System.currentTimeMillis()+5000;
+            while(root.findViewWithTag("otherFolder:"+folderId)==null&&System.currentTimeMillis()<deadline)pump();
+            assertNotNull(find(root,"Beach walk"));
+            assertNull(find(root,"Earlier video"));
+            assertNotNull(find(root,"4 个视频 ›"));
+            root.findViewWithTag("otherFolder:"+folderId).performClick();
+            deadline=System.currentTimeMillis()+5000;
+            while(root.findViewWithTag("otherPlay:77")==null&&System.currentTimeMillis()<deadline)pump();
+            assertNotNull(find(root,"Earlier video"));
+            View play=root.findViewWithTag("otherPlay:77");assertNotNull(play);play.performClick();
+            Intent launch=shadowOf(activity).getNextStartedActivity();
+            assertEquals(42,launch.getLongExtra("work_id",0));
+            assertEquals(77,launch.getLongExtra("file_id",0));
+            assertEquals(9,launch.getLongExtra("media_library_id",0));
+            assertTrue(launch.getStringExtra("browse_path").contains("folder="+folderId));
+            find(root,"返回文件夹总览").performClick();
+            deadline=System.currentTimeMillis()+5000;
+            while(root.findViewWithTag("otherFolder:"+folderId)==null&&System.currentTimeMillis()<deadline)pump();
+            assertNotNull(root.findViewWithTag("otherFolder:"+folderId));
+        }
+    }
     @Test public void continueShelfStartsExactFileAndResumeKeepsBrowseRoot()throws Exception{
         try(MockWebServer server=new MockWebServer();ActivityController<MainActivity> lifecycle=Robolectric.buildActivity(MainActivity.class).create().start().resume()){
             server.setDispatcher(new Dispatcher(){@Override public MockResponse dispatch(RecordedRequest request){

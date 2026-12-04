@@ -387,6 +387,17 @@ class LanServer:
                             items=continue_works(library,limit)
                             return self.send_json(200,{'items':[{**public_work(work,library=library),
                                 'resume':public_resume(library,work,work['_resume'])} for work in items],'limit':limit})
+                        if path == '/api/other-videos':
+                            from .other_videos import PAGE_SIZE, browse_other_videos
+                            mode = query.get('mode', ['folders'])[0]
+                            folder = query.get('folder', [''])[0]
+                            if mode not in {'folders', 'all'} or (folder and (
+                                    mode != 'folders' or not re.fullmatch(r'[0-9a-f]{32}', folder))):
+                                raise ApiError(400, '无效文件夹')
+                            return self.send_json(200, browse_other_videos(
+                                library, self.filters(query), mode=mode, folder_id=folder,
+                                offset=max(0, int(query.get('offset', ['0'])[0])),
+                                limit=max(1, min(60, int(query.get('limit', [str(PAGE_SIZE)])[0])))))
                         if path == '/api/actresses':
                             minimum = max(0, int(query.get('minimum', ['0'])[0]))
                             sort = query.get('sort', ['average'])[0]

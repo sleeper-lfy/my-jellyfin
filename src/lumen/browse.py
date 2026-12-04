@@ -4,7 +4,7 @@ from PySide6.QtCore import QThread,Signal
 from .core import Library
 
 
-def load_view(library,request):
+def load_view(library,request,cancelled=None):
     section,tab=request['section'],request['tab']
     scope = request['filters'].get('media_library_id')
     if section=='home' and tab==0:
@@ -32,9 +32,13 @@ def load_view(library,request):
         return {'items':query_discovery(library,filters,source=request.get('source',''),
                                        category=request.get('category',''),tag_query=request.get('tag_query','')),
                 'facets':discovery_facets(library)}
-    result={'items':library.query(request['filters'])}
-    if section=='other':result['tree']=library.query({'kinds':['other'],**({'media_library_id':request['filters']['media_library_id']} if request['filters'].get('media_library_id') is not None else {})})
-    return result
+    if section=='other':
+        from .other_videos import PAGE_SIZE, browse_other_videos
+        return {'other_videos':browse_other_videos(
+            library, request['filters'], mode='all' if tab else 'folders',
+            folder_id=request.get('other_folder','') if not tab else '',
+            limit=request.get('other_limit',PAGE_SIZE), desktop=True, cancelled=cancelled)}
+    return {'items':library.query(request['filters'])}
 
 
 class BrowseRead(QThread):
@@ -46,7 +50,8 @@ class BrowseRead(QThread):
         library=None
         try:
             library=Library(self.directory,initialize=False)
-            data = load_view(library, self.request)
+            data = (load_view(library, self.request, self.isInterruptionRequested)
+                    if self.request['section']=='other' else load_view(library, self.request))
             landscape = self.request.get('landscape', False)
             if 'home' in data:
                 from .home import prepare_home_artwork

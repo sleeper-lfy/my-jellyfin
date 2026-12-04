@@ -13,8 +13,8 @@ from PySide6.QtGui import (QPixmap, QIcon, QColor, QPainter, QFont, QDesktopServ
                            QLinearGradient, QPainterPath, QKeySequence, QShortcut)
 from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QFrame, QLabel, QPushButton, QVBoxLayout, QHBoxLayout,
  QBoxLayout, QGridLayout, QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QCheckBox, QDialog, QDialogButtonBox, QFormLayout,
- QMessageBox, QInputDialog, QListWidget, QListWidgetItem, QAbstractItemView, QTreeWidget,
- QTreeWidgetItem, QSplitter, QTabBar, QScrollArea, QPlainTextEdit, QTableWidget, QTableWidgetItem,
+ QMessageBox, QInputDialog, QListWidget, QListWidgetItem, QAbstractItemView,
+ QSplitter, QTabBar, QScrollArea, QPlainTextEdit, QTableWidget, QTableWidgetItem,
  QHeaderView, QStackedWidget, QProgressBar, QStyledItemDelegate, QStyle, QMenu, QCompleter, QSizePolicy, QSlider)
 from .core import Library, thumbnail, tool, set_tool_directory, ImportCancelled, check_cancelled
 from .media_libraries import BUILTIN_SCOPE
@@ -258,6 +258,9 @@ class PosterList(QListWidget):
 
     def card_regions(self, rect):
         return poster_regions(rect, self.caption_height)
+
+    def cell_width(self, preferred):
+        return preferred
 
     def hover_progress(self, index):
         progress = float(self._hover_animation.currentValue())
@@ -585,8 +588,7 @@ class PosterDelegate(QStyledItemDelegate):
     def sizeHint(self, option, index):
         data = index.data(Qt.ItemDataRole.UserRole) or {}
         width = data.get('_card_width', theme_tokens.THUMBNAIL_WIDTH if data.get('_landscape') else theme_tokens.POSTER_WIDTH)
-        if isinstance(self.parent(), CatalogPosters):
-            width = self.parent().cell_width(width)
+        width = self.parent().cell_width(width)
         inset = theme_tokens.SPACE_8 * 2
         aspect = 9 / 16 if data.get('_landscape') else 3 / 2
         return QSize(width, round((width - inset) * aspect) + inset + self.parent().caption_height)
@@ -2046,11 +2048,11 @@ class MainWindow(QMainWindow):
         batch_layout.addWidget(button('退出多选',lambda:self.batch_select.setChecked(False)))
         self.batch_bar.hide();main.addWidget(self.batch_bar)
         main.addWidget(self.home_page, 1)
+        from .other_videos_ui import OtherVideosPage
+        self.other_videos = OtherVideosPage(self)
+        self.other_videos.hide()
+        main.addWidget(self.other_videos, 1)
         self.splitter = QSplitter()
-        self.tree = QTreeWidget()
-        self.tree.setHeaderLabel('文件夹')
-        self.tree.itemClicked.connect(self.folder_selected)
-        self.splitter.addWidget(self.tree)
         from .discovery_download_ui import DiscoveryDownloads
         self.discovery_downloads = DiscoveryDownloads(self)
         self.cards = CatalogPosters(self.play_work)
@@ -2077,7 +2079,6 @@ class MainWindow(QMainWindow):
         from .discovery_images import DiscoveryImages
         self.discovery_images=DiscoveryImages(self)
         self.splitter.addWidget(self.cards)
-        self.splitter.setSizes([220, 900])
         main.addWidget(self.splitter, 1)
         self.stats_scroll = QScrollArea()
         self.stats_scroll.setWidgetResizable(True)
@@ -2416,6 +2417,7 @@ class MainWindow(QMainWindow):
         self.navigation_back.setVisible(bool(self.navigation_history))
         if self.batch_select.isChecked():self.batch_select.setChecked(False)
         self.section, self.subtab = section, 0
+        self.other_videos.reset()
         self.media_library_id = BUILTIN_SCOPE if section in KINDS else None
         self.media_library_selector.blockSignals(True)
         self.media_library_selector.setCurrentIndex(self.media_library_selector.findData(self.media_library_id))
@@ -2426,7 +2428,7 @@ class MainWindow(QMainWindow):
         while self.tabs.count():
             self.tabs.removeTab(0)
         titles = {'home':['媒体总览','继续观看','最近入库','想看'], 'movie':['影片海报墙','女演员墙'], 'series':['剧集海报墙'],
-                  'recommend':['为我推荐'], 'vr':['VR影片海报墙'], 'fans':['作者文件夹'], 'other':['文件夹浏览'], 'discover':['全部发现','网站最新收录','想看清单'], 'stats':['数据概览','日趋势','周趋势','月趋势','年度报告','影片偏好','评分分布','观看历史']}
+                  'recommend':['为我推荐'], 'vr':['VR影片海报墙'], 'fans':['作者文件夹'], 'other':['文件夹','全部视频'], 'discover':['全部发现','网站最新收录','想看清单'], 'stats':['数据概览','日趋势','周趋势','月趋势','年度报告','影片偏好','评分分布','观看历史']}
         for text in titles[section]:
             self.tabs.addTab(text)
         self.tabs.blockSignals(False)
@@ -2441,6 +2443,8 @@ class MainWindow(QMainWindow):
 
     def tab_changed(self, index):
         self.subtab = max(index, 0)
+        if self.section == 'other':
+            self.other_videos.reset()
         if self.section=='discover' and index==1:
             self.discovery_panel.sort.blockSignals(True);self.discovery_panel.sort.setCurrentIndex(self.discovery_panel.sort.findData('site_added'));self.discovery_panel.sort.blockSignals(False)
             self.discovery_panel.change_sort(refresh=False)
@@ -2566,6 +2570,8 @@ class MainWindow(QMainWindow):
                  'actor_min':self.actor_min.currentData(),'actor_sort':self.actor_sort.currentData(),
                  'year':getattr(self,'report_year',__import__('datetime').datetime.now().year)}
         if self.section=='discover':request.update(self.discovery_panel.request_fields())
+        if self.section=='other':
+            request.update(other_folder=self.other_videos.folder_id, other_limit=self.other_videos.limit)
         if _data is None:
             self._browse_epoch+=1
             self.discovery_images.refresh_visible()
@@ -2585,9 +2591,10 @@ class MainWindow(QMainWindow):
                 self._browse_pending=(self._browse_epoch,request)
                 self.shuffle_action.setEnabled(False)
                 self.subtitle.setText('正在后台读取媒体库…')
-                if self.is_catalog_page() and destination != getattr(self, '_catalog_destination', None):
+                if (self.is_catalog_page() or self.section=='other') and destination != getattr(self, '_catalog_destination', None):
                     self.splitter.hide()
                     self.home_page.hide()
+                    self.other_videos.hide()
                     self.stats_scroll.hide()
                     self.subtitle.show()
                     self.catalog_state.loading(self.catalog_size_setting()[3], self.view_mode.currentData() == 'thumbnail')
@@ -2611,25 +2618,27 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(0,lambda:self.home_page.verticalScrollBar().setValue(state['home_scroll']) if not self._closing and epoch==self._browse_epoch else None)
 
     def is_catalog_page(self):
-        return self.section != 'stats' and (self.section, self.subtab) != ('home', 0)
+        return self.section not in {'stats', 'other'} and (self.section, self.subtab) != ('home', 0)
 
     def render_browse_data(self,_data):
         self.sync_catalog_sort()
         actresses = self.section == 'movie' and self.subtab == 1
         home=self.section=='home' and self.subtab==0
+        other=self.section=='other'
+        other_all=other and self.subtab==1
         discover = self.section == 'discover'
         catalog = self.is_catalog_page()
         edge = theme_tokens.SPACE_24
         self.browse_layout.setContentsMargins(edge, theme_tokens.SPACE_16,
                                               0 if home else edge, theme_tokens.SPACE_12)
         self.browse_tools.setContentsMargins(0, 0, edge + theme_tokens.HOME_SCROLLBAR_WIDTH if home else 0, 0)
-        self.filter_control.setVisible(home)
+        self.filter_control.setVisible(home or other)
         self.catalog_filter.setVisible(catalog)
-        self.shuffle_action.setVisible(catalog and not actresses and not discover)
+        self.shuffle_action.setVisible(other_all or catalog and not actresses and not discover)
         self.view_mode.setVisible(catalog and not actresses)
         self.catalog_size_control.setVisible(catalog and not actresses)
-        self.artwork_size_action.setVisible(not actresses)
-        self.list_more.setVisible(catalog and not actresses)
+        self.artwork_size_action.setVisible(not actresses and not other)
+        self.list_more.setVisible(other_all or catalog and not actresses)
         self.discover_refresh.setVisible(discover)
         self.tabs.setVisible(self.section!='home' and self.tabs.count()>1)
         for control in (self.catalog_sort, self.catalog_direction):
@@ -2646,9 +2655,9 @@ class MainWindow(QMainWindow):
         self.source_filter.setVisible(discover)
         self.category_filter.setVisible(discover)
         self.discovery_panel.setVisible(discover)
-        self.tree.setVisible(self.section == 'other')
         self.stats_scroll.setVisible(self.section == 'stats')
         self.home_page.setVisible(home)
+        self.other_videos.setVisible(other)
         self.subtitle.setVisible(not home)
         self.catalog_state.hide()
         if not catalog:
@@ -2664,6 +2673,16 @@ class MainWindow(QMainWindow):
             self.render_stats(_data['stats'],_data.get('report'),_data.get('history'))
             return
         self._catalog_destination = (self.section, self.subtab, self.media_library_id)
+        if other:
+            self.splitter.hide()
+            page = _data['other_videos']
+            self.other_videos.render(page)
+            self.current_items = []
+            self.shuffle_action.setEnabled(other_all and bool(page['total']))
+            unit = '个文件夹' if page['mode'] == 'folders' else '个视频'
+            self.subtitle.setText(f"{page['total']} {unit}")
+            self.subtitle.setToolTip('')
+            return
         if actresses:
             items = _data['items']
             for a in items:
@@ -2679,7 +2698,6 @@ class MainWindow(QMainWindow):
                 w['_subtitle'] = ('已入库' if w['files'] else '未入库') + ' · ' + (source.get('site_added') or w['discovered'] or '')[:10]
         else:
             items = _data['items']
-            if self.section=='other':self.build_tree(_data.get('tree'))
             if self.section == 'home' and self.subtab == 1:
                 items = [w for w in items if w.get('_resume')]
             elif self.section == 'home' and self.subtab == 3:
@@ -2750,7 +2768,7 @@ class MainWindow(QMainWindow):
                 else:
                     self.status.setText('读取媒体库失败：'+outcome.get('error','未知错误'))
                     self.cards.setEnabled(True);self.home_page.setEnabled(True)
-                    if self.is_catalog_page() and not self.splitter.isVisibleTo(self.browse_page):
+                    if (self.is_catalog_page() or self.section=='other') and not self.splitter.isVisibleTo(self.browse_page):
                         self.subtitle.setText('读取媒体库失败')
                         self.catalog_state.present('refresh', '读取媒体库失败', outcome.get('error', '未知错误'),
                                                    '重试', self.refresh)
@@ -3204,7 +3222,8 @@ class MainWindow(QMainWindow):
                 filters=dialog.filters()
                 if continuing_scope:
                     self.navigate('home');self.subtab=1;self.tabs.setCurrentIndex(1);self.heading.setText('继续观看')
-                elif self.section not in {'discover','recommend'}:
+                elif (self.section not in {'discover','recommend'} and
+                      not (self.section=='other' and filters.get('kinds') == ['other'])):
                     self.navigate('home');self.subtab=2;self.tabs.setCurrentIndex(2);self.heading.setText('媒体库')
                 self.media_library_id = scope
                 self.refresh_media_libraries()
@@ -3412,33 +3431,6 @@ class MainWindow(QMainWindow):
         dialog.raise_()
         dialog.activateWindow()
 
-    def build_tree(self,items=None):
-        self.tree.clear()
-        roots = {}
-        for w in (items if items is not None else self.library.query({'kinds':['other']})):
-            for file in w['files']:
-                root = Path(file['root'])
-                if str(root) not in roots:
-                    item = QTreeWidgetItem([root.name])
-                    item.setData(0, Qt.ItemDataRole.UserRole, str(root))
-                    self.tree.addTopLevelItem(item)
-                    roots[str(root)] = item
-                parent = roots[str(root)]
-                cursor = root
-                for part in Path(file['path']).relative_to(root).parts[:-1]:
-                    cursor /= part
-                    if str(cursor) not in roots:
-                        node = QTreeWidgetItem([part])
-                        node.setData(0, Qt.ItemDataRole.UserRole, str(cursor))
-                        parent.addChild(node)
-                        roots[str(cursor)] = node
-                    parent = roots[str(cursor)]
-        self.tree.expandToDepth(1)
-
-    def folder_selected(self, item, column):
-        self.filters['folder'] = item.data(0, Qt.ItemDataRole.UserRole)
-        self.refresh()
-
     def stop_jobs(self):
         if self.lan_server:self.lan_server.downloads.cancel_all()
         for job in self.jobs:
@@ -3548,6 +3540,9 @@ class MainWindow(QMainWindow):
         if self.random_active:
             self.queue_play(direction)
         elif self.player.file:
+            if self.section == 'other':
+                self.other_videos.step_playback(self.player.file['id'], direction)
+                return
             items = [w for w in self.current_items if w.get('files')]
             index = next((i for i, w in enumerate(items) if w['id'] == self.player.file['work_id']), -1)
             if index >= 0 and 0 <= index + direction < len(items):
@@ -3565,6 +3560,16 @@ class MainWindow(QMainWindow):
         self.random_active = False
         self.player.open_file(file)
 
+    def play_other_video(self, work_id, file_id):
+        try:
+            work = self.library.work(work_id, self.media_library_id)
+            file = next((file for file in work['files'] if file['id'] == file_id), None)
+            if not file:
+                raise ValueError('该视频已移除或不在当前媒体库')
+            self.play_file(file)
+        except Exception as error:
+            QMessageBox.warning(self, '无法播放', str(error))
+
     def shuffle(self, filters=None):
         if not isinstance(filters, dict):
             if self._browse_job is not None or self._browse_pending is not None:
@@ -3572,7 +3577,12 @@ class MainWindow(QMainWindow):
             filters = self.effective_filters()
             # current_items contains the complete query result, beyond the first
             # rendered page, and includes recommendation / next-episode scope.
-            filters['ids']=[item['id'] for item in self.current_items if item.get('id') is not None and item.get('files')]
+            if self.section=='other':
+                groups=(self.other_videos.snapshot or {}).get('play_order', [])
+                filters['ids']=list(dict.fromkeys(work_id for group in groups for work_id, _ in group))
+                filters.pop('query', None)  # File-level search has already selected the eligible works.
+            else:
+                filters['ids']=[item['id'] for item in self.current_items if item.get('id') is not None and item.get('files')]
             filters.pop('continue',None)  # The rendered resume set includes unstarted next episodes.
         queue = self.library.shuffle(filters)
         if queue['ids']:

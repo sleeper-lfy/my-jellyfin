@@ -226,6 +226,7 @@ class ShelfList(PosterList):
         self.frosted_favorite = recent
         self.compact_caption = recent
         self.score_in_title = not recent
+        self._cell_width = 0
         self.setObjectName('homeShelf')
         self.setViewMode(QListWidget.ViewMode.IconMode)
         self.setFlow(QListWidget.Flow.LeftToRight)
@@ -243,6 +244,35 @@ class ShelfList(PosterList):
         self.favoriteRequested.connect(window.toggle_favorite)
         self.watchlistRequested.connect(lambda work_id: window.toggle_card_personal(work_id, 'watchlist'))
         self.itemClicked.connect(window.open_item)
+
+    def cell_width(self, preferred):
+        available = self.viewport().width()
+        if available < tokens.SPACE_48:
+            return preferred
+        scale = max(1, min(tokens.HOME_SHELF_MAX_SCALE, available / tokens.HOME_SHELF_REFERENCE_WIDTH))
+        extra = round(preferred * (scale - 1) / tokens.SPACE_8) * tokens.SPACE_8
+        return min(available, preferred + extra)
+
+    def fit_cards(self, *, resized=False):
+        if not self.count():
+            return
+        width = self.sizeHintForColumn(0)
+        previous_width, self._cell_width = self._cell_width, width
+        if resized and width != previous_width:
+            bar = self.horizontalScrollBar()
+            position = bar.value()
+            at_end = position > 0 and position == bar.maximum()
+            self.doItemsLayout()
+            if at_end:
+                bar.setValue(bar.maximum())
+            elif previous_width:
+                bar.setValue(round(position * width / previous_width))
+        self.setFixedHeight(self.sizeHintForRow(0))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if event.size().width() != event.oldSize().width():
+            self.fit_cards(resized=True)
 
     def scroll_page(self, direction):
         bar = self.horizontalScrollBar()
@@ -304,8 +334,9 @@ class ShelfList(PosterList):
 
 class ResumeDelegate(PosterDelegate):
     def sizeHint(self, option, index):
-        return QSize(tokens.RESUME_WIDTH + tokens.SPACE_16,
-                     round(tokens.RESUME_WIDTH * 9 / 16) + tokens.HOME_CAPTION_HEIGHT + tokens.SPACE_16)
+        inset = tokens.SPACE_16
+        width = self.parent().cell_width(tokens.RESUME_WIDTH + inset)
+        return QSize(width, round((width - inset) * 9 / 16) + self.parent().caption_height + inset)
 
     def paint(self, painter, option, index):
         record = index.data(Qt.ItemDataRole.UserRole)
@@ -535,8 +566,11 @@ class HomePage(QScrollArea):
             else:
                 records = [self.window.card_data(work, cover_paths=prepared['covers']) for work in items]
                 for record in records:
-                    record['_card_width'] = (tokens.RECENT_POSTER_WIDTH + tokens.SPACE_16
-                                             if cards.frosted_favorite else tokens.HOME_POSTER_WIDTH)
+                    if record['_landscape']:
+                        record['_card_width'] = tokens.HOME_THUMBNAIL_WIDTH
+                    else:
+                        record['_card_width'] = (tokens.RECENT_POSTER_WIDTH + tokens.SPACE_16
+                                                 if cards.frosted_favorite else tokens.HOME_POSTER_WIDTH)
                     record.pop('rating', None)
                     if title != '为你推荐':
                         record.pop('_subtitle', None)
@@ -547,7 +581,7 @@ class HomePage(QScrollArea):
                         next_episode = record['_resume']['label'].startswith('下一集 ')
                         cards.item(index).setToolTip(('下一集 · ' if next_episode else '') +
                                                      record['_filename'] + '\n' + record['_watched_text'])
-                cards.setFixedHeight(cards.sizeHintForRow(0))
+                cards.fit_cards()
                 self.rows.append(cards)
             section.update_arrows()
         self.empty.setVisible(not works)

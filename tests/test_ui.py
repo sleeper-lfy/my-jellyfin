@@ -262,17 +262,30 @@ def test_home_media_tiles_share_caption_geometry_and_card_footers_fit(qapp,tmp_p
     window=MainWindow(tmp_path/'home-sizing')
     window.library.import_folder(video_factory('Home sizing.mp4','blue').parent,'movie')
     window.show();window.navigate('home')
-    for width in [1100,1600]:
-        window.resize(width,1000);qapp.processEvents();qapp.processEvents()
-        for tile in window.home_page.findChildren(MediaTile):
-            assert tile.width()>=200
-            assert abs(tile.height()-tile.heightForWidth(tile.width()))<=1
-        for cards in window.home_page.rows:
-            assert cards.visualItemRect(cards.item(0)).bottom() < cards.viewport().height()
-    window.view_mode.setCurrentIndex(1);qapp.processEvents();qapp.processEvents()
-    for cards in window.home_page.rows:
-        assert cards.visualItemRect(cards.item(0)).bottom() < cards.viewport().height()
-    window.close()
+    try:
+        for index, aspect in enumerate((3 / 2, 9 / 16)):
+            window.view_mode.setCurrentIndex(index)
+            widths = []
+            for width in (1100, 1920, 1100):
+                window.resize(width, 1000)
+                qapp.processEvents()
+                qapp.processEvents()
+                for tile in window.home_page.findChildren(MediaTile):
+                    assert tile.width() >= 200
+                    assert abs(tile.height() - tile.heightForWidth(tile.width())) <= 1
+                artwork_widths = []
+                for cards in window.home_page.rows:
+                    rect = cards.visualItemRect(cards.item(0))
+                    assert rect.bottom() < cards.viewport().height()
+                    artwork, _ = cards.card_regions(rect)
+                    assert abs(artwork.height() - artwork.width() * aspect) <= 1
+                    artwork_widths.append(artwork.width())
+                assert artwork_widths
+                widths.append(artwork_widths)
+            assert all(wide >= narrow * 1.3 for narrow, wide in zip(widths[0], widths[1], strict=True))
+            assert widths[2] == widths[0]
+    finally:
+        window.close()
 
 
 def test_details_are_inline_and_metadata_links_filter_all_media(qapp,tmp_path,video_factory):

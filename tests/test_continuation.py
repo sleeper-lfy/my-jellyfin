@@ -105,6 +105,13 @@ def test_resume_card_keeps_filename_time_and_cover_linked_to_the_same_file(qapp,
         artwork, actions = cards.card_regions(cards.visualItemRect(item))
         assert (artwork.width(),artwork.height()) == (RESUME_WIDTH,180)
         assert not actions
+        window.resize(1920, 1080)
+        qapp.processEvents()
+        qapp.processEvents()
+        artwork, actions = cards.card_regions(cards.visualItemRect(item))
+        assert artwork.width() >= RESUME_WIDTH * 1.3
+        assert abs(artwork.height() - artwork.width() * 9 / 16) <= 1
+        assert not actions
         QTest.mouseMove(cards.viewport(),artwork.center())
         QTest.mouseClick(cards.viewport(),Qt.MouseButton.LeftButton,pos=artwork.center())
         assert requested == [identifier]

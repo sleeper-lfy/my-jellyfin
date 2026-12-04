@@ -14,6 +14,21 @@ import static org.junit.Assert.*;
 
 @RunWith(RobolectricTestRunner.class) @Config(sdk=33)
 public class VideoNavigatorTest {
+    @Test public void twoCopiesOfTheSameWorkNavigateByFileId()throws Exception{
+        try(MockWebServer server=new MockWebServer()){
+            server.setDispatcher(new Dispatcher(){public MockResponse dispatch(RecordedRequest request){
+                assertEquals("/api/other-videos",request.getRequestUrl().encodedPath());
+                assertEquals("clip-group",request.getRequestUrl().queryParameter("folder"));
+                return new MockResponse().setBody("{\"total\":2,\"items\":[{\"work_id\":42,\"file_id\":77},{\"work_id\":42,\"file_id\":84}]}");
+            }});
+            server.start();
+            Api api=new Api(new Connection(server.url("/").toString(),"abcdefghijklmnopqrstuvwxyz123456"));
+            String path="/api/other-videos?mode=folders&folder=clip-group";
+            VideoNavigator.Target next=VideoNavigator.adjacent(api,42,77,1,path,0,()->false);
+            assertEquals(42,next.id);assertEquals(84,next.fileId);
+            assertNull(VideoNavigator.adjacent(api,42,84,1,path,1,()->false));
+        }
+    }
     @Test public void pagingStaleHintsAndFiltersFindNeighboursWithoutWrapping()throws Exception{
         try(MockWebServer server=new MockWebServer()){
             server.setDispatcher(new Dispatcher(){public MockResponse dispatch(RecordedRequest request){

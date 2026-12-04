@@ -1617,15 +1617,15 @@ public final class PlayerActivity extends Activity {
         if(stepEpisode(direction,true))return;
         if(queueMode){stepQueue(direction,false);return;}
         if(work.optString("kind").equals("series")){Toast.makeText(this,direction<0?"已经是第一集":"已经是最后一集",Toast.LENGTH_SHORT).show();return;}
-        final long current=work.optLong("id");final int ticket=generation,hint=browsePosition;
+        final long current=work.optLong("id"),currentFile=file==null?0:file.optLong("id");final int ticket=generation,hint=browsePosition;
         String supplied=getIntent().getStringExtra("browse_path");
         final String path=supplied!=null?supplied:"/api/works?kind="+Uri.encode(work.optString("kind"));
         setNavigationPending(true);setPlaybackNotice(direction<0?"正在查找上个视频…":"正在查找下个视频…",Notice.LOADING);
         network.execute(()->{try{
-            VideoNavigator.Target target=VideoNavigator.adjacent(api,current,direction,path,hint,()->Thread.currentThread().isInterrupted()||ticket!=generation);
+            VideoNavigator.Target target=VideoNavigator.adjacent(api,current,currentFile,direction,path,hint,()->Thread.currentThread().isInterrupted()||ticket!=generation);
             runOnUiThread(()->{if(isDestroyed()||ticket!=generation)return;setNavigationPending(false);
                 if(target==null){setPlaybackNotice("当前列表没有更多视频",Notice.WARNING);Toast.makeText(this,direction<0?"已经是第一个视频":"已经是最后一个视频",Toast.LENGTH_SHORT).show();return;}
-                browsePosition=target.position;load(target.id,direction<0?-1:0);
+                browsePosition=target.position;load(target.id,target.fileId>0?target.fileId:direction<0?-1:0);
             });
         }catch(Exception error){runOnUiThread(()->{if(!isDestroyed()&&ticket==generation){setNavigationPending(false);setPlaybackNotice("切换失败："+error.getMessage(),Notice.WARNING);Toast.makeText(this,"无法读取相邻视频，请检查连接后重试",Toast.LENGTH_SHORT).show();}});}});
     }

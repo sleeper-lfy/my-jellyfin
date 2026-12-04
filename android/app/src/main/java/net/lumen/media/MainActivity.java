@@ -41,6 +41,10 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
     private String utilityPage="",actorPhoto="",actorPhotoName="";
     private boolean creatingSmartList;
     private Api connectionReturn;
+    private Api legacyOtherServer;
+    private String otherFolderId = "", otherFolderTitle = "", otherOverviewQuery = "";
+    private boolean otherAll, refreshOtherOnReturn;
+    private int otherOverviewOffset, otherOverviewScroll;
     private android.view.ViewGroup peopleGrid;
     private static final String[] GLOBAL_SHUFFLE_KINDS={"","movie","series","vr","fans","other"};
     private int shuffleRequest;
@@ -101,7 +105,7 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         navigationBack=new androidx.activity.OnBackPressedCallback(true){@Override public void handleOnBackPressed(){
-            if(detailId>0)returnLibrary();else if(!utilityPage.isEmpty())returnUtility();else if(!navigationHistory.isEmpty())restoreNavigation();else if(!mainPage.equals("home"))navigatePrimary("home");else{setEnabled(false);try{getOnBackPressedDispatcher().onBackPressed();}finally{setEnabled(true);}}
+            if(detailId>0)returnLibrary();else if(!utilityPage.isEmpty())returnUtility();else if(otherVideosBrowse()&&!otherFolderId.isEmpty())returnOtherOverview();else if(!navigationHistory.isEmpty())restoreNavigation();else if(!mainPage.equals("home"))navigatePrimary("home");else{setEnabled(false);try{getOnBackPressedDispatcher().onBackPressed();}finally{setEnabled(true);}}
         }};getOnBackPressedDispatcher().addCallback(navigationBack);
         sortField=getSharedPreferences("catalog",0).getString("sort","added");sortDescending=getSharedPreferences("catalog",0).getBoolean("descending",true);
         discoverySort=getSharedPreferences("discovery",0).getString("sort","discovered");discoveryDescending=getSharedPreferences("discovery",0).getBoolean("descending",true);
@@ -116,6 +120,10 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
         if(returned && api!=null) {
             Api client=api;network.execute(()->ProgressRecovery.flush(getApplicationContext(),client));
             if(detailId>0)openDetail(detailId);else if(continuePanel!=null)loadContinue();
+            else if(refreshOtherOnReturn&&otherVideosBrowse()){
+                refreshOtherOnReturn=false;
+                restoreBrowseState(browseState());
+            }
         }
         returned=true;
     }
@@ -140,11 +148,15 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
         state.putBoolean("descending",sortDescending);state.putBoolean("discoveryDescending",discoveryDescending);state.putBoolean("online",discoveryOnline);
         state.putString("results",discoveryResultIds==null?null:discoveryResultIds.toString());state.putBoolean("nextSearchFilters",discoveryNextSearchFilters!=null);state.putInt("discoveryGridIndex",discoveryGridIndex);state.putInt("discoveryGridScroll",discoveryGridScroll);
         state.putInt("offset",Math.max(offset,restoreOffset));state.putInt("scroll",browseScroll==null?restoreScroll:browseScroll.getScrollY());
+        state.putString("otherFolderId",otherFolderId);state.putString("otherFolderTitle",otherFolderTitle);
+        state.putBoolean("otherAll",otherAll);state.putInt("otherOverviewOffset",otherOverviewOffset);state.putInt("otherOverviewScroll",otherOverviewScroll);state.putString("otherOverviewQuery",otherOverviewQuery);
         return state;
     }
     private void restoreBrowseState(Bundle state) {
-        mediaLibraryId=state.getLong("mediaLibraryId",0);mediaLibraryName=state.getString("mediaLibraryName","");savedListScope=state.getLong("savedListScope",0);
         if(state==null){showLibrary();return;}
+        mediaLibraryId=state.getLong("mediaLibraryId",0);mediaLibraryName=state.getString("mediaLibraryName","");savedListScope=state.getLong("savedListScope",0);
+        otherFolderId=state.getString("otherFolderId","");otherFolderTitle=state.getString("otherFolderTitle","");
+        otherAll=state.getBoolean("otherAll");otherOverviewOffset=state.getInt("otherOverviewOffset");otherOverviewScroll=state.getInt("otherOverviewScroll");otherOverviewQuery=state.getString("otherOverviewQuery","");
         kind=state.getString("kind","");query=state.getString("query","");tagFilter=state.getString("tag","");actorFilter=state.getString("actor","");
         yearMinFilter=state.getString("yearMin","");yearMaxFilter=state.getString("yearMax","");ratingMinFilter=state.getString("ratingMin","");tagsAllFilter=state.getString("tagsAll","");tagsAnyFilter=state.getString("tagsAny","");tagsNotFilter=state.getString("tagsNot","");
         sortField=state.getString("sort","added");watchFilter=state.getString("watch","");savedList=state.getString("list","");discoverySort=state.getString("discoverySort","discovered");
@@ -258,6 +270,8 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
     }
     private void resetBrowseFilters(){
         mediaLibraryId=0;mediaLibraryName="";savedListScope=0;
+        otherFolderId="";otherFolderTitle="";otherOverviewQuery="";otherAll=false;refreshOtherOnReturn=false;
+        otherOverviewOffset=0;otherOverviewScroll=0;
         kind="";query="";tagFilter="";actorFilter="";yearMinFilter="";yearMaxFilter="";ratingMinFilter="";tagsAllFilter="";tagsAnyFilter="";tagsNotFilter="";watchFilter="";savedList="";
         favorites=false;watchlistOnly=false;dislikedOnly=false;recommended=false;discovery=false;actresses=false;navigationHistory.clear();clearDiscoverySearch();
     }
@@ -403,6 +417,7 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
         if(count>0)content.addView(selectedFilters);
         if(mainPage.equals("home")&&query.isEmpty()&&kind.isEmpty()){continuePanel=new LinearLayout(this);continuePanel.setOrientation(LinearLayout.VERTICAL);content.addView(continuePanel);loadContinue();}
         if(!actorFilter.isEmpty()){LinearLayout actorHeader=MediaStyle.row(this);actorHeader.setTag("actorIdentity");ImageView face=BiliMainUi.avatar(this,72);loadImage(face,actorFilter.equals(actorPhotoName)?actorPhoto:"");actorHeader.addView(face,new LinearLayout.LayoutParams(dp(72),dp(72)));LinearLayout identity=BiliMainUi.vertical(this);identity.addView(text(actorFilter,24,MediaStyle.TEXT));identity.addView(text("本地演员作品",13,MUTED));actorHeader.addView(identity,new LinearLayout.LayoutParams(0,-2,1));content.addView(actorHeader);}
+        if(otherVideosBrowse()){showOtherVideos();return;}
         LinearLayout listHeading=MediaStyle.actionRow(this);listHeading.setGravity(Gravity.CENTER_VERTICAL);listHeading.setPadding(0,dp(16),0,dp(8));listHeading.setTag("listHeading");
         String title=recommended?"为我推荐":discovery?"影片发现":actresses?"女演员墙":favorites?"收藏":watchlistOnly?"想看":!savedList.isEmpty()?savedList:query.isEmpty()?(home?"最近入库":"媒体库"):"搜索结果";
         catalogCount=text(mainPage.equals("home")?title:actresses?"本地演员":"正在读取数量…",mainPage.equals("home")?19:14,MediaStyle.TEXT);catalogCount.setTag("catalogCount");listHeading.addView(catalogCount,new LinearLayout.LayoutParams(0,-2,1));
@@ -621,8 +636,136 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
             status.setText(R.string.library_filter_note);
         });
     }
+    private boolean otherVideosBrowse(){
+        return api!=null && api!=legacyOtherServer && mainPage.equals("library") && kind.equals("other") && !discovery;
+    }
+
+    private void showOtherVideos(){
+        LinearLayout controls=MediaStyle.row(this);
+        Button folders=button("文件夹",()->{
+            if(!otherFolderId.isEmpty())returnOtherOverview();
+            else if(otherAll){otherAll=false;showLibrary();}
+        });
+        BiliMainUi.lightAction(folders,"folder",!otherAll);
+        controls.addView(folders);
+        Button all=button("全部视频",()->{
+            if(otherAll)return;
+            otherAll=true;otherFolderId="";otherFolderTitle="";showLibrary();
+        });
+        BiliMainUi.lightAction(all,"video",otherAll);
+        controls.addView(all);
+        if(otherAll){
+            controls.addView(new View(this),new LinearLayout.LayoutParams(0,1,1));
+            Button more=button("",()->{});
+            MediaStyle.quiet(more,"more","当前列表操作");
+            more.setOnClickListener(this::showListActions);
+            controls.addView(more,new LinearLayout.LayoutParams(dp(48),dp(48)));
+        }
+        content.addView(controls);
+        if(!otherFolderId.isEmpty()){
+            Button back=button("返回文件夹总览",this::returnOtherOverview);
+            BiliMainUi.lightAction(back,"back",false);
+            content.addView(back);
+        }
+        String heading=otherAll?"全部视频":otherFolderId.isEmpty()?"文件夹总览":otherFolderTitle;
+        catalogCount=BiliMainUi.section(this,heading);
+        catalogCount.setTag("otherVideoCount");
+        content.addView(catalogCount);
+        bottomNavigation();
+        loadOtherVideos();
+    }
+
+    private void openOtherFolder(JSONObject folder){
+        otherOverviewOffset=offset;
+        otherOverviewScroll=browseScroll.getScrollY();
+        otherOverviewQuery=query;
+        otherFolderId=folder.optString("id");
+        otherFolderTitle=folder.optString("name");
+        showLibrary();
+    }
+
+    private void returnOtherOverview(){
+        otherFolderId="";otherFolderTitle="";otherAll=false;query=otherOverviewQuery;
+        showLibrary();
+        restoreOffset=Math.max(1,otherOverviewOffset);
+        restoreScroll=otherOverviewScroll;
+    }
+
+    private String otherVideoPath(boolean all,String folder){
+        String path=listPath();
+        String filters=path.substring(path.indexOf('?')+1).replaceFirst("^offset=[0-9]+&limit=30&","");
+        return "/api/other-videos?mode="+(all?"all":"folders")+(folder.isEmpty()?"":"&folder="+android.net.Uri.encode(folder))+"&"+filters;
+    }
+
+    private void playOtherVideo(JSONObject video,String folder,boolean all,int index){
+        long work=video.optLong("work_id"),file=video.optLong("file_id");
+        if(work<=0||file<=0)return;
+        Intent intent=playerIntent(work,file,false,browseLibraryScope());
+        intent.putExtra("browse_path",otherVideoPath(all,folder));
+        intent.putExtra("browse_position",index);
+        refreshOtherOnReturn=true;
+        startActivity(intent);
+    }
+
+    private void loadOtherVideos(){
+        TextView loading=text("正在读取视频…",14,MUTED);
+        browseLoading=loading;content.addView(loading);
+        Api client=api;
+        int start=offset;
+        String path=otherVideoPath(otherAll,otherFolderId)+"&offset="+start+"&limit=24";
+        request(()->{
+            try{return client.get(path);}
+            catch(Api.StatusException error){
+                if(error.status==404||error.status==501)return new JSONObject().put("legacy",true);
+                throw error;
+            }
+        }, result->{
+            content.removeView(loading);browseLoading=null;
+            if(result.optBoolean("legacy")){legacyOtherServer=client;showLibrary();return;}
+            JSONArray items=result.getJSONArray("items");
+            int total=result.optInt("total");
+            boolean overview=result.optString("mode").equals("folders");
+            JSONObject folder=result.optJSONObject("folder");
+            if(folder!=null)otherFolderTitle=folder.optString("name",otherFolderTitle);
+            String heading=overview?"文件夹总览":otherAll?"全部视频":otherFolderTitle;
+            catalogCount.setText(heading+" · "+total+(overview?" 个文件夹":" 个视频"));
+            if(total==0)content.addView(DetailPresentation.empty(this,R.drawable.design_system_library,getString(R.string.mobile_library_empty)));
+            OtherVideoRows.OpenVideo details=(video,index)->openDetail(video.optLong("work_id"));
+            for(int i=0;i<items.length();i++){
+                JSONObject item=items.getJSONObject(i);
+                View row=overview
+                        ? OtherVideoRows.folder(this,item,()->openOtherFolder(item),
+                            (video,index)->playOtherVideo(video,item.optString("id"),false,-1),details,this::loadImage)
+                        : OtherVideoRows.video(this,item,start+i,otherAll,
+                            (video,index)->playOtherVideo(video,otherFolderId,otherAll,index),details,this::loadImage);
+                LinearLayout.LayoutParams params=new LinearLayout.LayoutParams(-1,-2);
+                params.bottomMargin=dp(8);
+                content.addView(row,params);
+            }
+            offset=start+items.length();
+            if(offset<restoreOffset&&offset<total&&items.length()>0){loadOtherVideos();return;}
+            if(restoreOffset>0){
+                restoreOffset=0;
+                int position=restoreScroll;ScrollView target=browseScroll;
+                target.post(()->target.scrollTo(0,position));
+            }
+            if(offset<total&&items.length()>0){
+                Button more=button("加载更多 · "+offset+" / "+total,()->{});
+                more.setOnClickListener(view->{content.removeView(more);loadOtherVideos();});
+                content.addView(more);
+            }
+        }, error->{
+            content.removeView(loading);browseLoading=null;
+            Button retry=button("读取失败，点击重试",()->{});
+            retry.setContentDescription("读取失败："+error+"。点击重试");
+            retry.setOnClickListener(view->{content.removeView(retry);loadOtherVideos();});
+            content.addView(retry);
+        });
+    }
+
     private void loadPage() {
         if(discovery){if(discoveryCoordinator!=null)discoveryCoordinator.loadPage();return;}
+        if(otherVideosBrowse()){loadOtherVideos();return;}
         TextView loading=text("正在读取媒体库…",14,MUTED);browseLoading=loading;content.addView(loading);String path=listPath();
         request(()->api.get(path),result->{
             content.removeView(loading);if(browseLoading==loading)browseLoading=null;JSONArray items=result.getJSONArray("items");int total=result.optInt("total");if(catalogCount!=null)catalogCount.setText(mainPage.equals("home")?(recommended?"为我推荐":"最近入库"):"共 "+total+" 部");
