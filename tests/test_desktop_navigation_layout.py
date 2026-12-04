@@ -315,7 +315,11 @@ def test_home_scrollbars_reserve_the_gutter_and_keep_all_shelves_reachable(qapp,
         _, recent = home.sections['最近入库']
         cell = recent.visualItemRect(recent.item(0))
         artwork = recent.card_regions(cell)[0]
-        assert (artwork.width(), artwork.height()) == (156,234)
+        if width == 1280:
+            assert artwork.width() == tokens.RECENT_POSTER_WIDTH
+        else:
+            assert artwork.width() >= 1.3 * tokens.RECENT_POSTER_WIDTH
+        assert abs(artwork.height() - artwork.width() * 3 / 2) <= 1
         assert recent.frosted_favorite and not recent.score_in_title
         vertical.setValue(0)
 
