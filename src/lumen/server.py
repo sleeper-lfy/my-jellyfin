@@ -20,6 +20,7 @@ import uuid
 from .core import Library, now
 from .media_date import release_day
 from .media_libraries import BUILTIN_SCOPE, scoped_files
+from . import playback_recovery
 
 
 class ApiError(Exception):
@@ -203,7 +204,8 @@ def public_tasks(library, query):
             else: reason = '有未完成项，请在电脑任务中心查看详情与重试。'
         elif status == 'external': reason = '已交给外部程序，后续进度请在电脑查看。'
         stage = data.get('stage')
-        stage_label = {'identify': '识别与补充资料', 'organize': '整理文件'}.get(stage, '') if isinstance(stage, str) else ''
+        stage_label = {'identify':'识别与补充资料','organize':'整理文件',
+                       'transfer':'传输视频','register':'已下载 · 入库'}.get(stage,'') if isinstance(stage,str) else ''
         label = TASK_LABELS.get(row['kind'], '后台任务')
         if row['kind'] == 'background' and isinstance(data.get('title'), str):
             for prefix, name in [('检查缺失影片资料', '资料检查'), ('补全缺失影片资料', '资料补全'), ('强制更新影片资料', '资料更新'),
@@ -369,7 +371,7 @@ class LanServer:
                             if not target.is_relative_to((service.directory/'cache').resolve()):raise ApiError(403,'截图不在缓存内')
                             return self.send_file(target,'image/jpeg')
                         if path == '/api/info':
-                            return self.send_json(200,{'name':'Lumen','api_version':1,'streaming':'direct','server_time':now(),'media_libraries':True,'builtin_library_scope':True})
+                            return self.send_json(200,{'name':'Lumen','api_version':1,'streaming':'direct','server_time':now(),'media_libraries':True,'builtin_library_scope':True,'playback_recovery':True})
                         if path == '/api/tasks':
                             return self.send_json(200, public_tasks(library, query))
                         if path == '/api/filters':
@@ -656,8 +658,11 @@ class LanServer:
                                 if len(service.sessions)>=128:raise ApiError(429,'活动播放会话过多')
                                 session=uuid.uuid4().hex
                                 with library.db:library.db.execute('INSERT INTO sessions(id,file_id,started) VALUES (?,?,?)',(session,file['id'],now()))
-                                service.sessions[session]={'file_id':file['id'],'time':service.clock(),'position':file['position'],'playing':False,'seq':-1,'duration':file['duration']}
-                            return self.send_json(200,{'session_id':session})
+                                revision=str(playback_recovery.revision(library,file['id']))
+                                service.sessions[session]={'file_id':file['id'],'time':service.clock(),'position':file['position'],'playing':False,'seq':-1,'duration':file['duration'],'revision':revision}
+                            return self.send_json(200,{'session_id':session,'revision':revision,'identity':file['digest']})
+                        if path == '/api/playback/recover':
+                            return self.send_json(200,playback_recovery.recover(library,body))
                         match=re.fullmatch(r'/api/playback/([a-f0-9]{32})/(tick|stop)',path)
                         if match:
                             return self.send_json(200,service.tick(library,match[1],body,match[2]=='stop'))
@@ -828,7 +833,7 @@ class LanServer:
             position=float(body.get('position',0)); seq=int(body.get('seq',-1));rate=float(body.get('rate',1))
             if not math.isfinite(position) or not math.isfinite(rate) or not 0<=position<=state['duration']+10 or not .25<=rate<=4:
                 raise ApiError(400,'播放位置或速度无效')
-            if seq<=state['seq']:return {'ok':True,'duplicate':True}
+            if seq<=state['seq']:return {'ok':True,'duplicate':True,'revision':state['revision']}
             for field in ['playing','seeking','completed']:
                 if field in body and type(body[field]) is not bool:raise ApiError(400,'播放状态须为布尔值')
             playing=body.get('playing',False)
@@ -840,11 +845,11 @@ class LanServer:
                 if watched:
                     library.db.execute('INSERT INTO activity VALUES (?,?,?) ON CONFLICT(session_id,day) DO UPDATE SET watched=watched+excluded.watched',(key,datetime.now().date().isoformat(),watched))
                 completed=bool(body.get('completed') and state['duration']>0 and position>=state['duration']-3)
-                library.db.execute('UPDATE files SET position=?,completed=? WHERE id=?',(0 if completed else position,int(completed),state['file_id']))
+                revision=playback_recovery.write_position(library,state['file_id'],position,completed)
                 if stop:library.db.execute('UPDATE sessions SET ended=? WHERE id=?',(now(),key))
-            state.update(time=self.clock(),position=position,playing=playing,seq=seq)
+            state.update(time=self.clock(),position=position,playing=playing,seq=seq,revision=revision)
             if stop:self.sessions.pop(key,None)
-            return {'ok':True}
+            return {'ok':True,'revision':revision}
 
     def stop(self):
         self.closing.set()

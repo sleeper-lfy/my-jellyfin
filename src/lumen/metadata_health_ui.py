@@ -60,7 +60,8 @@ def show_metadata_health(window):
     note=QLabel('只补充缺失资料与图片，保留现有内容、NFO 和锁定字段。选择表格中的影片可缩小处理范围。');note.setWordWrap(True);layout.addWidget(note)
     mode=QComboBox();mode.setObjectName('metadataRepairMode')
     mode.addItem('仅补充缺失资料与图片','missing')
-    mode.addItem('强制覆盖影片资料与图片','force');layout.addWidget(mode)
+    mode.addItem('强制覆盖影片资料与图片','force')
+    mode.addItem('仅补上映 / 首播日期','dates');layout.addWidget(mode)
     toolbar=QHBoxLayout();layout.addLayout(toolbar)
     scope=QComboBox();scope.setObjectName('healthScope');scope.addItem('全部本地影片','')
     for title,kind in [('电影','movie'),('电视剧','series'),('VR 电影','vr')]:scope.addItem(title,kind)
@@ -103,7 +104,8 @@ def show_metadata_health(window):
         action='强制覆盖' if mode.currentData()=='force' else '补全'
         fill.setText(f'{action}选中 {total} 部' if count else f'{action}全部 {total} 部')
         images.setText(f'仅补图 · {total} 部')
-        fill.setEnabled(total>0 and not busy[0]);images.setEnabled(total>0 and not busy[0] and mode.currentData()!='force')
+        images.setVisible(mode.currentData()=='missing')
+        fill.setEnabled(total>0 and not busy[0]);images.setEnabled(total>0 and not busy[0] and mode.currentData()=='missing')
     def render():
         kind = scope.currentData()
         rows = [item for item in all_rows if item['kind'] == kind] if kind else all_rows
@@ -119,6 +121,8 @@ def show_metadata_health(window):
             selection.select(restored, QItemSelectionModel.SelectionFlag.Select)
         if mode.currentData()=='force':
             status.setText(f'当前分类有 {len(rows)} 部本地影片可强制更新，包含资料完整的影片。')
+        elif mode.currentData()=='dates':
+            status.setText(f'当前分类有 {len(rows)} 部影片缺少精确日期。')
         else:
             status.setText(f'当前分类有 {len(rows)} 部影片存在缺失资料或图片。手工锁定或 NFO 保护的字段会保留。')
         update_target()
@@ -130,10 +134,10 @@ def show_metadata_health(window):
         all_rows=result['items'];render()
     def scan_now():
         if busy[0]:return
-        force=mode.currentData()=='force'
+        force=mode.currentData()=='force';dates_only=mode.currentData()=='dates'
         set_busy(True);status.setText('正在后台检查本地影片资料…')
         def scan_job(library,p):
-            try:return scan_health(library,progress=p,cancelled=p.cancelled,include_complete=force)
+            try:return scan_health(library,progress=p,cancelled=p.cancelled,include_complete=force,dates_only=dates_only)
             except ImportCancelled:return {'fatal':'检查已停止，可重新检查。'}
             except Exception as error:return {'fatal':'检查失败：'+str(error)}
         window.run_job('检查缺失影片资料',scan_job,scanned)
@@ -158,6 +162,7 @@ def show_metadata_health(window):
         identifiers = [item['id'] for item in targets]
         if not identifiers:status.setText('当前没有待处理影片。');return
         force=mode.currentData()=='force' and not images_only
+        dates_only=mode.currentData()=='dates'
         if force:
             confirm=QMessageBox(dialog);confirm.setWindowTitle('强制覆盖影片资料')
             confirm.setText(f'强制覆盖 {len(identifiers)} 部影片的资料与图片？')
@@ -169,9 +174,9 @@ def show_metadata_health(window):
             if confirm.exec()!=QMessageBox.StandardButton.Yes:return
         providers=source.currentData();set_busy(True);status.setText('资料修复已加入后台队列…')
         def repair_job(library,p):
-            try:return repair_many(library,identifiers,images_only=images_only,force=force,plugin_ids=providers,progress=p,cancelled=p.cancelled)
+            try:return repair_many(library,identifiers,images_only=images_only,force=force,dates_only=dates_only,plugin_ids=providers,progress=p,cancelled=p.cancelled)
             except Exception as error:return {'fatal':'修复未完成：'+str(error)}
-        window.run_job('强制更新影片资料' if force else '重试缺失图片' if images_only else '补全缺失影片资料',repair_job,complete)
+        window.run_job('强制更新影片资料' if force else '补上映 / 首播日期' if dates_only else '重试缺失图片' if images_only else '补全缺失影片资料',repair_job,complete)
     def change_mode():
         note.setText('强制模式会覆盖已有展示资料、自选图片、锁定及 NFO 字段；保留个人评分、喜欢／收藏等个人状态和播放记录。请选择需要更新的影片，执行前会列出范围。' if mode.currentData()=='force' else
                      '只补充缺失资料与图片，保留现有内容、NFO 和锁定字段。选择表格中的影片可缩小处理范围。')

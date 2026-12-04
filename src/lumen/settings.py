@@ -118,6 +118,7 @@ class Settings(ManagementDialog):
         backup_row.setSpacing(tokens.SPACE_8)
         backup_row.addWidget(button('备份本地数据库…', self.backup))
         backup_row.addWidget(button('恢复数据库备份…', self.restore))
+        backup_row.addWidget(button('媒体库迁移…', self.migration))
         from .support_bundle import show_export
         backup_row.addWidget(button('导出诊断包（先预览）…', lambda: show_export(window)))
         backup_row.addStretch()
@@ -381,6 +382,10 @@ class Settings(ManagementDialog):
         self.accept()
         from .media_management_ui import show_media_management
         show_media_management(self.window,section)
+
+    def migration(self):
+        from .migration_ui import show_migration
+        show_migration(self)
 
     def backup(self):
         from .dialogs import save_file_name

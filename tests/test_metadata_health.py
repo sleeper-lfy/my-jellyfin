@@ -242,3 +242,17 @@ def test_health_results_are_formatted_only_when_requested_and_keep_selection_by_
         dialog.close()
         qapp.processEvents()
         host.close()
+
+
+def test_dates_only_fills_matching_calendar_date_and_preserves_other_metadata(library,tmp_path,monkeypatch):
+    identifier=work(library,tmp_path)
+    library.edit_metadata(identifier,{'year':2020,'overview':'Already edited'},[])
+    monkeypatch.setattr(Plugins,'run',lambda self,plugin,operation,**kw:[{**record(),'released':'2020-04-06','year':2020}])
+    monkeypatch.setattr(Plugins,'fetch',lambda *args,**kw:pytest.fail('Date repair should not fetch art'))
+    assert scan_health(library,dates_only=True)['items'][0]['missing']==['released']
+    result=repair_many(library,[identifier],dates_only=True)
+    assert result['items'][0]['fields']==['released']
+    assert raw(library,identifier)['released']=='2020-04-06'
+    assert raw(library,identifier)['overview']=='Already edited'
+    assert not raw(library,identifier).get('poster')
+    assert scan_health(library,dates_only=True)['items']==[]

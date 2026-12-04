@@ -101,3 +101,62 @@ def test_bangumi_settings_save_masks_token(qapp, library):
     page.token.setText(TOKEN)
     page.save_action.click()
     assert bangumi.settings(library) == {'enabled': True, 'token': TOKEN}
+
+
+@pytest.mark.parametrize('provider,status,text',[
+    ('bangumi',401,'令牌无效'),('tmdb',403,'账号权限'),('bangumi',429,'请求过于频繁'),('tmdb',200,'连接成功'),
+])
+def test_provider_connection_probe_does_not_persist_or_follow_redirects(monkeypatch,provider,status,text):
+    import httpx
+    from lumen.provider_diagnostics import check_connection
+
+    def respond(request):
+        expected='/v0/me' if provider=='bangumi' else '/3/authentication'
+        assert request.url.path==expected and request.headers['Authorization']=='Bearer sample.test.token'
+        return httpx.Response(status,json={'success':True})
+    client=httpx.Client
+    monkeypatch.setattr(httpx,'Client',lambda **kw:client(transport=httpx.MockTransport(respond),**kw))
+    if status==200:
+        assert text in check_connection(provider,'sample.test.token','')
+    else:
+        with pytest.raises(ValueError,match=text):check_connection(provider,'sample.test.token','')
+
+
+def test_manual_match_reuses_original_task_with_an_edited_subject_link(qapp,library,monkeypatch):
+    from types import SimpleNamespace
+    from PySide6.QtWidgets import QInputDialog, QMessageBox
+    from lumen import matching
+    from lumen.ui import MainWindow
+
+    bangumi.save_settings(library,TOKEN,True)
+    identifier=add_work(library,'Synthetic anime','series',2020)
+    window=MainWindow(library.directory)
+    window.open_global_details(identifier,fetch=False)
+    page=window.detail_page
+    provider=bangumi.provider(library)
+    answers=iter([('Synthetic anime',True),('https://bgm.tv/subject/123',True)])
+    monkeypatch.setattr(QInputDialog,'getText',lambda *args,**kw:next(answers))
+    monkeypatch.setattr(QMessageBox,'information',lambda *args,**kw:None)
+    monkeypatch.setattr(window,'reload_details',lambda *_:None)
+    def run_job(title,call,done):
+        done(call(library,SimpleNamespace(cancelled=lambda:False)))
+    monkeypatch.setattr(window,'run_job',run_job)
+    operations=[]
+    def fetch(self,plugin,operation,**params):
+        operations.append((operation,params.get('query') or params.get('url')))
+        return [{'id':'123'}] if operation=='detail' else []
+    monkeypatch.setattr(Plugins,'run',fetch)
+    monkeypatch.setattr(matching,'CandidatePicker',lambda *args,**kwargs:SimpleNamespace(
+        exec=lambda:True,selection=lambda:{'id':'123'},force_overwrite=lambda:False,deleteLater=lambda:None))
+    applied=[]
+    monkeypatch.setattr(matching,'apply_match',lambda lib,plugin,operation,candidate,work_id,**options:applied.append(work_id) or {})
+    try:
+        page.scrape_query(provider,'Synthetic anime',None)
+        row=library.db.execute("SELECT id,kind,payload,status FROM tasks WHERE kind='match'").fetchone()
+        task=dict(row);task['payload']=json.loads(task['payload'])
+        assert task['status']=='pending' and task['payload']['title']=='Synthetic anime'
+        page.scrape(task)
+        assert operations==[('search','Synthetic anime'),('detail','https://bgm.tv/subject/123')]
+        assert applied==[identifier]
+        assert library.db.execute('SELECT status FROM tasks WHERE id=?',(task['id'],)).fetchone()[0]=='done'
+    finally:window.close()

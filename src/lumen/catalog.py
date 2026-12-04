@@ -106,13 +106,14 @@ class CatalogActions:
         queue=self.setting('queue',{'ids':[],'index':0})
         self.edit_queue([i for i in queue['ids'] if i!=work_id])
 
-    def relocate_root(self, old_root, new_root, progress=None):
+    def relocate_root(self, old_root, new_root, progress=None, *, file_ids=None):
         from .core import fingerprint, check_cancelled
         old,new=Path(old_root).resolve(),Path(new_root).resolve()
         if not new.is_dir() or old==new:raise ValueError('请选择不同的有效新目录')
-        plans=[];cancelled=getattr(progress,'cancelled',None)
+        plans=[];affected_works=set();cancelled=getattr(progress,'cancelled',None)
         for row in self.db.execute('SELECT * FROM files').fetchall():
             check_cancelled(cancelled);f=dict(row)
+            if file_ids is not None and f['id'] not in file_ids:continue
             try:relative=Path(f['path']).resolve().relative_to(old)
             except ValueError:continue
             target=(new/relative).resolve()
@@ -125,6 +126,7 @@ class CatalogActions:
                 expected=fingerprint(f['path'],cancelled=cancelled)
             if fingerprint(target,cancelled=cancelled)!=expected:raise ValueError('文件校验不一致：'+str(relative))
             plans.append((str(target),str(new),expected,f['id']))
+            affected_works.add(f['work_id'])
         if not plans:raise ValueError('原目录下没有媒体记录')
         def rewrite(value):
             if isinstance(value,dict):return {k:rewrite(v) for k,v in value.items()}
@@ -137,8 +139,7 @@ class CatalogActions:
         with self.db:
             self.db.executemany('UPDATE files SET path=?,root=?,digest=? WHERE id=?',plans)
             self.db.executemany('DELETE FROM import_cache WHERE file_id=?',[(p[3],) for p in plans])
-            ids={r[0] for r in self.db.execute('SELECT DISTINCT work_id FROM files WHERE root=?',(str(new),))}
-            for identifier in ids:
+            for identifier in affected_works:
                 work=self.work(identifier)
                 self.db.execute('UPDATE works SET metadata=?,thumbnail=? WHERE id=?',(json.dumps(rewrite(work['metadata']),ensure_ascii=False),rewrite(work['thumbnail']),identifier))
         return {'relocated':len(plans)}

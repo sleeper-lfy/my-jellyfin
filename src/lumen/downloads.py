@@ -2,6 +2,8 @@
 from pathlib import Path
 from urllib.parse import urlparse
 import os
+import re
+from threading import Lock
 import hashlib
 import json
 import shutil
@@ -14,59 +16,125 @@ from .core import ImportCancelled, check_cancelled
 from .media_libraries import BUILTIN_SCOPE, KINDS, attach, get, list_libraries, owner_for_path, scoped_files
 
 
-def download_direct(library, plugin_id, url, target, progress=None, cancelled=None, overwrite=False, *, resolve_target=None):
+_active_transfers = set()
+_transfer_lock = Lock()
+
+
+def _strong_etag(value):
+    return value if re.fullmatch(r'"[!#-~]*"', value or '') and len(value) <= 512 else None
+
+
+def download_direct(library, plugin_id, url, target, progress=None, cancelled=None, overwrite=False, *,
+                    resolve_target=None, task_id=None, library_task=None):
     from .plugins import Plugins
     plugin=next((item for item in Plugins(library).installed() if item['id']==plugin_id),None)
     parsed=urlparse(url)
     if plugin is None or parsed.scheme not in {'http','https'} or parsed.hostname not in plugin['domains'] or parsed.username or parsed.password:
         raise ValueError('下载地址不在插件声明的 HTTP/HTTPS 域名内')
-    target=Path(target)
-    if target.exists() and not overwrite and not resolve_target:raise ValueError('目标文件已存在')
-    task_id=uuid.uuid4().hex
+    task_id=task_id or uuid.uuid4().hex
+    if not re.fullmatch(r'[0-9a-f]{32}',task_id):raise ValueError('下载任务编号无效')
+    claim=(library.directory,task_id)
+    with _transfer_lock:
+        if claim in _active_transfers:raise ValueError('此下载任务正在执行')
+        _active_transfers.add(claim)
+    try:
+        return _transfer(library,plugin,url,Path(target),progress,cancelled,overwrite,resolve_target,task_id,library_task)
+    finally:
+        with _transfer_lock:_active_transfers.discard(claim)
+
+
+def _transfer(library,plugin,url,target,progress,cancelled,overwrite,resolve_target,task_id,library_task):
+    row=library.db.execute("SELECT payload,status,result FROM tasks WHERE id=? AND kind='download'",(task_id,)).fetchone()
+    previous=json.loads(row['payload']) if row else {}
+    saved=Path(previous.get('target') or target)
+    same_target=saved==target or resolve_target is not None and saved.parent==target.parent
+    if same_target and previous.get('plugin')==plugin['id'] and previous.get('url')==url:
+        target=saved
+        if row['status']=='done' and target.is_file():
+            result=json.loads(row['result'])
+            if result.get('sha256') and target.stat().st_size==result.get('bytes'):
+                with target.open('rb') as stream:actual=hashlib.file_digest(stream,'sha256').hexdigest()
+                if actual==result['sha256']:return result
+    else:
+        previous={}
+    if target.exists() and not overwrite and (resolve_target is None or previous):raise ValueError('目标文件已存在')
     temporary=target.with_name(target.name+'.'+task_id+'.part')
-    payload={'url':url,'plugin':plugin_id,'target':str(target),'bytes':0,'total':0}
+    if temporary.is_symlink():raise ValueError('下载临时文件不能是链接')
+    etag=_strong_etag(previous.get('etag'))
+    total=previous.get('total',0)
+    count=temporary.stat().st_size if temporary.is_file() else 0
+    if not etag or not 0<count<total:
+        count=0;etag=None;total=0
+    payload={'url':url,'plugin':plugin['id'],'target':str(target),'bytes':count,'total':total,'etag':etag}
+    if library_task:payload['download_library_task']=library_task
     library.task(task_id,'download','running',payload)
     proxy=plugin['config'].get('proxy','inherit')
     if proxy=='inherit':proxy=library.setting('proxy','')
-    count=0
     digest=hashlib.sha256()
     last_saved=time.monotonic()
     try:
         check_cancelled(cancelled)
         with httpx.Client(proxy=proxy or None,trust_env=False,timeout=httpx.Timeout(30,connect=20),follow_redirects=False) as client:
-            with client.stream('GET',url,headers={'User-Agent':'Lumen/0.4','Accept-Encoding':'identity'}) as response:
-                response.raise_for_status()
-                if response.is_redirect:raise ValueError('下载重定向被拒绝，请让插件返回最终下载地址')
-                if resolve_target:
-                    target=Path(resolve_target(response.headers))
-                    if target.exists() and not overwrite:raise ValueError('目标文件已存在，未覆盖')
-                    temporary=target.with_name(target.name+'.'+task_id+'.part')
-                    payload['target']=str(target)
-                target.parent.mkdir(parents=True,exist_ok=True)
-                total=int(response.headers.get('content-length','0'))
-                payload['total']=total
-                with temporary.open('xb') as stream:
-                    for block in response.iter_bytes(256*1024):
-                        check_cancelled(cancelled)
-                        stream.write(block);digest.update(block);count+=len(block);payload['bytes']=count
-                        if time.monotonic()-last_saved>=1:
-                            library.task(task_id,'download','running',payload)
-                            last_saved=time.monotonic()
-                        if progress:progress(count,total,f'下载 {count/1048576:.1f} MB'+(f' / {total/1048576:.1f} MB' if total else ''))
-                if total and count!=total:raise ValueError('下载长度与服务器声明不符')
+            for _ in range(2):
+                headers={'User-Agent':'Lumen/0.4','Accept-Encoding':'identity'}
+                if count:headers.update(Range=f'bytes={count}-', **{'If-Range':etag})
+                with client.stream('GET',url,headers=headers) as response:
+                    if response.is_redirect:raise ValueError('下载重定向被拒绝，请让插件返回最终下载地址')
+                    if count and response.status_code in {206,416}:
+                        expected=f'bytes {count}-{total-1}/{total}'
+                        if (response.status_code!=206 or response.headers.get('content-range')!=expected
+                                or response.headers.get('etag')!=etag):
+                            temporary.unlink(missing_ok=True);count=0;etag=None;total=0
+                            continue
+                    else:
+                        response.raise_for_status()
+                        if response.status_code!=200:raise ValueError('来源未返回完整视频')
+                        temporary.unlink(missing_ok=True)
+                        count=0;etag=None;total=0
+                        if resolve_target:target=Path(resolve_target(response.headers))
+                        if target.exists() and not overwrite:raise ValueError('目标文件已存在，未覆盖')
+                        temporary=target.with_name(target.name+'.'+task_id+'.part')
+                        if temporary.exists() or temporary.is_symlink():raise ValueError('下载临时文件已存在')
+                        etag=_strong_etag(response.headers.get('etag'))
+                        total=int(response.headers.get('content-length','0'))
+                        payload.update(target=str(target),total=total,etag=etag,bytes=0)
+                        library.task(task_id,'download','running',payload)
+                    if response.headers.get('content-encoding','identity').lower()!='identity':
+                        raise ValueError('来源未按原始字节返回视频')
+                    target.parent.mkdir(parents=True,exist_ok=True)
+                    if count:
+                        with temporary.open('rb') as prefix:
+                            while block:=prefix.read(256*1024):
+                                check_cancelled(cancelled);digest.update(block)
+                        if progress:progress(count,total,'继续下载')
+                    with temporary.open('ab' if count else 'xb') as stream:
+                        for block in response.iter_bytes():
+                            check_cancelled(cancelled)
+                            if total and count+len(block)>total:raise ValueError('下载长度超出服务器声明')
+                            stream.write(block);digest.update(block);count+=len(block);payload['bytes']=count
+                            if time.monotonic()-last_saved>=1:
+                                library.task(task_id,'download','running',payload);last_saved=time.monotonic()
+                            if progress:progress(count,total,f'下载 {count/1048576:.1f} MB'+(f' / {total/1048576:.1f} MB' if total else ''))
+                    if total and count!=total:raise ValueError('下载长度与服务器声明不符')
+                    break
+            else:raise ValueError('来源无法返回可验证的视频正文')
         check_cancelled(cancelled)
         if target.exists() and not overwrite:raise ValueError('目标文件已存在')
         if overwrite:
             os.replace(temporary,target)
         elif os.name == 'nt':
-            os.rename(temporary,target)  # Windows rename fails atomically if the target exists.
+            os.rename(temporary,target)
         else:
-            os.link(temporary,target)  # Atomic no-replace publication on the same filesystem.
+            os.link(temporary,target)
             temporary.unlink()
-        library.task(task_id,'download','done',payload,{'path':str(target),'bytes':count})
-        return {'path':str(target),'bytes':count,'sha256':digest.hexdigest()}
+        payload.pop('etag',None)
+        result={'path':str(target),'bytes':count,'sha256':digest.hexdigest()}
+        library.task(task_id,'download','done',payload,result)
+        return result
     except Exception as exc:
-        temporary.unlink(missing_ok=True)
+        retain=not isinstance(exc,ImportCancelled) and etag and 0<count<total and temporary.is_file()
+        if not retain:temporary.unlink(missing_ok=True)
+        payload.update(etag=etag if retain else None,bytes=count if retain else 0,total=total)
         library.task(task_id,'download','cancelled' if isinstance(exc,ImportCancelled) else 'failed',payload,error=str(exc))
         raise
 
@@ -292,7 +360,7 @@ def download_to_library(library, work_id, index, progress=None, cancelled=None, 
     target = download_target(library, work_id, kind=kind, media_library_id=media_library_id, directory=directory)
     folder = Path(target['directory']); folder.mkdir(parents=True,exist_ok=True)
     task_id=task_id or uuid.uuid4().hex
-    payload={'work_id':work_id,'index':index,'expected_url':entry['url'],**target,'bytes':0,'total':0}
+    payload={'work_id':work_id,'index':index,'expected_url':entry['url'],**target,'bytes':0,'total':0,'stage':'transfer'}
     def report(done,total,message):
         elapsed=max(.001,time.monotonic()-report.previous[0]);speed=max(0,done-report.previous[1])/elapsed;report.previous=(time.monotonic(),done)
         payload.update(bytes=done,total=total,message=message,bytes_per_second=round(speed,2))
@@ -305,8 +373,10 @@ def download_to_library(library, work_id, index, progress=None, cancelled=None, 
     saved=None
     try:
         saved=download_direct(library,work['metadata'].get('download_plugin'),entry['url'],folder/'video.mp4',report,cancelled,
-            resolve_target=lambda headers:folder/video_filename(headers,entry['url'],work['title']))
+            resolve_target=lambda headers:folder/video_filename(headers,entry['url'],work['title']),
+            task_id=uuid.uuid5(uuid.NAMESPACE_URL,'lumen-download:'+task_id).hex,library_task=task_id)
         payload['path']=saved['path']
+        payload.update(stage='register',message='文件已下载，正在检查并入库')
         library.task(task_id,'download-library','importing',payload)
         def import_progress(done,total,message):
             payload['message']=message;library.task(task_id,'download-library','importing',payload)

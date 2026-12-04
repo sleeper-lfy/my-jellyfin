@@ -8,9 +8,10 @@ from pathlib import Path
 from urllib.parse import urlparse
 from .core import check_cancelled, ImportCancelled, now, identity
 from .plugins import Plugins, validate_metadata, external_ids_conflict
+from .media_date import release_day
 
 FIELDS = ('overview', 'tags', 'actors', 'poster')
-LABELS = {'title':'标题', 'year':'年份', 'overview':'简介', 'tags':'标签', 'actors':'演员',
+LABELS = {'title':'标题', 'year':'年份', 'released':'上映 / 首播日期', 'overview':'简介', 'tags':'标签', 'actors':'演员',
           'directors':'导演', 'aliases':'别名', 'poster':'海报', 'cover':'缩略图', 'stills':'剧照', 'images':'图片缓存'}
 
 
@@ -64,7 +65,7 @@ def image_requests(library, work):
     return requests
 
 
-def scan_health(library, work_ids=None, progress=None, cancelled=None, *, include_complete=False):
+def scan_health(library, work_ids=None, progress=None, cancelled=None, *, include_complete=False, dates_only=False):
     wanted = set(work_ids) if work_ids is not None else None
     rows = library.db.execute("SELECT id FROM works WHERE kind IN ('movie','series','vr') AND EXISTS (SELECT 1 FROM files WHERE work_id=works.id) ORDER BY title,id").fetchall()
     items=[]
@@ -72,9 +73,13 @@ def scan_health(library, work_ids=None, progress=None, cancelled=None, *, includ
         check_cancelled(cancelled)
         if wanted is not None and row['id'] not in wanted: continue
         work = _read(library,row['id']); metadata=work['metadata']; protected=_protected(library,work)
-        missing=[field for field in ('overview','tags','actors') if not metadata.get(field)]
-        if not _poster_present(library,work): missing.append('poster')
-        requests=image_requests(library,work)
+        if dates_only:
+            missing=[] if release_day(work) else ['released']
+            requests=[]
+        else:
+            missing=[field for field in ('overview','tags','actors') if not metadata.get(field)]
+            if not _poster_present(library,work): missing.append('poster')
+            requests=image_requests(library,work)
         if include_complete or missing or requests:
             sources=[dict(row) for row in library.db.execute('SELECT plugin,site,url,source_id FROM sources WHERE work_id=?',(work['id'],))]
             items.append({'id':work['id'],'title':work['title'],'kind':work['kind'],'missing':missing,
@@ -91,8 +96,12 @@ def _providers(library, work, manager, plugin_ids):
     enabled={p['id']:p for p in manager.installed() if p['config'].get('enabled')
              and (p['id'] in known or not p.get('media_kinds') or work['kind'] in p['media_kinds'])}
     if plugin_ids is None:
+        from .media_libraries import get,work_libraries
         rule=library.setting('partition:'+work['kind'],{})
         ids=[source['plugin'] for source in associated]
+        for identifier in work_libraries(library,work['id']):
+            config=get(library,identifier)['config']
+            ids.extend((config.get('plugin',''),*config.get('fallback_plugins',[])))
         ids += [rule.get('plugin',''), *rule.get('fallback_plugins',[]), *library.setting('numbered_fallbacks:'+work['kind'],[])]
     else: ids=list(plugin_ids)
     return [(enabled[identifier],next((source for source in associated if source['plugin']==identifier),None))
@@ -133,7 +142,7 @@ def _detail(library, work, manager, plugin, source, *, refresh=False, cancelled=
     return aligned
 
 
-def _fill(library, work_id, plugin, record):
+def _fill(library, work_id, plugin, record, *, dates_only=False):
     """Commit only still-empty fields under the write lock; never replace identity."""
     changed=[]
     with library.db:
@@ -144,11 +153,20 @@ def _fill(library, work_id, plugin, record):
         known=dict(library.db.execute('SELECT namespace,value FROM external_ids WHERE work_id=?',(work_id,)).fetchall())
         if external_ids_conflict(known.items(),{key.lower():value for key,value in record.get('external_ids',{}).items() if value is not None}):
             raise ValueError('来源的外部编号与当前影片冲突')
-        for field in ('overview','tags','actors','poster','cover','stills'):
+        year=work['year']
+        if dates_only and 'released' not in protected and not release_day(work):
+            day=release_day({'metadata':record})
+            if day:
+                source_year=int(day[:4])
+                if year and year!=source_year:
+                    raise ValueError('来源日期与现有年份不同，请核对条目')
+                metadata['released']=day;changed.append('released')
+                if 'year' not in protected:year=source_year
+        for field in (() if dates_only else ('overview','tags','actors','poster','cover','stills')):
             if field in protected or metadata.get(field) or not record.get(field): continue
             if field=='poster' and _poster_present(library,work): continue
             metadata[field]=copy.deepcopy(record[field]);changed.append(field)
-        provenance=metadata.setdefault('health_image_sources',{})
+        provenance={} if dates_only else metadata.setdefault('health_image_sources',{})
         for field in changed:
             if field in {'poster','cover'}:provenance[metadata[field]]=plugin['id']
             if field=='actors':
@@ -157,7 +175,7 @@ def _fill(library, work_id, plugin, record):
             if field=='stills':
                 for url in metadata['stills']:provenance[url]=plugin['id']
         if changed:
-            library.db.execute('UPDATE works SET metadata=? WHERE id=?',(json.dumps(metadata,ensure_ascii=False),work_id))
+            library.db.execute('UPDATE works SET metadata=?,year=? WHERE id=?',(json.dumps(metadata,ensure_ascii=False),year,work_id))
             library.db.execute('INSERT OR IGNORE INTO sources VALUES (?,?,?,?,?,?,?,?)',
                 (work_id,plugin['id'],plugin['name'],str(record['id']),record['url'],now(),record.get('site_added'),record.get('rating')))
     return changed
@@ -342,8 +360,8 @@ def overwrite_metadata(library, plugin, record, work_id, *, cancelled=None, snap
     return _overwrite(library,work,plugin,record,manager,cancelled,selected)
 
 
-def repair_many(library, work_ids, *, images_only=False, force=False, plugin_ids=None, progress=None, cancelled=None):
-    if images_only and force:raise ValueError('强制覆盖需要重新获取影片资料，不能同时仅重试图片')
+def repair_many(library, work_ids, *, images_only=False, force=False, dates_only=False, plugin_ids=None, progress=None, cancelled=None):
+    if sum((images_only,force,dates_only))>1:raise ValueError('请选择一种资料修复模式')
     result={'updated':0,'images':0,'failed':0,'skipped':0,'items':[]}
     identifiers=list(dict.fromkeys(work_ids))
     for index,work_id in enumerate(identifiers):
@@ -371,19 +389,24 @@ def repair_many(library, work_ids, *, images_only=False, force=False, plugin_ids
             elif not images_only:
                 manager=Plugins(library);providers=_providers(library,work,manager,plugin_ids)
                 wanted=[field for field in FIELDS if field not in _protected(library,work) and not work['metadata'].get(field) and not(field=='poster' and _poster_present(library,work))]
+                if dates_only:
+                    wanted=['released'] if 'released' not in _protected(library,work) and not release_day(work) else []
                 if wanted and not providers:item['errors'].append('没有可用影片来源；请配置或启用搜索 / 详情插件')
                 for plugin,source in providers:
                     if not wanted:break
                     check_cancelled(cancelled)
                     try:
                         record=_detail(library,work,manager,plugin,source,cancelled=cancelled)
-                        item['fields']+=_fill(library,work_id,plugin,record)
+                        item['fields']+=_fill(library,work_id,plugin,record,dates_only=dates_only)
                         work=_read(library,work_id)
-                        wanted=[field for field in wanted if not work['metadata'].get(field)]
+                        if dates_only:
+                            if release_day(work):wanted=[]
+                        else:
+                            wanted=[field for field in wanted if not work['metadata'].get(field)]
                     except ImportCancelled:raise
                     except Exception as error:item['errors'].append(plugin['name']+'：'+str(error))
                 if wanted and providers:item['errors'].append('来源未补齐：'+'、'.join(LABELS[field] for field in wanted))
-            if not force:
+            if not force and not dates_only:
                 images=retry_images(library,work_id,plugin_ids,cancelled)
                 item['images']=images['updated'];item['errors'] += [LABELS.get(error['field'],error['field'])+'：'+error['error'] for error in images['errors']]
             if item['fields'] or item['images']:result['updated']+=1

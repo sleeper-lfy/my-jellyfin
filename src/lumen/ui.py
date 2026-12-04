@@ -1564,7 +1564,7 @@ class Details(QWidget):
         from .merge_ui import merge_catalog_work
         return merge_catalog_work(self)
 
-    def scrape(self):
+    def scrape(self, retry=None):
         from . import bangumi, tmdb
         known = {source['plugin'] for source in self.work['sources']}
         available = [p for p in Plugins(self.library).installed() if p['config'].get('enabled')
@@ -1584,6 +1584,15 @@ class Details(QWidget):
         if rule_scope not in (None, BUILTIN_SCOPE):
             preferred=get(self.library,rule_scope)['config']['plugin']
             default=next((i for i,p in enumerate(available) if p['id']==preferred),default)
+        if retry is not None:
+            previous=retry['payload']
+            plugin=next((item for item in available if item['id']==previous.get('plugin')),None)
+            if plugin is None:
+                QMessageBox.information(self,'刮削来源','请先启用此任务的刮削来源，再从任务中心重试。')
+                return
+            self.scrape_query(plugin,previous.get('query') or self.work['title'],previous.get('media_library_id'),
+                              retry['id'] if retry['kind']=='match' else None)
+            return
         names = [p['name'] for p in available]
         setup_label = '配置内置 TMDB…'
         bangumi_setup_label = '配置 Bangumi…'
@@ -1608,6 +1617,11 @@ class Details(QWidget):
         elif plugin['id'] in {tmdb.ID, bangumi.ID}:
             from .ingestion import title_for_search
             initial = title_for_search(self.work)
+        self.scrape_query(plugin,initial,rule_scope)
+
+    def scrape_query(self,plugin,initial,rule_scope,task_id=None):
+        from . import bangumi, tmdb
+        from uuid import uuid4
         text, ok = QInputDialog.getText(self, '匹配影片', plugin.get('input_hint', '输入关键词或完整详情页 URL'), text=initial)
         if not ok or not text.strip():
             return
@@ -1616,18 +1630,32 @@ class Details(QWidget):
         if operation not in plugin['capabilities']:
             QMessageBox.information(self, '刮削来源', '此插件不支持关键词搜索，请输入完整详情页 URL。' if operation == 'search' else '此插件不支持详情链接，请输入关键词搜索。')
             return
-        def complete(results):
+        task_id=task_id or uuid4().hex
+        payload={'manual':True,'work_id':self.work_id,'title':self.work['title'],'plugin':plugin['id'],
+                 'query':text,'media_library_id':rule_scope}
+        def record(lib,status,error=None):
+            lib.task(task_id,'match',status,payload,error=error)
+
+        def save_match(lib,progress,selected_operation,candidate,**options):
+            from .matching import apply_match
+            try:
+                result=apply_match(lib,plugin,selected_operation,candidate,payload['work_id'],
+                                   cancelled=progress.cancelled,interactive=True,media_library_id=rule_scope,**options)
+            except Exception as error:
+                record(lib,'cancelled' if isinstance(error,ImportCancelled) else 'failed',str(error))
+                raise
+            if not (isinstance(result,dict) and (result.get('conflict') or result.get('type_conflict'))):
+                record(lib,'done')
+            return result
+
+        def complete(result):
             if self.window.detail_page is not self:
                 return
+            results=result['results']
             if not results:
-                if plugin['id'] == bangumi.ID:
-                    message = 'Bangumi 未返回候选，请核对片名及账号访问权限，或直接粘贴条目链接。'
-                else:
-                    message = '所选来源未收录此番号，请核对番号或调整来源顺序。' if plugin.get('engine') else '未找到候选，请手动指定详情页'
-                self.library.task(__import__('uuid').uuid4().hex, 'match', 'pending', {'work_id': self.work_id, 'plugin': plugin['id']}, error=message)
-                QMessageBox.information(self.window, '待处理', message + '\n已记录到任务列表。')
+                QMessageBox.information(self.window, '待处理', result['message']+'\n可在任务中心修改关键词或粘贴条目链接后重试。')
                 return
-            from .matching import CandidatePicker, apply_match
+            from .matching import CandidatePicker
             picker = CandidatePicker(self.library.directory, plugin['id'], results, self.window, allow_force=True)
             accepted = picker.exec()
             candidate = picker.selection()
@@ -1647,8 +1675,7 @@ class Details(QWidget):
                                                 QMessageBox.StandardButton.Cancel) != QMessageBox.StandardButton.Yes:
                             return
                         self.window.run_job('按本地分类更新资料',
-                            lambda lib,p:apply_match(lib,plugin,'detail',candidate,work_id,cancelled=p.cancelled,
-                                force=force,interactive=True,snapshot=result['snapshot'],media_library_id=rule_scope,confirmed_kind=True),saved)
+                            lambda lib,p:save_match(lib,p,'detail',candidate,force=force,snapshot=result['snapshot'],confirmed_kind=True),saved)
                         return
                     if isinstance(result,dict) and result.get('conflict'):
                         from .matching import MatchConflictDialog
@@ -1661,19 +1688,30 @@ class Details(QWidget):
                             from .merge_ui import preview_and_merge
                             preview_and_merge(self,[work['id'] for work in conflict['related']]);return
                         self.window.run_job('按选择更新刮削资料',
-                            lambda lib,progress:apply_match(lib,plugin,'detail',result['candidate'],work_id,
-                                cancelled=progress.cancelled,force=force,interactive=True,resolution=choice,snapshot=result['snapshot'],media_library_id=rule_scope),saved)
+                            lambda lib,progress:save_match(lib,progress,'detail',result['candidate'],force=force,resolution=choice,snapshot=result['snapshot']),saved)
                         return
                     self.window.reload_details(work_id)
                     if isinstance(result,dict) and result.get('errors'):
                         QMessageBox.information(self.window,'部分图片未完成','影片资料已更新；以下图片可在资料修复中重试：\n'+'\n'.join(result['errors']))
                 self.window.run_job('保存刮削资料与图片',
-                    lambda lib, progress: apply_match(lib, plugin, operation, candidate, work_id, cancelled=progress.cancelled, force=force, interactive=True,media_library_id=rule_scope),
+                    lambda lib,progress:save_match(lib,progress,operation,candidate,force=force),
                     saved)
         parameters = {'url': text} if operation == 'detail' else {'query': text}
         if plugin['id'] == tmdb.ID:
             parameters['kind'] = self.work['kind']
-        self.window.run_job('搜索刮削来源', lambda lib, p: Plugins(lib).run(plugin['id'], operation, cancelled=p.cancelled, progress=p, refresh=True, **parameters), complete)
+        def search(lib,progress):
+            record(lib,'running')
+            try:
+                if rule_scope is not None:lib.work(payload['work_id'],rule_scope)
+                results=Plugins(lib).run(plugin['id'],operation,cancelled=progress.cancelled,progress=progress,
+                                         match_task_id=task_id,refresh=True,**parameters)
+            except Exception as error:
+                record(lib,'cancelled' if isinstance(error,ImportCancelled) else 'failed',str(error))
+                raise
+            message='所选来源未返回匹配结果。' if not results else None
+            record(lib,'pending',message)
+            return {'results':results,'message':message}
+        self.window.run_job('搜索刮削来源',search,complete)
 
 
     def organize(self):
@@ -2110,7 +2148,7 @@ class MainWindow(QMainWindow):
         self.watch_scheduler=QTimer(self);self.watch_scheduler.setInterval(10000);self.watch_scheduler.timeout.connect(self.schedule_watched);self.watch_scheduler.start()
         if desktop_client is None:
             with self.library.db:
-                self.library.db.execute("UPDATE tasks SET status='cancelled',error='应用重启，未完成任务可重试' WHERE kind='background' AND status IN ('running','paused','queued')")
+                self.library.db.execute("UPDATE tasks SET status='cancelled',error='应用重启，未完成任务可重试' WHERE kind IN ('background','download','download-library','match') AND status IN ('running','paused','queued','importing')")
 
     def refresh_media_libraries(self):
         from .media_libraries import list_libraries
@@ -3669,7 +3707,12 @@ class MainWindow(QMainWindow):
                 states={'pending':'待确认','retry':'等待自动重试','queued':'排队中','running':'进行中','paused':'已暂停','importing':'入库中','failed':'失败','partial':'部分完成','done':'成功','cancelled':'已停止','external':'外部工具处理'}
                 kinds={'ingest':'自动入库','import':'导入','media':'补充媒体','scrape':'刮削','download':'HTTP 下载','download-library':'下载并入库','match':'匹配确认','move':'文件整理','background':'后台处理'}
                 timestamp = task['updated'][:19].replace('T', ' ')
-                for column,text in enumerate([payload.get('title',kinds.get(task['kind'],task['kind'])),states.get(state,state),timestamp,detail]):
+                state_label=states.get(state,state)
+                if task['kind']=='download-library':
+                    if state=='running' and payload.get('stage')=='transfer':state_label='下载中'
+                    if state=='importing' and payload.get('path'):state_label='已下载 · 入库中'
+                    if state=='partial' and payload.get('path'):state_label='已下载 · 待入库'
+                for column,text in enumerate([payload.get('title',kinds.get(task['kind'],task['kind'])),state_label,timestamp,detail]):
                     text=str(text).replace('\n',' ')[:2000]
                     item=table.item(index,column)
                     if item is None:item=QTableWidgetItem();table.setItem(index,column,item)
@@ -3732,7 +3775,15 @@ class MainWindow(QMainWindow):
             identifier=rows[index]['id']
             def read(job):
                 task=tasks.record(self.library.directory,identifier,retry=True)
-                if task['kind']=='download' and task['payload'].get('parent_task_id'):task=tasks.record(self.library.directory,task['payload']['parent_task_id'],retry=True)
+                data=task['payload']
+                if task['kind']=='download':
+                    related=data.get('download_library_task') or data.get('parent_task_id')
+                else:
+                    related=data.get('match_task_id')
+                if related:
+                    try:parent=tasks.record(self.library.directory,related,retry=True)
+                    except ValueError:return task
+                    if parent['kind'] in {'download-library','match'}:return parent
                 return task
             run_background(self,read,lambda task:retry_task(task) if not closed[0] else None)
         def retry_task(task):
@@ -3755,7 +3806,7 @@ class MainWindow(QMainWindow):
                 self.run_job('重试导入失败项' if candidates else '继续导入', lambda lib, p: lib.import_folder(payload['root'], payload['kind'], p, fast=payload.get('fast',True), cancelled=p.cancelled,candidates=candidates,media_library_id=payload.get('media_library_id')))
             elif task['kind']=='download':
                 from .downloads import download_direct
-                dialog.accept();self.run_job('重试直接下载',lambda lib,p:download_direct(lib,payload['plugin'],payload['url'],payload['target'],p,p.cancelled))
+                dialog.accept();self.run_job('重试直接下载',lambda lib,p:download_direct(lib,payload['plugin'],payload['url'],payload['target'],p,p.cancelled,task_id=task['id']))
             elif task['kind']=='download-library' and (type(payload.get('index')) is int or payload.get('action')=='import'):
                 from .downloads import retry_library_download
                 dialog.accept();self.run_job('重试下载入库',lambda lib,p:retry_library_download(lib,task['id'],payload,p,p.cancelled))
@@ -3775,16 +3826,22 @@ class MainWindow(QMainWindow):
                     picker.setWindowTitle('确认匹配 · '+payload.get('title',''))
                     accepted=picker.exec();candidate=picker.selection();picker.deleteLater()
                     if accepted and candidate is not None:
-                        self.run_job('确认资料并继续自动入库',lambda lib,p:apply_match(lib,plugin,'search',candidate,payload['work_id']))
+                        self.run_job('确认资料并继续自动入库',lambda lib,p:apply_match(lib,plugin,'search',candidate,payload['work_id'],
+                            cancelled=p.cancelled,media_library_id=payload.get('media_library_id')))
                 elif task['status'] == 'pending' and payload.get('stage') == 'identify':
-                    self.open_global_details(payload['work_id'])
+                    self.open_global_details(payload['work_id'],fetch=False)
+                    if payload.get('plugin'):self.detail_page.scrape(task)
                 else:
                     payload.update(attempts=0, next_attempt=0)
                     self.library.task(task['id'], 'ingest', 'queued', payload)
                     self.schedule_watched()
             elif task['kind'] == 'match':
                 dialog.accept()
-                self.open_global_details(payload['work_id'])
+                try:self.library.work(payload['work_id'])
+                except ValueError as error:
+                    QMessageBox.information(self,'重试刮削',str(error));return
+                self.open_global_details(payload['work_id'],fetch=False)
+                if payload.get('plugin'):self.detail_page.scrape(task)
             elif task['kind'] == 'scrape':
                 QMessageBox.information(dialog, '重试刮削', '请在影片详情中重新刮削，或在发现页刷新；搜索结果仍需确认匹配。')
         retry_action = action('恢复 / 重试', retry, primary=True)

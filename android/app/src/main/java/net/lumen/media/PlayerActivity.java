@@ -145,6 +145,7 @@ public final class PlayerActivity extends Activity {
     private final Runnable persistPreferences=this::flushPreferences;
     private JSONArray subtitles=new JSONArray();
     private String session;
+    private ProgressRecovery.Session progressRecovery;
     private long sequence=0,resumeMs=0,desiredWork=0,desiredFile=0;
     private volatile int generation=0;
     private int seekGuard=0;
@@ -1127,7 +1128,7 @@ public final class PlayerActivity extends Activity {
     private void cancelFileLoad(){Api.Cancellation pending=loadCancellation;loadCancellation=null;if(pending!=null)pending.cancel();}
     private void startPlayback() {
         if(player!=null||(!externalPlayback&&file==null)||(externalPlayback&&externalSource==null)||!started||(usesGlVideo()&&vrVideo.videoTexture()==null))return;
-        ending=false;sequence=0;seekGuard=2;session=null;
+        ending=false;sequence=0;seekGuard=2;session=null;progressRecovery=null;
         ready=false;buffering=true;lastPosition=resumeMs;setPlaybackNotice("正在连接视频…",Notice.LOADING);measurements=new PlaybackMeasurements();measurements.buffering(true,android.os.SystemClock.elapsedRealtime());
         try {
             if(!externalPlayback)bridge=new PlaybackBridge(api.connection.base,api.connection.token,file.optLong("id"));
@@ -1209,11 +1210,13 @@ public final class PlayerActivity extends Activity {
         if(!externalPlayback){final int ticket=generation;final long fileId=file.optLong("id");final double initial=resumeMs/1000.0;
         network.execute(()->{
             try {
-                String id=api.post("/api/playback/start",new JSONObject().put("file_id",fileId)).getString("session_id");
+                ProgressRecovery.flush(getApplicationContext(),api);
+                JSONObject opened=api.post("/api/playback/start",new JSONObject().put("file_id",fileId));
+                String id=opened.getString("session_id");
                 runOnUiThread(()->{
                     if(isDestroyed()||ticket!=generation||player==null||!started) {
                         new Thread(()->{try{api.post("/api/playback/"+id+"/stop",new JSONObject().put("seq",0).put("position",initial).put("playing",false));}catch(Exception ignored){}},"playback-cleanup").start();
-                    }else {session=id;setPlaybackNotice("原画直传 · 播放进度同步至电脑",Notice.NONE);tick(false,false);}
+                    }else {session=id;progressRecovery=new ProgressRecovery.Session(fileId,opened);setPlaybackNotice("原画直传 · 播放进度同步至电脑",Notice.NONE);tick(false,false);}
                 });
             } catch(Exception exception){runOnUiThread(()->{if(!isDestroyed())setPlaybackNotice("视频可播放，观看记录暂未连接："+exception.getMessage(),Notice.WARNING);});}
         });
@@ -1226,16 +1229,20 @@ public final class PlayerActivity extends Activity {
         if(externalPlayback)return;
         if(player==null||session==null)return;
         if(!stop&&!pendingTick.compareAndSet(false,true))return;
-        String id=session;double position=positionMs()/1000.0;
+        String id=session;ProgressRecovery.Session recovery=progressRecovery;double position=positionMs()/1000.0;
         if(completed)position=file.optDouble("duration");
         final boolean playing=player.isPlaying()&&!buffering;final long seq=++sequence;final boolean seeking=seekGuard>0;seekGuard=Math.max(0,seekGuard-1);
         double rate=player.getRate();double value=position;
         if(stop)session=null;
         network.execute(()->{
             try {
-                api.post("/api/playback/"+id+(stop?"/stop":"/tick"),new JSONObject().put("seq",seq).put("position",value)
+                JSONObject result=api.post("/api/playback/"+id+(stop?"/stop":"/tick"),new JSONObject().put("seq",seq).put("position",value)
                     .put("playing",playing).put("seeking",seeking).put("rate",rate).put("completed",completed));
-            }catch(Exception exception){runOnUiThread(()->{if(!isDestroyed())setPlaybackNotice("进度同步失败，请检查局域网连接",Notice.WARNING);});}
+                if(recovery!=null)ProgressRecovery.acknowledge(getApplicationContext(),api.connection,recovery,result);
+            }catch(Exception exception){
+                if(recovery!=null)ProgressRecovery.remember(getApplicationContext(),api.connection,recovery,value,completed);
+                runOnUiThread(()->{if(!isDestroyed())setPlaybackNotice("进度同步失败，请检查局域网连接",Notice.WARNING);});
+            }
             finally{if(!stop)pendingTick.set(false);}
         });
     }

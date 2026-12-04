@@ -5,6 +5,7 @@ from PySide6.QtWidgets import QLineEdit, QWidget
 
 from . import bangumi
 from .management_widgets import SettingForm, Switch, action, setting_row, text_label
+from .provider_diagnostics_ui import ProviderConnectionTest
 
 
 class BangumiSettings(QWidget):
@@ -26,6 +27,7 @@ class BangumiSettings(QWidget):
         form.addRow(text_label('令牌保存在本机数据库及其备份中，仅发送至 api.bgm.tv。'))
         self.status = text_label('')
         form.addRow(self.status)
+        self.connection_test = ProviderConnectionTest(self, form, library, bangumi.ID, self.status)
 
         def persist():
             try:

@@ -160,3 +160,37 @@ def test_example_plugin_keeps_optional_resource_fields(qapp,library):
             'download_url':[{'url':'magnet:?xt=urn:btih:'+'a'*40,'description':'Sample'}]}
     parsed=manager.javascript('catalog-json','parseResponse',{'body':json.dumps(record)})[0]
     for key in ['stills','download_method','download_url']:assert parsed[key]==record[key]
+
+
+@pytest.mark.parametrize('changed',[False,True])
+def test_direct_transfer_resumes_only_the_same_entity(library,tmp_path,monkeypatch,changed):
+    manager_for(library)
+    content=b'picture and sound'
+    replacement=b'entirely new video'
+    task_id='12345678'*4
+    requests=[]
+
+    class Interrupted(httpx.SyncByteStream):
+        def __iter__(self):
+            yield content[:4]
+            raise httpx.ReadError('transfer interrupted')
+
+    def handler(request):
+        requests.append(request)
+        if len(requests)==1:
+            return httpx.Response(200,headers={'etag':'"v1"','content-length':str(len(content))},stream=Interrupted())
+        assert request.headers['Range']=='bytes=4-'
+        assert request.headers['If-Range']=='"v1"'
+        if changed:return httpx.Response(200,headers={'etag':'"v2"'},content=replacement)
+        return httpx.Response(206,headers={'etag':'"v1"','content-range':f'bytes 4-{len(content)-1}/{len(content)}'},content=content[4:])
+
+    client=httpx.Client
+    monkeypatch.setattr(httpx,'Client',lambda **kw:client(transport=httpx.MockTransport(handler),**kw))
+    output=tmp_path/'transfer.mp4'
+    with pytest.raises(httpx.ReadError):download_direct(library,'catalog-json','http://localhost/video',output,task_id=task_id)
+    assert not output.exists()
+    assert (tmp_path/f'transfer.mp4.{task_id}.part').read_bytes()==content[:4]
+    result=download_direct(library,'catalog-json','http://localhost/video',output,task_id=task_id)
+    expected=replacement if changed else content
+    assert result['bytes']==len(expected) and output.read_bytes()==expected
+    assert not list(tmp_path.glob('*.part'))

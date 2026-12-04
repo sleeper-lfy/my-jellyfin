@@ -113,7 +113,10 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
     @Override protected void onStart() {super.onStart();if(discoveryCoordinator!=null&&discovery&&detailId==0)discoveryCoordinator.setActive(true);if(api!=null&&root!=null)imageRequests.restore(api,root);}
     @Override protected void onResume() {
         super.onResume();
-        if(returned && api!=null) { if(detailId>0)openDetail(detailId);else if(continuePanel!=null)loadContinue(); }
+        if(returned && api!=null) {
+            Api client=api;network.execute(()->ProgressRecovery.flush(getApplicationContext(),client));
+            if(detailId>0)openDetail(detailId);else if(continuePanel!=null)loadContinue();
+        }
         returned=true;
     }
     @Override public void onConfigurationChanged(Configuration configuration) {
@@ -197,12 +200,29 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
         panel.addView(BiliMainUi.section(this,"服务器地址"));AutoCompleteTextView address=new SearchDropdown(this);address.setSingleLine(true);address.setHint("http://192.168.1.10:8097");address.setContentDescription("服务器地址");address.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_URI);address.setText(getSharedPreferences("connection",0).getString("base",""));
         ArrayAdapter<ServerDiscovery.Server> servers=new ArrayAdapter<>(this,android.R.layout.simple_dropdown_item_1line);address.setAdapter(servers);address.setOnItemClickListener((parent,view,position,id)->address.setText(servers.getItem(position).address,false));panel.addView(SearchDropdown.row(address,getString(R.string.connection_dropdown_options)));
         panel.addView(BiliMainUi.section(this,"访问密钥"));EditText token=new EditText(this);token.setSingleLine(true);token.setHint("电脑端访问密钥");token.setContentDescription("访问密钥");token.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);if(saved!=null)token.setText(saved.token);MediaStyle.field(token);panel.addView(token,new LinearLayout.LayoutParams(-1,dp(48)));
-        TextView status=text("",13,MUTED);panel.addView(status);Button connect=button("连接服务器",()->{
-            try{Connection candidate=new Connection(address.getText().toString(),token.getText().toString());Api client=new Api(candidate);status.setText("正在连接…");request(()->client.get("/api/info"),info->{if(info.optInt("api_version")!=1)throw new Exception("服务端协议版本不兼容");candidate.save(this);api=client;rememberLibraryCapabilities(client,info);connectionReturn=null;utilityPage="";pictures.evictAll();resetBrowseFilters();mainPage="home";showLibrary();},error->status.setText("连接失败："+error+"\n请检查电脑服务、地址和访问密钥，然后重试。"));}catch(Exception error){status.setText(error.getMessage());}
-        });MediaStyle.button(connect,true,false,false);panel.addView(connect,new LinearLayout.LayoutParams(-1,-2));
+        TextView status=text("",13,MUTED);panel.addView(status);
+        Button connect=button("连接服务器",()->checkServer(address.getText().toString(),token.getText().toString(),status,true));
+        MediaStyle.button(connect,true,false,false);panel.addView(connect,new LinearLayout.LayoutParams(-1,-2));
+        Button check=button("检测连接",()->checkServer(address.getText().toString(),token.getText().toString(),status,false));
+        BiliMainUi.lightAction(check,"check",false);panel.addView(check);
         TextView discoveryStatus=text("正在发现同一局域网内的服务端…",13,MUTED);Button discover=button("发现服务器",()->{});BiliMainUi.lightAction(discover,"server",false);panel.addView(discover);panel.addView(BiliMainUi.section(this,"已发现服务器"));panel.addView(discoveryStatus);LinearLayout found=BiliMainUi.group(this);panel.addView(BiliMainUi.groupCard(this,found));
         Runnable scan=()->{final int ticket=generation;discover.setEnabled(false);servers.clear();found.removeAllViews();discoveryStatus.setText("正在发现同一局域网内的服务端…");network.execute(()->{String failure="";try{ServerDiscovery.scan(server->runOnUiThread(()->{if(!isDestroyed()&&ticket==generation){servers.add(server);servers.notifyDataSetChanged();found.addView(new ConnectionLibraryRow(this,server.name,server.address,R.drawable.design_system_remote,()->{address.setText(server.address,false);discoveryStatus.setText("已选择 "+server.name);}));discoveryStatus.setText("发现 "+servers.getCount()+" 个服务端");}}));}catch(Exception error){failure="发现失败，可手动输入地址";}final String problem=failure;runOnUiThread(()->{if(!isDestroyed()&&ticket==generation){discover.setEnabled(true);discoveryStatus.setText(!problem.isEmpty()?problem:servers.isEmpty()?"未发现服务端。可重试或手动输入；请检查电脑服务和防火墙 UDP 8098。":"发现 "+servers.getCount()+" 个服务端，点击选择");}});});};discover.setOnClickListener(v->scan.run());scan.run();
         panel.addView(text("地址使用电脑的局域网 IPv4。电脑休眠或服务关闭时无法播放。",12,MUTED));panel.addView(BiliMainUi.settingsRow(this,"检查客户端更新","check",()->startActivity(new Intent(this,UpdateActivity.class))));
+    }
+    private void checkServer(String address,String token,TextView status,boolean save){
+        try{
+            Connection candidate=new Connection(address,token);
+            Api client=new Api(candidate);
+            status.setText("地址格式已验证，正在检查电脑服务和访问密钥…");
+            request(client::checkConnection,info->{
+                status.setText("地址可达，Lumen 服务和访问密钥已验证。");
+                if(!save)return;
+                try{candidate.save(this);}catch(Exception failure){status.setText("连接通过，但手机未能保存访问密钥。");return;}
+                if(info.optBoolean("playback_recovery"))network.execute(()->ProgressRecovery.flush(getApplicationContext(),client));
+                api=client;rememberLibraryCapabilities(client,info);connectionReturn=null;utilityPage="";
+                pictures.evictAll();resetBrowseFilters();mainPage="home";showLibrary();
+            },status::setText);
+        }catch(Exception error){status.setText(error.getMessage());}
     }
     private void header(String title, boolean back) {
         LinearLayout row=MediaStyle.actionRow(this);row.setGravity(Gravity.CENTER_VERTICAL);row.setPadding(dp(16),dp(6),dp(16),dp(6));
@@ -301,7 +321,7 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
         return changed;
     }
     private void refreshLibraryCapabilities(){
-        Api client=api;network.execute(()->{try{JSONObject info=client.get("/api/info");runOnUiThread(()->{if(isDestroyed()||api!=client)return;if(rememberLibraryCapabilities(client,info)&&detailId==0&&!mineLanding&&utilityPage.isEmpty()&&!discovery)showLibrary();});}catch(Exception ignored){}});
+        Api client=api;network.execute(()->{try{JSONObject info=client.get("/api/info");if(info.optBoolean("playback_recovery"))ProgressRecovery.flush(getApplicationContext(),client);runOnUiThread(()->{if(isDestroyed()||api!=client)return;if(rememberLibraryCapabilities(client,info)&&detailId==0&&!mineLanding&&utilityPage.isEmpty()&&!discovery)showLibrary();});}catch(Exception ignored){}});
     }
     private void addMediaLibraries(){
         if(!mediaLibrariesSupported)return;

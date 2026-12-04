@@ -15,12 +15,17 @@ def settings(library):
     return library.setting(ID, {})
 
 
-def save_settings(library, token, enabled):
+def validate_token(token, required=False):
     token = token.strip()
     if token and (len(token) > 4096 or not re.fullmatch(r'[A-Za-z0-9._~-]+', token)):
         raise ValueError('请输入 Bangumi 个人访问令牌，格式为一行且不含 Bearer 前缀。')
-    if enabled and not token:
+    if required and not token:
         raise ValueError('启用 Bangumi 前，请填写个人访问令牌。')
+    return token
+
+
+def save_settings(library, token, enabled):
+    token = validate_token(token, enabled)
     library.set_setting(ID, {'token': token, 'enabled': bool(enabled)})
 
 

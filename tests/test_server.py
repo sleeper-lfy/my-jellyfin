@@ -266,3 +266,24 @@ def test_actresses_endpoint_and_advanced_work_filters(lan,library,tmp_path):
     ranged=client.get('/api/works?year_min=2019&year_max=2019&rating_min=8').json()
     assert ranged['total']==1 and ranged['items'][0]['title']=='Film 1'
     assert client.get('/api/works?rating_min=11').status_code==400
+
+
+def test_phone_recovery_is_idempotent_and_does_not_overwrite_desktop_changes(lan,library):
+    client,_,_,_=lan
+    work=library.query()[0]
+    identifier=library.work(work['id'])['files'][0]['id']
+    with library.db:library.db.execute('UPDATE files SET duration=600 WHERE id=?',(identifier,))
+    start=client.post('/api/playback/start',json={'file_id':identifier}).json()
+    route='/api/playback/'+start['session_id']
+    live=client.post(route+'/tick',json={'seq':0,'position':100}).json()
+    payload={'file_id':identifier,'identity':start['identity'],'revision':live['revision'],'position':120,'completed':False}
+    saved=client.post('/api/playback/recover',json=payload).json()
+    assert saved['applied']
+    assert not client.post('/api/playback/recover',json=payload).json()['applied']
+    assert library.work(work['id'])['files'][0]['position']==120
+    with library.db:
+        library.db.execute('UPDATE files SET position=? WHERE id=?',(250,identifier))
+        library._stamp_file_state(identifier)
+    assert not client.post('/api/playback/recover',json={**payload,'revision':saved['revision']}).json()['applied']
+    assert library.work(work['id'])['files'][0]['position']==250
+    assert library.db.execute('SELECT watched FROM sessions WHERE id=?',(start['session_id'],)).fetchone()[0]==0

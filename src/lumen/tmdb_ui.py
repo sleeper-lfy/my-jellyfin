@@ -8,6 +8,7 @@ from PySide6.QtWidgets import QCheckBox, QFormLayout, QLabel, QLineEdit, QPushBu
 
 from . import tmdb
 from .management_widgets import SettingForm, Switch, action, setting_row, text_label
+from .provider_diagnostics_ui import ProviderConnectionTest
 
 
 class TmdbSettings(QWidget):
@@ -50,6 +51,7 @@ class TmdbSettings(QWidget):
         status.setObjectName('tmdbStatus')
         status.setWordWrap(True)
         form.addRow(status)
+        self.connection_test = ProviderConnectionTest(self, form, library, tmdb.ID, status)
 
         def persist():
             try:

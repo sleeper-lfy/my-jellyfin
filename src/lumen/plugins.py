@@ -518,7 +518,7 @@ class Plugins:
                 return data, content_type
         raise ValueError('重定向次数过多（最多 3 次）')
 
-    def run(self, plugin_id, operation, *, cancelled=None, progress=None, **parameters):
+    def run(self, plugin_id, operation, *, cancelled=None, progress=None, match_task_id=None, **parameters):
         self.cancelled=cancelled if cancelled is not None else getattr(self.library,'cancelled',None)
         plugin = next(p for p in self.installed() if p['id'] == plugin_id)
         if not plugin['config'].get('enabled'):
@@ -531,6 +531,7 @@ class Plugins:
         import uuid
         task_id = uuid.uuid4().hex
         payload = {'plugin': plugin_id, 'operation': operation, 'parameters': parameters}
+        if match_task_id:payload['match_task_id']=match_task_id
         self.library.task(task_id, 'scrape', 'running', payload)
         try:
             check_cancelled(cancelled)

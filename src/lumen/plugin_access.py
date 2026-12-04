@@ -52,11 +52,12 @@ class PluginHttpError(ValueError):
 
 def check_response(status,headers,body,url):
     host=urlsplit(url).hostname or '来源'
-    if status == 401 and host == 'api.themoviedb.org':
-        raise PluginHttpError(status, 'login_required', host, 'TMDB 读取令牌无效，请在“设置 → 影视刮削”更新。')
-    if status in {401, 403} and host == 'api.bgm.tv':
-        raise PluginHttpError(status, 'login_required' if status == 401 else 'access_denied', host,
-                              'Bangumi 拒绝访问，请在“设置 → Bangumi”检查令牌有效期和账号的条目访问权限。')
+    if status in {401, 403} and host in {'api.themoviedb.org', 'api.bgm.tv'}:
+        name = 'Bangumi' if host == 'api.bgm.tv' else 'TMDB'
+        settings_name = 'Bangumi' if host == 'api.bgm.tv' else '影视刮削'
+        if status == 401:
+            raise PluginHttpError(status, 'login_required', host, f'{name} 令牌无效或已过期，请在“设置 → {settings_name}”更新。')
+        raise PluginHttpError(status, 'access_denied', host, name+' 拒绝访问，请检查账号权限及条目访问权限。')
     headers={str(key).lower():str(value) for key,value in headers.items()}
     snippet=body[:65536].decode('utf-8','replace').lower()
     challenge=(headers.get('cf-mitigated','').lower()=='challenge' or

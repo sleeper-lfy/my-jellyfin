@@ -59,6 +59,27 @@ final class Api {
     JSONObject get(String path,Cancellation cancellation) throws Exception {return new JSONObject(new String(fetch(path,null,4_000_000,cancellation),StandardCharsets.UTF_8));}
     JSONObject post(String path,JSONObject body) throws Exception {return new JSONObject(new String(fetch(path,body,4_000_000),StandardCharsets.UTF_8));}
     JSONObject post(String path,JSONObject body,Cancellation cancellation) throws Exception {return new JSONObject(new String(fetch(path,body,4_000_000,cancellation),StandardCharsets.UTF_8));}
+    JSONObject checkConnection() throws Exception {
+        try {
+            JSONObject info=get("/api/info");
+            if(info.optInt("api_version")!=1)throw new java.io.IOException("已连通电脑，但服务端协议版本不兼容。");
+            return info;
+        }catch(StatusException failure){
+            if(failure.status==401||failure.status==403)throw new java.io.IOException("已连通电脑，访问密钥验证未通过。请复制电脑端当前密钥。");
+            if(failure.status==404)throw new java.io.IOException("已连通此地址，但未找到 Lumen 服务。请核对端口。");
+            throw new java.io.IOException("已连通电脑，但服务未正常响应（HTTP "+failure.status+"）。请查看电脑端服务状态。");
+        }catch(java.net.UnknownHostException failure){
+            throw new java.io.IOException("无法解析电脑地址。请从自动发现结果选择，或核对局域网 IP。");
+        }catch(java.net.ConnectException|java.net.NoRouteToHostException failure){
+            throw new java.io.IOException("无法连接电脑端口。请确认服务已启动、手机和电脑在同一网络，以及防火墙允许该端口。");
+        }catch(java.net.SocketTimeoutException failure){
+            throw new java.io.IOException("电脑未在等待时间内响应。请核对电脑是否休眠、网络是否互通，以及端口是否被防火墙拦截。");
+        }catch(javax.net.ssl.SSLException failure){
+            throw new java.io.IOException("HTTPS 连接校验失败。请核对电脑端地址所用协议和证书。");
+        }catch(org.json.JSONException failure){
+            throw new java.io.IOException("已连通此地址，但响应无法识别为 Lumen 服务。请核对端口。");
+        }
+    }
     Bitmap image(String path) throws Exception {
         return image(path,null);
     }

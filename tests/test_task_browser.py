@@ -40,13 +40,15 @@ def test_opening_task_browser_never_waits_for_loader_or_resizes_to_large_reports
     window.library.task('large','import','running',{'root':'D:/a','progress':{'completed':1,'total':10,'stage':'Import'}},{'errors':['long error '*10000]})
     def slow(directory,offset=0,pending_only=False):
         assert threading.current_thread() is not threading.main_thread()
-        entered.set();release.wait(4);return read(directory,offset,pending_only)
+        entered.set();release.wait(20);return read(directory,offset,pending_only)
     monkeypatch.setattr(tasks,'snapshot',slow)
     try:
         ticks=[];timer=QTimer(window);timer.setInterval(10);timer.timeout.connect(lambda:ticks.append(1));timer.start()
         window.show_tasks();dialog=window.tasks_dialog;table=dialog.findChild(QTableWidget)
-        until(qapp,entered.is_set);spin(qapp,.1)
-        assert len(ticks)>=3 and table.rowCount()==0 and dialog.isVisible()
+        until(qapp,entered.is_set)
+        before=len(ticks)
+        until(qapp,lambda:len(ticks)>=before+3)
+        assert table.rowCount()==0 and dialog.isVisible()
         release.set();until(qapp,lambda:table.rowCount()==1)
         assert not table.wordWrap() and len(table.item(0,3).text())<=2000
         window.show_tasks();assert window.tasks_dialog is dialog
