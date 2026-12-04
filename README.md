@@ -2,7 +2,7 @@
 
 Windows 本地影音管理软件，配套 Android 局域网客户端：真实文件扫描与播放、电影/整部电视剧/VR 电影/其他目录、插件刮削、安全整理、完整候选随机队列、个人评分与统计、女演员墙、可解释推荐和新片发现。无需云账号。
 
-最新测试预发布 Lumen 0.4.30 Preview 1 加入 Windows 窗口内播放，修正更新安装，并改进两端日期排序与 Android 长按加速。[版本说明](docs/releases/0.4.30.md) · [Windows 安装包](https://github.com/sleeper-lfy/my-jellyfin/releases/download/v0.4.30-preview.1/Lumen-Setup-x64.exe) · [Android APK](https://github.com/sleeper-lfy/my-jellyfin/releases/download/v0.4.30-preview.1/Lumen-android-debug.apk)。
+最新测试预发布 Lumen 0.4.32 Preview 2 支持 PC 首页封面随窗口宽度放大，并在两端的「其他」分类加入文件夹总览。[版本说明](docs/releases/0.4.32.md) · [Windows 安装包](https://github.com/sleeper-lfy/my-jellyfin/releases/download/v0.4.32-preview.2/Lumen-Setup-x64.exe) · [Android APK](https://github.com/sleeper-lfy/my-jellyfin/releases/download/v0.4.32-preview.2/Lumen-android-debug.apk)。
 
 采用 PySide6 + libmpv GPU 播放内核 + SQLite，提供 Qt Multimedia 兼容播放模式。所有页面读取本地真实数据，空库不伪造影片、评分或观影记录。优先站点插件为用户指定的 TVmaze。
 
@@ -60,13 +60,13 @@ PC 和手机播放器直接评分、喜欢／收藏、确认不喜欢；喜欢�
 
 ## 下载
 
-当前测试预发布为 [Lumen 0.4.30 Preview 1 · Windows + Android](https://github.com/sleeper-lfy/my-jellyfin/releases/tag/v0.4.30-preview.1)。
+当前测试预发布为 [Lumen 0.4.32 Preview 2 · Windows + Android](https://github.com/sleeper-lfy/my-jellyfin/releases/tag/v0.4.32-preview.2)。
 
-- Windows 10/11 x64 使用 [Lumen-Setup-x64.exe](https://github.com/sleeper-lfy/my-jellyfin/releases/download/v0.4.30-preview.1/Lumen-Setup-x64.exe)。
-- Android 安装包沿用原签名，可覆盖安装。支持 Android 8.0+ 的 ARM 与 ARM64 设备，versionCode 为 49。[Lumen-android-debug.apk](https://github.com/sleeper-lfy/my-jellyfin/releases/download/v0.4.30-preview.1/Lumen-android-debug.apk)
+- Windows 10/11 x64 使用 [Lumen-Setup-x64.exe](https://github.com/sleeper-lfy/my-jellyfin/releases/download/v0.4.32-preview.2/Lumen-Setup-x64.exe)。
+- Android 安装包沿用原签名，可覆盖安装。支持 Android 8.0+ 的 ARM 与 ARM64 设备，versionCode 为 51。[Lumen-android-debug.apk](https://github.com/sleeper-lfy/my-jellyfin/releases/download/v0.4.32-preview.2/Lumen-android-debug.apk)
 - 发布页附带 SHA-256、Windows 安装验收和 Android 签名验证记录。
 
-Windows 1155 项自动测试及安装、卸载验收通过，Android 294 项自动测试、lint 和签名验证通过。两个公开安装包均已重新下载并核对 SHA-256。[发布验证](https://github.com/sleeper-lfy/my-jellyfin/actions/runs/46916998106)
+Windows 1170 项自动测试及安装、卸载验收通过，Android 300 项自动测试、lint 和签名验证通过。两个公开安装包均已重新下载并核对 SHA-256。[发布验证](https://github.com/sleeper-lfy/my-jellyfin/actions/runs/47358977724)
 
 PC 和 Android 从 GitHub 检查正式版本，测试预发布可从上述发布页手动下载。
 
