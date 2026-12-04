@@ -1,27 +1,65 @@
-name: Inspect selected CI failures
+name: Verify Lumen 0.4.31 installer downloads
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths: ['scripts/ci-inspect.json']
 permissions:
-  contents: write
-  actions: write
+  contents: read
+  actions: read
+env:
+  SOURCE_COMMIT: 34c044c3d2305d83a86336019ebac28f97dd7a27
+  GH_TOKEN: ${{ github.token }}
+  GH_REPO: ${{ github.repository }}
 jobs:
-  inspect:
+  android:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-      - name: Read selected build logs
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python scripts/inspect-ci.py
-      - name: Save the redacted report
+        with:
+          ref: ${{ env.SOURCE_COMMIT }}
+      - name: Verify the signed build artifact
+        shell: bash
         run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add target/ci-inspection.json
-          if git diff --cached --quiet; then exit 0; fi
-          git commit -m "Save selected CI diagnostics [skip ci]"
-          git pull --rebase origin main
-          git push origin HEAD:main
+          gh run download 47331558470 -n Lumen-android-debug -D .local/android
+          sdk_tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          apk=.local/android/app-debug.apk
+          "$sdk_tools/apksigner" verify --verbose --print-certs "$apk" > .local/android/certificate.txt
+          "$sdk_tools/zipalign" -c -p 4 "$apk"
+          "$sdk_tools/aapt" dump badging "$apk" > .local/android/package.txt
+          python - <<'PY'
+          import json, pathlib, re
+          expected = json.loads(pathlib.Path('docs/validation/beauty-preview.json').read_text())['android_signature']['certificate_sha256']
+          actual = set(re.findall(r'(?im)^.*certificate SHA-256 digest:\s*([0-9a-f]{64})\s*$', pathlib.Path('.local/android/certificate.txt').read_text()))
+          assert actual == {expected}, 'Persistent signing certificate mismatch'
+          package = pathlib.Path('.local/android/package.txt').read_text()
+          assert "package: name='net.lumen.media' versionCode='50' versionName='0.4.31'" in package
+          assert "'arm64-v8a'" in package and "'armeabi-v7a'" in package
+          print('Android 0.4.31: package, version, supported architectures and original signing certificate verified.')
+          PY
+          sha256sum "$apk"
+  windows:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SOURCE_COMMIT }}
+      - name: Verify the installer and installation report
+        shell: bash
+        env:
+          PYTHONPATH: src
+        run: |
+          gh run watch 47331562520 --exit-status --interval 20
+          gh run download 47331562520 -n Lumen-windows-x64 -D .local/windows
+          python - <<'PY'
+          import hashlib, json, os, pathlib
+          from lumen.release_acceptance import validate
+          artifact = next(pathlib.Path('.local/windows').rglob('Lumen-Setup-x64.exe'))
+          report = json.loads((artifact.parent/'acceptance.json').read_text(encoding='utf-8-sig'))
+          validate(report,artifact)
+          assert report['version']=='0.4.31' and report['source']['commit']==os.environ['SOURCE_COMMIT']
+          with artifact.open('rb') as stream:
+              checksum = hashlib.file_digest(stream,'sha256').hexdigest()
+          assert checksum==pathlib.Path(str(artifact)+'.sha256').read_text(encoding='utf-8-sig').split()[0].lower()
+          print('Windows 0.4.31: source, installer SHA-256,',report['automated']['tests']['tests'],'tests and installation report verified.')
+          print(checksum,artifact.name)
+          PY
