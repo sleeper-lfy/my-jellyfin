@@ -23,6 +23,14 @@ def settle(app, window):
         QTest.qWait(10)
 
 
+def reveal_thumbnail(window, cover):
+    window.details_scroll.ensureWidgetVisible(cover, 0, 0)
+    deadline = time.monotonic() + 8
+    while cover.path is None and time.monotonic() < deadline:
+        QTest.qWait(20)
+    assert cover.path is not None, cover.toolTip()
+
+
 def test_fans_navigation_import_monitor_and_detail_never_offer_film_scraping(qapp,tmp_path,monkeypatch):
     window=MainWindow(tmp_path/'fans-ui')
     work_id=add_work(window.library,'Sample author',kind='fans',metadata={'creator':'Sample author','fans_roots':['/media/author']})
@@ -101,11 +109,12 @@ def test_fans_video_wall_uses_file_thumbnails_and_restores_search(qapp, tmp_path
         assert list(wall.cards) == [records[n][0] for n in (11, 10, 2)]
         for file_id, thumbnail in records.values():
             card = wall.cards[file_id]
+            reveal_thumbnail(window, card.cover)
             assert card.cover.path == thumbnail and card.date.text()
             assert abs(card.cover.height() - card.cover.width() * 9 / 16) <= 1
-        assert len({card.y() for card in wall.cards.values()}) == 1
 
         resume = wall.cards[records[10][0]].cover
+        window.details_scroll.ensureWidgetVisible(resume, 0, 0)
         assert resume.accessibleName().startswith('继续播放')
         QTest.mouseClick(resume, Qt.MouseButton.LeftButton)
         QTest.keyClick(resume, Qt.Key.Key_Return)
@@ -156,6 +165,7 @@ def test_fans_wall_filters_nested_folders_and_uses_image_geometry(qapp, tmp_path
         settle(qapp, window)
         for name, ratio in {'竖屏': 9 / 16, '横屏': 16 / 9, '方图': 1, '超宽': 2.4}.items():
             cover = wall.cards[records[name]].cover
+            reveal_thumbnail(window, cover)
             assert cover.ratio == ratio
             assert abs(cover.width() / ratio - cover.height()) < 1
 

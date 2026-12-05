@@ -300,6 +300,7 @@ class FansVideoWall(QWidget):
     def attach_scroll(self, scroll):
         self._scroll = scroll
         self._viewport = scroll.viewport()
+        self._viewport.installEventFilter(self)
         scroll.verticalScrollBar().valueChanged.connect(self.queue_metadata)
         if self._anchor is not None:
             self._anchor_timer.start(0)
@@ -485,9 +486,12 @@ class FansVideoWall(QWidget):
             heights[index] += card.cover.heightForWidth(width) + tokens.SPACE_16 + tokens.AUXILIARY_LINE + tokens.CONTROL_HEIGHT
 
     def eventFilter(self, target, event):
-        if target is self.panel and event.type() == QEvent.Type.Resize and event.size().width() != event.oldSize().width():
-            self.reflow()
-            self.queue_metadata()
+        if event.type() == QEvent.Type.Resize:
+            if target is self.panel and event.size().width() != event.oldSize().width():
+                self.reflow()
+                self.queue_metadata()
+            elif target is self._viewport:
+                self.queue_metadata()
         return super().eventFilter(target, event)
 
     def showEvent(self, event):
