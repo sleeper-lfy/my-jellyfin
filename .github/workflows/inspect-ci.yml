@@ -5,7 +5,7 @@ permissions:
   contents: read
   actions: read
 env:
-  SOURCE_COMMIT: 93e33e52e3be49d4753a6f5d85c91fada01bea70
+  SOURCE_COMMIT: 4c254d23b6e0d4a977e59b6e4ed4538567420fcc
   GH_TOKEN: ${{ github.token }}
   GH_REPO: ${{ github.repository }}
 jobs:
@@ -21,7 +21,7 @@ jobs:
         env:
           PYTHONPATH: src
         run: |
-          run=47542922091
+          run=47543762734
           gh run watch "$run" --exit-status --interval 20
           test "$(gh run view "$run" --json headSha --jq .headSha)" = "$SOURCE_COMMIT"
           gh run download "$run" -n Lumen-windows-x64 -D .local/windows
@@ -67,7 +67,7 @@ jobs:
       - name: Verify Android build, version, architectures and persistent signature
         shell: bash
         run: |
-          run=47542922285
+          run=47543762466
           gh run watch "$run" --exit-status --interval 20
           test "$(gh run view "$run" --json headSha --jq .headSha)" = "$SOURCE_COMMIT"
           gh run download "$run" -n Lumen-android-debug -D .local/android
