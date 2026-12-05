@@ -1,20 +1,26 @@
 import time
-from PySide6.QtCore import Qt,QEventLoop,QTimer
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QImage
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QDialog,QListWidget,QDialogButtonBox,QLineEdit
 from lumen.ui import MainWindow
+from lumen.fans_wall import FansVideoWall
 from lumen.import_ui import ImportDialog
 from lumen.library_tools_ui import LibraryTools
 from test_core import add_work
 
 
-def settle(app,window):
-    deadline=time.monotonic()+8
-    while (window.jobs or window._auxiliary_jobs or window._browse_job is not None or window._browse_pending is not None) and time.monotonic()<deadline:
-        loop=QEventLoop();QTimer.singleShot(10,loop.quit);loop.exec()
-    app.processEvents()
-    assert not window.jobs and not window._auxiliary_jobs
+def settle(app, window):
+    deadline = time.monotonic() + 8
+    while True:
+        app.processEvents()
+        wall = window.detail_page.files if window.detail_page is not None else None
+        thumbnail_pending = isinstance(wall, FansVideoWall) and wall._timer.isActive()
+        if not (window.jobs or window._auxiliary_jobs or window._browse_job is not None
+                or window._browse_pending is not None or thumbnail_pending):
+            return
+        assert time.monotonic() < deadline, 'Fans UI still has pending background work'
+        QTest.qWait(10)
 
 
 def test_fans_navigation_import_monitor_and_detail_never_offer_film_scraping(qapp,tmp_path,monkeypatch):
@@ -92,9 +98,6 @@ def test_fans_video_wall_uses_file_thumbnails_and_restores_search(qapp, tmp_path
         assert wall.objectName() == 'fansVideoWall'
         assert detail.findChild(QListWidget, 'videoFiles') is None
         settle(qapp, window)
-        deadline = time.monotonic() + 8
-        while not all(card.cover.path for card in wall.cards.values()) and time.monotonic() < deadline:
-            QTest.qWait(25)
         assert list(wall.cards) == [records[n][0] for n in (11, 10, 2)]
         for file_id, thumbnail in records.values():
             card = wall.cards[file_id]
