@@ -1,5 +1,7 @@
 import time
 from PySide6.QtCore import Qt,QEventLoop,QTimer
+from PySide6.QtGui import QColor, QImage
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QDialog,QListWidget,QDialogButtonBox,QLineEdit
 from lumen.ui import MainWindow
 from lumen.import_ui import ImportDialog
@@ -57,3 +59,67 @@ def test_fans_merge_dialog_merges_logical_author_and_preserves_file_ids(qapp,tmp
         assert {file['id'] for file in works[0]['files']}==original_ids
         assert window.detail_page.work_id==target
     finally:window.close();settle(qapp,window)
+
+
+def test_fans_video_wall_uses_file_thumbnails_and_restores_search(qapp, tmp_path, monkeypatch, video_factory):
+    window = MainWindow(tmp_path / 'fans-wall')
+    author = add_work(window.library, '林野影像', kind='fans', local=False)
+    try:
+        records = {}
+        for number, color in ((2, 'blue'), (10, 'red'), (11, 'green')):
+            video = video_factory(f'片段 {number}.mp4', color)
+            digest = f'fans-wall-{number}'
+            thumbnail = window.library.directory / 'cache' / f'{digest}.jpg'
+            picture = QImage(320, 180, QImage.Format.Format_RGB32)
+            picture.fill(QColor(color))
+            if number != 11:
+                assert picture.save(str(thumbnail))
+            with window.library.db:
+                file_id = window.library.db.execute(
+                    'INSERT INTO files(work_id,path,root,digest,duration,position) VALUES(?,?,?,?,?,?)',
+                    (author, str(video), str(video.parent), digest, 4, 2 if number == 10 else 0),
+                ).lastrowid
+            records[number] = file_id, str(thumbnail)
+
+        played = []
+        monkeypatch.setattr(window, 'play_file', lambda file: played.append(file['id']))
+        window.resize(1400, 880)
+        window.show()
+        window.navigate('fans')
+        window.open_item(window.cards.item(0))
+        detail = window.detail_page
+        wall = detail.files
+        assert wall.objectName() == 'fansVideoWall'
+        assert detail.findChild(QListWidget, 'videoFiles') is None
+        settle(qapp, window)
+        deadline = time.monotonic() + 8
+        while not all(card.cover.path for card in wall.cards.values()) and time.monotonic() < deadline:
+            QTest.qWait(25)
+        assert list(wall.cards) == [records[n][0] for n in (11, 10, 2)]
+        for file_id, thumbnail in records.values():
+            card = wall.cards[file_id]
+            assert card.cover.path == thumbnail and card.date.text()
+            assert abs(card.cover.height() - card.cover.width() * 9 / 16) <= 1
+        assert len({card.y() for card in wall.cards.values()}) == 1
+
+        resume = wall.cards[records[10][0]].cover
+        assert resume.accessibleName().startswith('继续播放')
+        QTest.mouseClick(resume, Qt.MouseButton.LeftButton)
+        QTest.keyClick(resume, Qt.Key.Key_Return)
+        assert played == [records[10][0], records[10][0]]
+        assert detail.selected_video_file()['id'] == records[10][0]
+        assert '打开所在文件夹' in [action.text() for action in detail.file_menu(detail.selected_video_file()).actions()]
+
+        wall.sort.setCurrentIndex(wall.sort.findData('title'))
+        assert list(wall.cards) == [records[n][0] for n in (2, 10, 11)]
+        wall.search.setText('10')
+        assert list(wall.cards) == [records[10][0]]
+        window.reload_details(author)
+        updated = window.detail_page.files
+        assert updated.search.text() == '10' and updated.sort.currentData() == 'title'
+        assert list(updated.cards) == [records[10][0]]
+        window.back_details()
+        assert window.detail_page is None and window.section == 'fans'
+    finally:
+        window.close()
+        settle(qapp, window)

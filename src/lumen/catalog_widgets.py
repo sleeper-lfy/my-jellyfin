@@ -316,6 +316,29 @@ class DetailSection(QWidget):
         column.addWidget(card)
 
 
+def avatar_pixmap(photo, size, ratio, font, initial):
+    avatar = QPixmap(size)
+    avatar.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(avatar)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    shape = QPainterPath()
+    shape.addEllipse(avatar.rect())
+    painter.setClipPath(shape)
+    painter.fillRect(avatar.rect(), QColor(tokens.ACCENT_SURFACE))
+    if photo.isNull():
+        font.setPixelSize(round(tokens.SECTION_TITLE * ratio))
+        painter.setFont(font)
+        painter.setPen(QColor(tokens.ACCENT_TEXT))
+        painter.drawText(avatar.rect(), Qt.AlignmentFlag.AlignCenter, initial)
+    else:
+        photo = photo.scaled(size, Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+                             Qt.TransformationMode.SmoothTransformation)
+        painter.drawPixmap((size.width() - photo.width()) // 2, (size.height() - photo.height()) // 2, photo)
+    painter.end()
+    avatar.setDevicePixelRatio(ratio)
+    return avatar
+
+
 class ActorTile(QToolButton):
     def __init__(self, name, portrait):
         super().__init__()
@@ -343,26 +366,7 @@ class ActorTile(QToolButton):
         if key == getattr(self, '_avatar_key', None):
             return
         self._avatar_key = key
-        avatar = QPixmap(size)
-        avatar.fill(Qt.GlobalColor.transparent)
-        painter = QPainter(avatar)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        shape = QPainterPath()
-        shape.addEllipse(avatar.rect())
-        painter.setClipPath(shape)
-        painter.fillRect(avatar.rect(), QColor(tokens.ACCENT_SURFACE))
-        if photo.isNull():
-            font = QFont(self.font())
-            font.setPixelSize(round(tokens.SECTION_TITLE * ratio))
-            painter.setFont(font)
-            painter.setPen(QColor(tokens.ACCENT_TEXT))
-            painter.drawText(avatar.rect(), Qt.AlignmentFlag.AlignCenter, self.name.strip()[:1].upper())
-        else:
-            photo = photo.scaled(size, Qt.AspectRatioMode.KeepAspectRatioByExpanding,
-                                 Qt.TransformationMode.SmoothTransformation)
-            painter.drawPixmap((size.width() - photo.width()) // 2, (size.height() - photo.height()) // 2, photo)
-        painter.end()
-        avatar.setDevicePixelRatio(ratio)
+        avatar = avatar_pixmap(photo, size, ratio, QFont(self.font()), self.name.strip()[:1].upper())
         self.setIcon(QIcon(avatar))
 
 
