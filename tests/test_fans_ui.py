@@ -126,3 +126,51 @@ def test_fans_video_wall_uses_file_thumbnails_and_restores_search(qapp, tmp_path
     finally:
         window.close()
         settle(qapp, window)
+
+
+def test_fans_wall_filters_nested_folders_and_uses_image_geometry(qapp, tmp_path):
+    window = MainWindow(tmp_path / 'data')
+    root = tmp_path / '林野影像'
+    author = add_work(window.library, root.name, 'fans', metadata={'fans_roots': [str(root)]}, local=False)
+    records = {}
+    try:
+        for subpath, size in [('旅行/日本/横屏.mp4', (320, 180)), ('旅行/日本/京都/竖屏.mp4', (180, 320)),
+                              ('旅行/日本/京都/方图.mp4', (240, 240)), ('日常/超宽.mp4', (640, 160))]:
+            path = root / subpath
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
+            digest = f'frame-{len(records)}'
+            image = QImage(*size, QImage.Format.Format_RGB32)
+            image.fill(QColor('darkcyan'))
+            assert image.save(str(window.library.directory / 'cache' / f'{digest}.jpg'))
+            with window.library.db:
+                records[path.stem] = window.library.db.execute(
+                    'INSERT INTO files(work_id,path,root,digest,duration) VALUES(?,?,?,?,?)',
+                    (author, str(path), str(root), digest, 12),
+                ).lastrowid
+        window.resize(1520, 1120)
+        window.show()
+        window.navigate('fans')
+        window.open_details(author, fetch=False)
+        wall = window.detail_page.files
+        settle(qapp, window)
+        for name, ratio in {'竖屏': 9 / 16, '横屏': 16 / 9, '方图': 1, '超宽': 2.4}.items():
+            cover = wall.cards[records[name]].cover
+            assert cover.ratio == ratio
+            assert abs(cover.width() / ratio - cover.height()) < 1
+
+        japan = next(item for item in wall.tree_items.values() if item.text(0) == '日本')
+        assert japan.text(1) == '3' and japan.parent().text(0) == '旅行'
+        wall.tree.setCurrentItem(japan)
+        assert set(wall.cards) == {records[name] for name in ('横屏', '竖屏', '方图')}
+        assert '旅行' in wall.breadcrumb.text() and '日本' in wall.breadcrumb.text()
+        wall.scope.setCurrentIndex(1)
+        assert list(wall.cards) == [records['横屏']]
+        window.reload_details(author)
+        wall = window.detail_page.files
+        assert wall.scope.currentIndex() == 1 and list(wall.cards) == [records['横屏']]
+        wall.breadcrumb.linkActivated.emit('all')
+        assert set(wall.cards) == set(records.values())
+    finally:
+        window.close()
+        settle(qapp, window)

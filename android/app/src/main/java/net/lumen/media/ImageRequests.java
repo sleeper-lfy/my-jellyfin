@@ -15,6 +15,7 @@ final class ImageRequests implements AutoCloseable {
     interface TargetState {
         void onImageLoading();
         void onImageLoaded();
+        default void onImageLoaded(String modifiedDate){onImageLoaded();}
         void onImageFailed();
     }
     private static final long[] THUMBNAIL_RETRY_MS={500,1000,2000};
@@ -22,6 +23,7 @@ final class ImageRequests implements AutoCloseable {
     private final ThreadPoolExecutor workers=new ThreadPoolExecutor(2,2,0,TimeUnit.SECONDS,new PriorityBlockingQueue<>());
     private final Map<String,Load> pending=new HashMap<>();
     private final LruCache<String,Bitmap> cache;
+    private final LruCache<String,String> dates=new LruCache<>(512);
     private long sequence=0;
     private boolean closed,priorityPending;
     private final Runnable priorityUpdate=()->{priorityPending=false;reprioritize();};
@@ -41,7 +43,7 @@ final class ImageRequests implements AutoCloseable {
         }
         private void failed(Exception error){
             if(!current())return;
-            boolean busyThumbnail=error instanceof Api.StatusException&&((Api.StatusException)error).status==503&&path.matches("/api/files/[0-9]+/thumbnail(?:\\?v=[a-f0-9]+)?");
+            boolean busyThumbnail=error instanceof Api.StatusException&&((Api.StatusException)error).status==503&&path.matches("/api/files/[0-9]+/thumbnail(?:\\?(?:v=[a-f0-9]+|frame=1))?");
             if(busyThumbnail&&retries<THUMBNAIL_RETRY_MS.length){main.postDelayed(retry,THUMBNAIL_RETRY_MS[retries++]);}
             else {pending.remove(key);failedTargets();}
         }
@@ -51,13 +53,14 @@ final class ImageRequests implements AutoCloseable {
         public void run(){
             try{
                 cancellation.check();
-                Bitmap bitmap=api.image(path,cancellation);
+                Api.ImageResult result=api.imageResult(path,cancellation);
                 main.post(()->{
                     if(closed||cancellation.cancelled()||pending.get(key)!=this)return;
                     pending.remove(key);
-                    if(bitmap==null){failedTargets();return;}
-                    cache.put(key,bitmap);
-                    for(WeakReference<ImageView> ref:targets){ImageView view=ref.get();if(view!=null&&key.equals(view.getTag())){view.setImageBitmap(bitmap);loaded(view);}}
+                    if(result.bitmap==null){failedTargets();return;}
+                    cache.put(key,result.bitmap);
+                    if(result.modifiedDate.isEmpty())dates.remove(key);else dates.put(key,result.modifiedDate);
+                    for(WeakReference<ImageView> ref:targets){ImageView view=ref.get();if(view!=null&&key.equals(view.getTag())){view.setImageBitmap(result.bitmap);loaded(view,result.modifiedDate);}}
                 });
             }catch(Exception error){main.post(()->failed(error));}
         }
@@ -66,14 +69,14 @@ final class ImageRequests implements AutoCloseable {
         if(closed)return;
         if(path==null||path.isEmpty()||path.equals("null")){view.setTag(null);failed(view);return;}
         String key=api.connection.base+path;view.setTag(key);
-        Bitmap bitmap=cache.get(key);if(bitmap!=null){view.setImageBitmap(bitmap);loaded(view);return;}
+        Bitmap bitmap=cache.get(key);if(bitmap!=null){String date=dates.get(key);view.setImageBitmap(bitmap);loaded(view,date==null?"":date);return;}
         if(view instanceof TargetState)((TargetState)view).onImageLoading();
         Load load=pending.get(key);
         if(load==null){load=new Load(api,path,key);load.targets.add(new WeakReference<>(view));load.visible=view.getGlobalVisibleRect(new Rect());pending.put(key,load);workers.execute(load);}
         else {boolean present=false;for(WeakReference<ImageView> ref:load.targets)if(ref.get()==view){present=true;break;}if(!present)load.targets.add(new WeakReference<>(view));}
         prioritizeVisible();
     }
-    private static void loaded(ImageView view){if(view instanceof TargetState)((TargetState)view).onImageLoaded();}
+    private static void loaded(ImageView view,String modifiedDate){if(view instanceof TargetState)((TargetState)view).onImageLoaded(modifiedDate);}
     private static void failed(ImageView view){if(view instanceof TargetState)((TargetState)view).onImageFailed();}
     /** Compose targets are offscreen views; release only that consumer when its item leaves composition. */
     void release(ImageView view){

@@ -105,6 +105,9 @@ def test_pc_artwork_changes_the_mobile_urls_and_preserves_the_two_roles(library,
     assert client.get(changed[1]).content == Path(actual['thumbnail']).read_bytes()
     assert client.get(changed[2]).content == Path(actual['thumbnail']).read_bytes()
     assert client.get(changed[1], headers={'Authorization': ''}).status_code == 401
+    detail = client.get(f'/api/works/{identifier}').json()
+    if detail['kind'] == 'fans':
+        assert client.get(detail['files'][0]['thumbnail']).content == frame.read_bytes()
 
     library.set_setting(f'artwork_{identifier}', {})
     detail = client.get(f'/api/works/{identifier}').json()

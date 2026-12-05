@@ -143,6 +143,13 @@ def public_work(work, detail=False, *, library=None):
                       files=[{**{k:f[k] for k in ['id','season','episode','duration','position','completed']},
                               'overview':f.get('overview',''),'stills':[f"/api/files/{f['id']}/stills/{index}" for index,_ in enumerate(f.get('stills',[])[:40])],
                               'name':f.get('title') or Path(f['path']).name,'stream':f"/api/files/{f['id']}/stream"} for f in work['files']])
+        if work['kind'] == 'fans':
+            from .fans import FansDirectories
+            directories = FansDirectories(work)
+            result['fans_folders'] = list(directories.folders.values())
+            for record, file in zip(result['files'], work['files']):
+                record.update(folder_id=directories.file_folders[file['id']], filename=Path(file['path']).name,
+                              thumbnail=f"/api/files/{file['id']}/thumbnail?frame=1")
     return result
 
 
@@ -512,7 +519,9 @@ class LanServer:
                         if match:
                             from .artwork import file_thumbnail_path, capture_file_thumbnail
                             file=self.file(library,int(match[1]));work=library.work(file['work_id'])
-                            try:target=file_thumbnail_path(library,work,file)
+                            fans_file = work['kind'] == 'fans'
+                            use_work_artwork = not (fans_file and query.get('frame') == ['1'])
+                            try:target=file_thumbnail_path(library,work,file,allow_work_artwork=use_work_artwork)
                             except ValueError:raise ApiError(403,'缩略图路径无效')
                             if target is None:
                                 if self.command=='HEAD':raise ApiError(404,'视频缩略图尚未生成')
@@ -523,7 +532,7 @@ class LanServer:
                                 try:
                                     # Another request may have finished while this one was
                                     # checking its cache; never extract the same frame twice.
-                                    try:target=file_thumbnail_path(library,work,file)
+                                    try:target=file_thumbnail_path(library,work,file,allow_work_artwork=use_work_artwork)
                                     except ValueError:raise ApiError(403,'缩略图路径无效')
                                     with service.lock:
                                         cooling=service.thumbnail_failures.get(file['id'],0)>service.clock()
@@ -547,7 +556,9 @@ class LanServer:
                                         finally:
                                             if acquired:service.budget.release()
                                 finally:service.thumbnail_slots.release()
-                            return self.send_file(target,'image/jpeg')
+                            from .fans import file_modified_day
+                            date = file_modified_day(file['path']) if fans_file else ''
+                            return self.send_file(target, 'image/jpeg', modified_date=date)
                         match = re.fullmatch(r'/api/files/(\d+)/(stream|subtitles)(?:/(\d+))?',path)
                         if match:
                             file=self.file(library,int(match[1])); target=Path(file['path']).resolve()
@@ -790,7 +801,7 @@ class LanServer:
                 if not target.is_file():raise ApiError(404,'媒体文件离线')
                 return dict(row)
 
-            def send_file(self,path,mime):
+            def send_file(self,path,mime,*,modified_date=''):
                 with path.open('rb') as stream:
                     size=path.stat().st_size
                     try:
@@ -808,6 +819,7 @@ class LanServer:
                     self.send_header('Content-Length',str(max(0,end-start+1)))
                     self.send_header('X-Content-Type-Options','nosniff')
                     self.send_header('Cache-Control','private, max-age=300' if mime.startswith('image/') else 'no-store')
+                    if modified_date:self.send_header('X-Lumen-Video-Modified-Date',modified_date)
                     self.send_header('Connection','close')
                     if status==206:self.send_header('Content-Range',f'bytes {start}-{end}/{size}')
                     self.end_headers();self.close_connection=True

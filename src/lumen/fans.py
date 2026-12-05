@@ -6,6 +6,7 @@ from pathlib import Path
 import time
 import uuid
 from contextlib import nullcontext
+from datetime import datetime
 
 
 def folder_for(path, root):
@@ -24,6 +25,77 @@ def roots_for(work):
     roots=work['metadata'].get('fans_roots',[])
     if isinstance(roots,list) and roots:return list(dict.fromkeys(str(Path(root)) for root in roots))
     return list(dict.fromkeys(str(folder_for(Path(file['path']),Path(file['root']))) for file in work['files']))
+
+
+class FansDirectories:
+    """A creator's video folders, built from the files visible in the current library."""
+
+    def __init__(self, work):
+        configured = work['metadata'].get('fans_roots', [])
+        roots = {Path(root) for root in configured if isinstance(root, str) and root} if isinstance(configured, list) else set()
+        parents = []
+        for file in work['files']:
+            path = Path(file['path'])
+            parent = path.parent
+            root = next((directory for directory in (parent, *parent.parents) if directory in roots), None)
+            if root is None:
+                imported = Path(file['root'])
+                root = folder_for(path, imported) if parent.is_relative_to(imported) else parent
+            parents.append((file['id'], root, parent))
+
+        from .series import natural_key
+        active_roots = sorted({root for _, root, _ in parents}, key=natural_key)
+        self.folders = {'': {'id': '', 'parent_id': None, 'name': '全部视频', 'count': len(parents)}}
+        self.children = {}
+        self.file_folders = {}
+        names = {}
+        root_labels = {}
+        for root in active_roots:
+            name = root.name or '目录'
+            names[name] = names.get(name, 0) + 1
+            root_labels[root] = f'{name} ({names[name]})' if names[name] > 1 else name
+        for file_id, root, parent in parents:
+            parts = parent.relative_to(root).parts
+            directories = [(root, root_labels[root])] if len(active_roots) > 1 else []
+            directories.extend((root.joinpath(*parts[:depth]), name) for depth, name in enumerate(parts, 1))
+            parent_id = ''
+            for folder, name in directories:
+                folder_id = folder_key(folder).split(':', 1)[1]
+                if folder_id not in self.folders:
+                    self.folders[folder_id] = {'id': folder_id, 'parent_id': parent_id, 'name': name, 'count': 0}
+                    self.children.setdefault(parent_id, []).append(folder_id)
+                self.folders[folder_id]['count'] += 1
+                parent_id = folder_id
+            self.file_folders[file_id] = parent_id
+        for children in self.children.values():
+            children.sort(key=lambda folder_id: natural_key(self.folders[folder_id]['name']))
+
+    def ancestors(self, folder_id):
+        path = []
+        while folder_id is not None:
+            path.append(self.folders[folder_id])
+            folder_id = path[-1]['parent_id']
+        return path[::-1]
+
+    def locations(self, folder_id, recursive):
+        locations = {folder_id}
+        if recursive:
+            pending = [folder_id]
+            while pending:
+                children = self.children.get(pending.pop(), [])
+                locations.update(children)
+                pending.extend(children)
+        return locations
+
+    def label(self, folder_id):
+        return ' / '.join(folder['name'] for folder in self.ancestors(folder_id)[1:]) or '作者根目录'
+
+
+def file_modified_day(path):
+    try:
+        return datetime.fromtimestamp(Path(path).stat().st_mtime).date().isoformat()
+    except (OSError, OverflowError, ValueError):
+        return ''
 
 
 def target_for(library, folder, known=None):

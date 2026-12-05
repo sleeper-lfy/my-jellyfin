@@ -28,6 +28,10 @@ final class Api {
         return fetch(path,body,maximum,null);
     }
     private byte[] fetch(String path, JSONObject body, int maximum,Cancellation cancellation) throws Exception {
+        return fetch(path,body,maximum,cancellation,null);
+    }
+    private byte[] fetch(String path, JSONObject body, int maximum, Cancellation cancellation,
+                         java.util.function.Consumer<String> modifiedDate) throws Exception {
         if(cancellation!=null)cancellation.check();
         if(!path.startsWith("/api/") || path.contains(".."))throw new Exception("无效服务端路径");
         HttpURLConnection request=(HttpURLConnection)new URL(connection.base+path).openConnection();
@@ -44,6 +48,7 @@ final class Api {
             int status=request.getResponseCode();
             if(status==401)throw new StatusException(status,"访问密钥不正确，请重新连接电脑");
             if(status<200 || status>=300)throw new StatusException(status,"服务端返回 "+status+"，请检查电脑端服务与媒体文件");
+            if(modifiedDate!=null)modifiedDate.accept(request.getHeaderField("X-Lumen-Video-Modified-Date"));
             try(InputStream input=request.getInputStream();ByteArrayOutputStream output=new ByteArrayOutputStream()) {
                 byte[] buffer=new byte[8192];int count;
                 while((count=input.read(buffer))!=-1) {
@@ -84,12 +89,24 @@ final class Api {
         return image(path,null);
     }
     Bitmap image(String path,Cancellation cancellation) throws Exception {
-        byte[] bytes=fetch(path,null,10_000_000,cancellation);
+        return imageResult(path,cancellation).bitmap;
+    }
+    static final class ImageResult {
+        final Bitmap bitmap;
+        final String modifiedDate;
+        ImageResult(Bitmap bitmap,String modifiedDate){this.bitmap=bitmap;this.modifiedDate=modifiedDate;}
+    }
+    ImageResult imageResult(String path,Cancellation cancellation) throws Exception {
+        String[] modifiedDate={null};
+        byte[] bytes=fetch(path,null,10_000_000,cancellation,value->modifiedDate[0]=value);
         if(cancellation!=null)cancellation.check();
         BitmapFactory.Options options=new BitmapFactory.Options();options.inJustDecodeBounds=true;BitmapFactory.decodeByteArray(bytes,0,bytes.length,options);
-        if(options.outWidth<=0 || (long)options.outWidth*options.outHeight>40_000_000)throw new Exception("无效图片");
+        if(options.outWidth<=0 || options.outHeight<=0 || (long)options.outWidth*options.outHeight>40_000_000)throw new Exception("无效图片");
         options.inJustDecodeBounds=false;options.inSampleSize=1;
+        while(Math.max(options.outWidth,options.outHeight)/options.inSampleSize>1600)options.inSampleSize*=2;
         while(options.outWidth/options.inSampleSize>800)options.inSampleSize*=2;
-        return BitmapFactory.decodeByteArray(bytes,0,bytes.length,options);
+        String date=modifiedDate[0];
+        return new ImageResult(BitmapFactory.decodeByteArray(bytes,0,bytes.length,options),
+            date!=null&&date.matches("[0-9]{4}-[0-9]{2}-[0-9]{2}")?date:"");
     }
 }

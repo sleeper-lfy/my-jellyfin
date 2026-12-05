@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item name="fans_author_host" type="id" />
+    <string name="fans_folders">文件夹</string>
+    <string name="fans_all_videos">全部视频</string>
+    <string name="fans_include_subfolders">含子目录</string>
+    <string name="fans_current_folder_only">仅本层</string>
+    <string name="fans_search_author">搜索此作者的视频</string>
+    <string name="fans_search_folder">搜索此目录的视频</string>
+    <string name="fans_sort_recent">最近入库</string>
+    <string name="fans_sort_filename">文件名</string>
+    <string name="fans_video_count">%1$d 个视频</string>
+    <string name="fans_view_folder">查看%1$s的 %2$d 个视频</string>
+    <string name="fans_no_folder_children">此目录下没有子文件夹</string>
+    <string name="fans_no_matching_videos">没有找到匹配的视频</string>
+    <string name="fans_no_videos">此处没有视频</string>
+    <string name="fans_file_root">作者根目录</string>
+    <string name="fans_resume">继续播放</string>
+    <string name="fans_play_video">播放 %1$s</string>
+    <string name="fans_resume_video">继续播放 %1$s</string>
+    <string name="fans_video_actions">%1$s的播放操作</string>
+    <string name="fans_missing_thumbnail">暂无缩略图</string>
+    <string name="fans_close_folders">关闭文件夹</string>
+</resources>

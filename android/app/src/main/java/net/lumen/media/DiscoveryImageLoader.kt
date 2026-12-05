@@ -14,9 +14,10 @@ internal class DiscoveryImageLoader(
     fun load(path: String, onState: (PosterLoadState) -> Unit): AutoCloseable {
         val target = object : AppCompatImageView(context), ImageRequests.TargetState {
             override fun onImageLoading() = onState(PosterLoadState.Loading)
-            override fun onImageLoaded() {
+            override fun onImageLoaded() = onImageLoaded("")
+            override fun onImageLoaded(modifiedDate: String) {
                 val bitmap = (drawable as? BitmapDrawable)?.bitmap
-                onState(if (bitmap != null) PosterLoadState.Ready(bitmap) else PosterLoadState.Failed)
+                onState(if (bitmap != null) PosterLoadState.Ready(bitmap, modifiedDate) else PosterLoadState.Failed)
             }
             override fun onImageFailed() = onState(PosterLoadState.Failed)
         }
@@ -28,5 +29,5 @@ internal class DiscoveryImageLoader(
 internal sealed interface PosterLoadState {
     data object Loading : PosterLoadState
     data object Failed : PosterLoadState
-    data class Ready(val bitmap: Bitmap) : PosterLoadState
+    data class Ready(val bitmap: Bitmap, val modifiedDate: String = "") : PosterLoadState
 }

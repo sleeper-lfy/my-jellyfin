@@ -33,6 +33,8 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
     private LinearLayout root,content;
     private PosterGrid posters;
     private ScrollView detailScroll;
+    private FansAuthorHost fansAuthor;
+    private Bundle pendingFansState;
     String kind="",query="",tagFilter="",actorFilter="",yearMinFilter="",yearMaxFilter="",ratingMinFilter="",tagsAllFilter="",tagsAnyFilter="",tagsNotFilter="";
     private boolean actresses=false;
     boolean favorites=false,recommended=false,discovery=false,watchlistOnly=false,dislikedOnly=false;
@@ -105,6 +107,7 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         navigationBack=new androidx.activity.OnBackPressedCallback(true){@Override public void handleOnBackPressed(){
+            if(detailId>0&&fansAuthor!=null&&fansAuthor.goUp())return;
             if(detailId>0)returnLibrary();else if(!utilityPage.isEmpty())returnUtility();else if(otherVideosBrowse()&&!otherFolderId.isEmpty())returnOtherOverview();else if(!navigationHistory.isEmpty())restoreNavigation();else if(!mainPage.equals("home"))navigatePrimary("home");else{setEnabled(false);try{getOnBackPressedDispatcher().onBackPressed();}finally{setEnabled(true);}}
         }};getOnBackPressedDispatcher().addCallback(navigationBack);
         sortField=getSharedPreferences("catalog",0).getString("sort","added");sortDescending=getSharedPreferences("catalog",0).getBoolean("descending",true);
@@ -112,9 +115,13 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
         if(!java.util.Arrays.asList(DISCOVERY_SORT_KEYS).contains(discoverySort))discoverySort="discovered";
         Connection connection=Connection.load(this);
         if(connection==null)showConnection();else {api=new Api(connection);mediaLibrariesSupported=getSharedPreferences("server_features",0).getBoolean(connection.base,false);builtinLibraryScopeSupported=getSharedPreferences("server_features",0).getBoolean("builtin:"+connection.base,false);refreshLibraryCapabilities();if(state!=null&&state.containsKey("browse"))restoreBrowseState(state.getBundle("browse"));else showLibrary();}
+        if(api!=null&&state!=null&&api.connection.base.equals(state.getString("fansServer"))){
+            Bundle author=state.getBundle("fansAuthor");
+            if(author!=null&&author.getLong("workId")>0){pendingFansState=author;openDetail(author.getLong("workId"));}
+        }
     }
-    @Override protected void onStop() {if(discoveryCoordinator!=null)discoveryCoordinator.setActive(false);if(shuffleRequests!=null)shuffleRequests.cancel();imageRequests.cancelPage();super.onStop();}
-    @Override protected void onStart() {super.onStart();if(discoveryCoordinator!=null&&discovery&&detailId==0)discoveryCoordinator.setActive(true);if(api!=null&&root!=null)imageRequests.restore(api,root);}
+    @Override protected void onStop() {if(discoveryCoordinator!=null)discoveryCoordinator.setActive(false);if(fansAuthor!=null)fansAuthor.setActive(false);if(shuffleRequests!=null)shuffleRequests.cancel();imageRequests.cancelPage();super.onStop();}
+    @Override protected void onStart() {super.onStart();if(discoveryCoordinator!=null&&discovery&&detailId==0)discoveryCoordinator.setActive(true);if(fansAuthor!=null)fansAuthor.setActive(true);if(api!=null&&root!=null)imageRequests.restore(api,root);}
     @Override protected void onResume() {
         super.onResume();
         if(returned && api!=null) {
@@ -136,6 +143,10 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
         if(api!=null) { try {if(detailId>0 && detail!=null)renderDetail(detail);else {Bundle state=browseState();restoreBrowseState(state);}} catch(Exception e){message(e.getMessage());} }
     }
     @Override protected void onSaveInstanceState(Bundle state) {
+        if(fansAuthor!=null&&api!=null){
+            Bundle author=fansAuthor.save();author.putLong("workId",fansAuthor.getAuthorId());
+            state.putBundle("fansAuthor",author);state.putString("fansServer",api.connection.base);
+        }
         state.putBundle("browse",browseState());super.onSaveInstanceState(state);
     }
     private Bundle browseState() {
@@ -171,7 +182,7 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
         if(state.getBoolean("mineLanding")){showMine();return;}
         showLibrary();restoreOffset=Math.max(1,state.getInt("offset"));restoreScroll=state.getInt("scroll");
     }
-    @Override protected void onDestroy() {if(navigationBack!=null)navigationBack.remove();if(discoveryCoordinator!=null)discoveryCoordinator.dispose();if(shuffleRequests!=null)shuffleRequests.close();downloadUpdates.removeCallbacksAndMessages(null);imageRequests.close();network.shutdownNow();super.onDestroy();}
+    @Override protected void onDestroy() {if(navigationBack!=null)navigationBack.remove();if(discoveryCoordinator!=null)discoveryCoordinator.dispose();disposeFansAuthor();if(shuffleRequests!=null)shuffleRequests.close();downloadUpdates.removeCallbacksAndMessages(null);imageRequests.close();network.shutdownNow();super.onDestroy();}
     private int dp(float value){return Math.round(value*getResources().getDisplayMetrics().density);}
     private TextView text(String value,int size,int color) {
         TextView view=new TextView(this);view.setText(value);view.setTextSize(size);if(size>=20)view.setTypeface(android.graphics.Typeface.DEFAULT,android.graphics.Typeface.BOLD);view.setTextColor(color);view.setFontFeatureSettings("kern");view.setPadding(0,dp(5),0,dp(5));return view;
@@ -184,12 +195,16 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
         AlertDialog dialog=builder.show();MediaStyle.dialogActions(dialog);return dialog;
     }
     private void base() {
+        disposeFansAuthor();
         if(discoveryCoordinator!=null){discoveryCoordinator.setActive(false);if(detailId==0&&browseRoot==null){discoveryCoordinator.dispose();discoveryCoordinator=null;}}
         androidx.core.view.WindowCompat.setDecorFitsSystemWindows(getWindow(),true);
         getWindow().setStatusBarColor(MediaStyle.BG);getWindow().setNavigationBarColor(MediaStyle.BG);
         androidx.core.view.WindowInsetsControllerCompat bars=new androidx.core.view.WindowInsetsControllerCompat(getWindow(),getWindow().getDecorView());bars.setAppearanceLightStatusBars(false);bars.setAppearanceLightNavigationBars(false);
         imageRequests.cancelPage();
         root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);root.setBackgroundColor(BG);root.setFitsSystemWindows(true);setContentView(root);
+    }
+    private void disposeFansAuthor(){
+        if(fansAuthor!=null){fansAuthor.dispose();fansAuthor=null;}
     }
     void message(String value){if(!isDestroyed()){if(discovery&&detailId==0&&discoveryCoordinator!=null)discoveryCoordinator.message(value);else Toast.makeText(this,value,Toast.LENGTH_LONG).show();}}
     interface Work {JSONObject run() throws Exception;}
@@ -262,11 +277,50 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
         ScrollView scroll=new ScrollView(this);scroll.addView(actions);
         AlertDialog dialog=new AlertDialog.Builder(this).setTitle("当前影片操作").setView(scroll).setNegativeButton("关闭",null).create();
         actions.addView(text("播放",16,MUTED));
+        if(work.optString("kind").equals("fans")){
+            Button resume=button("播放作者视频",()->{dialog.dismiss();startPlayer(fileId,false);});resume.setEnabled(fileId>0);actions.addView(resume);
+            actions.addView(markButton(work,"favorite",false));actions.addView(markButton(work,"watchlist",false));
+            actions.addView(button(work.isNull("rating")?"评分":work.optInt("rating")+" 分",()->{dialog.dismiss();showWorkRating(work);}));
+            actions.addView(button(getString(R.string.mobile_detail_bookmarks),()->{dialog.dismiss();showFansBookmarks(work);}));
+        }
         Button restart=button("从头播放",()->{dialog.dismiss();restartCurrent(workId,fileId);});restart.setEnabled(fileId>0);actions.addView(restart);
         Button remote=button("在电脑上播放",()->{dialog.dismiss();Intent intent=new Intent(this,RemoteActivity.class);intent.putExtra("work_id",workId);intent.putExtra("file_id",fileId);startActivity(intent);});remote.setEnabled(fileId>0);actions.addView(remote);
         actions.addView(button("加入手机播放队列",()->{addToPhoneQueue(workId);dialog.dismiss();}));
         actions.addView(text("观看记录",16,MUTED));actions.addView(button("修改观看状态",()->{dialog.dismiss();watchAction(workId,null);}));
         actions.addView(text("电脑端任务",16,MUTED));actions.addView(button("此影片的电脑任务",()->{dialog.dismiss();TaskCenter.show(this,api,workId);}));dialog.show();MediaStyle.sheet(dialog);
+    }
+    private void showWorkRating(JSONObject work){
+        String[] scores={"清除评分","1 分","2 分","3 分","4 分","5 分","6 分","7 分","8 分","9 分","10 分"};
+        showDialog(new AlertDialog.Builder(this).setTitle("我的评分").setSingleChoiceItems(scores,work.optInt("rating",0),(dialog,index)->{
+            dialog.dismiss();personal("rating",index==0?JSONObject.NULL:index);
+        }).setNegativeButton("取消",null));
+    }
+    private void showFansBookmarks(JSONObject work){
+        LinearLayout entries=MediaStyle.actionColumn(this);entries.setPadding(dp(16),dp(8),dp(16),dp(12));
+        ScrollView scroll=new ScrollView(this);scroll.addView(entries);
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle(R.string.mobile_detail_bookmarks).setView(scroll).setNegativeButton("关闭",null).create();
+        addDetailBookmarks(entries,work,dialog::dismiss);dialog.show();MediaStyle.sheet(dialog);
+    }
+    private void addDetailBookmarks(LinearLayout section,JSONObject work,Runnable beforePlay){
+        JSONArray bookmarks=work.optJSONArray("bookmarks");
+        if(bookmarks==null||bookmarks.length()==0){
+            section.addView(DetailPresentation.empty(this,R.drawable.design_system_watchlist,getString(R.string.mobile_detail_no_bookmarks)));
+            return;
+        }
+        LinearLayout entries=MediaStyle.actionColumn(this);entries.setTag("detailBookmarkActions");section.addView(entries);
+        for(int i=0;i<bookmarks.length();i++){
+            JSONObject mark=bookmarks.optJSONObject(i);if(mark==null)continue;
+            LinearLayout entry=new LinearLayout(this);entry.setOrientation(LinearLayout.VERTICAL);entries.addView(entry);
+            if(i<12&&!mark.isNull("image")){
+                ImageView preview=new ImageView(this);preview.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                entry.addView(preview,new LinearLayout.LayoutParams(-1,dp(140)));loadImage(preview,mark.optString("image"));
+            }
+            entry.addView(button(String.format(java.util.Locale.ROOT,"%d:%02d · %s",mark.optInt("position")/60,mark.optInt("position")%60,mark.optString("title")),()->{
+                beforePlay.run();Intent intent=playerIntent(mark.optLong("file_id"),false);
+                intent.putExtra("start_position",mark.optDouble("position"));startActivity(intent);
+            }));
+            if(!mark.optString("note").isEmpty())entry.addView(text(mark.optString("note"),14,MUTED));
+        }
     }
     private void resetBrowseFilters(){
         mediaLibraryId=0;mediaLibraryName="";savedListScope=0;
@@ -856,7 +910,20 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
     }
     private void renderDetail(JSONObject work) throws Exception {
         int previousScroll=renderedDetailId==work.optLong("id")&&detailScroll!=null?detailScroll.getScrollY():0;
-        detail=work;detailId=work.getLong("id");renderedDetailId=detailId;base();
+        detail=work;detailId=work.getLong("id");renderedDetailId=detailId;
+        Bundle restored=pendingFansState;pendingFansState=null;
+        if(work.optString("kind").equals("fans")){
+            detailScroll=null;
+            if(fansAuthor!=null&&fansAuthor.getAuthorId()==detailId){fansAuthor.update(work);return;}
+            base();header("Fans",true);
+            long authorId=detailId,scope=browseLibraryScope();
+            if(restored!=null&&restored.getLong("workId")!=authorId)restored=null;
+            fansAuthor=new FansAuthorHost(this,api,imageRequests,work,restored,
+                fileId->startActivity(playerIntent(authorId,fileId,false,scope)),fileId->watchAction(authorId,fileId));
+            root.addView(fansAuthor.getView(),new LinearLayout.LayoutParams(-1,0,1));
+            return;
+        }
+        base();
         ScrollView scroll=new ScrollView(this);
         scroll.setVerticalScrollBarEnabled(false);
         LinearLayout page=BiliMainUi.vertical(this);
@@ -975,10 +1042,7 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
         }
         LinearLayout personal=MediaStyle.actionRow(this);personal.setTag("detailPersonalActions");personal.setPadding(0,dp(8),0,dp(8));
         Button favoriteAction=markButton(work,"favorite",false),watchlistAction=markButton(work,"watchlist",false);personal.addView(favoriteAction,new LinearLayout.LayoutParams(0,-2,1));personal.addView(watchlistAction,new LinearLayout.LayoutParams(0,-2,1));
-        Button score=button(work.isNull("rating")?"评分":work.optInt("rating")+" 分",()->{
-            String[] scores={"清除评分","1 分","2 分","3 分","4 分","5 分","6 分","7 分","8 分","9 分","10 分"};
-            showDialog(new AlertDialog.Builder(this).setTitle("我的评分").setSingleChoiceItems(scores,work.optInt("rating",0),(dialog,index)->{dialog.dismiss();personal("rating",index==0?JSONObject.NULL:index);}).setNegativeButton("取消",null));
-        });score.setContentDescription("我的评分");score.setTag("rating:"+work.optLong("id"));detailAction(score,"star",!work.isNull("rating"));personal.addView(score,new LinearLayout.LayoutParams(0,-2,1));body.addView(personal);
+        Button score=button(work.isNull("rating")?"评分":work.optInt("rating")+" 分",()->showWorkRating(work));score.setContentDescription("我的评分");score.setTag("rating:"+work.optLong("id"));detailAction(score,"star",!work.isNull("rating"));personal.addView(score,new LinearLayout.LayoutParams(0,-2,1));body.addView(personal);
         LinearLayout overviewSection=DetailPresentation.section(body,getString(R.string.mobile_detail_overview));
         String synopsis=work.optString("overview","");
         if(synopsis.trim().isEmpty()||synopsis.equals("null")){
@@ -1105,22 +1169,7 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
         else castSection.addView(DetailPresentation.empty(this,R.drawable.design_system_mine,getString(R.string.mobile_detail_no_cast)));
 
         LinearLayout bookmarkSection=DetailPresentation.section(body,getString(R.string.mobile_detail_bookmarks));
-        JSONArray bookmarks=work.optJSONArray("bookmarks");
-        if(bookmarks==null||bookmarks.length()==0){
-            bookmarkSection.addView(DetailPresentation.empty(this,R.drawable.design_system_watchlist,getString(R.string.mobile_detail_no_bookmarks)));
-        }else{
-            LinearLayout bookmarkEntries=MediaStyle.actionColumn(this);
-            bookmarkEntries.setTag("detailBookmarkActions");
-            bookmarkSection.addView(bookmarkEntries);
-            for(int i=0;i<bookmarks.length();i++){
-                JSONObject mark=bookmarks.optJSONObject(i);if(mark==null)continue;
-                LinearLayout entry=new LinearLayout(this);entry.setOrientation(LinearLayout.VERTICAL);bookmarkEntries.addView(entry);
-                if(i<12&&!mark.isNull("image")){ImageView preview=new ImageView(this);preview.setScaleType(ImageView.ScaleType.FIT_CENTER);entry.addView(preview,new LinearLayout.LayoutParams(-1,dp(140)));loadImage(preview,mark.optString("image"));}
-                entry.addView(button(String.format(java.util.Locale.ROOT,"%d:%02d · %s",mark.optInt("position")/60,mark.optInt("position")%60,mark.optString("title")),()->{
-                    Intent intent=playerIntent(mark.optLong("file_id"),false);intent.putExtra("start_position",mark.optDouble("position"));startActivity(intent);
-                }));if(!mark.optString("note").isEmpty())entry.addView(text(mark.optString("note"),14,MUTED));
-            }
-        }
+        addDetailBookmarks(bookmarkSection,work,()->{});
         LinearLayout sourceSection=DetailPresentation.section(body,getString(R.string.mobile_detail_sources));
         JSONArray sources=work.optJSONArray("sources");
         if(sources==null||sources.length()==0){
@@ -1254,11 +1303,12 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
         discoveryNextSearchFilters=state.nextSearchFilters?discoveryFilterState():null;discoveryGridIndex=state.gridIndex;discoveryGridScroll=state.gridScroll;discoveryRestoreScroll=discovery;showLibrary();restoreOffset=Math.max(1,state.offset);restoreScroll=state.scroll;
         if(state.detail!=null){
             browseRoot=root;
-            try{renderDetail(state.detail);ScrollView target=detailScroll;target.post(()->target.scrollTo(0,state.detailScroll));}
+            try{renderDetail(state.detail);ScrollView target=detailScroll;if(target!=null)target.post(()->target.scrollTo(0,state.detailScroll));}
             catch(Exception error){message(error.getMessage());}
         }
     }
     private void returnLibrary(){
+        if(fansAuthor!=null){disposeFansAuthor();imageRequests.cancelPage();}
         if(browseRoot!=null&&detail!=null){
             long id=detail.optLong("id");JSONObject record=browseRecords.get(id);
             if(record!=null){
@@ -1434,11 +1484,19 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
                         copyPersonal(work,confirmPersonalWrite(client,id,intent,result.optJSONObject("personal"),field,value));
                         if(ticket!=generation)return;
                         Button current=root.findViewWithTag("mark:"+work.optLong("id")+":"+field);
+                        if(current==null&&button.isAttachedToWindow())current=button;
                         if(current!=null){markStyle(current,work,field,work.optInt(field)==1,compact);current.setEnabled(true);}
                         if(field.equals("favorite")&&favorites&&!value&&detailId==0){View card=root.findViewWithTag("card:"+work.optLong("id"));if(card!=null&&card.getParent() instanceof android.view.ViewGroup)((android.view.ViewGroup)card.getParent()).removeView(card);}
                         message(value?"已加入"+(field.equals("favorite")?"收藏":"想看"):"已取消"+(field.equals("favorite")?"收藏":"想看"));
                     });
-                }catch(Exception error){runOnUiThread(()->{if(!isDestroyed()&&ticket==generation){Button current=root.findViewWithTag("mark:"+work.optLong("id")+":"+field);if(current!=null){markStyle(current,work,field,old,compact);current.setEnabled(true);}message("未保存："+error.getMessage());}});}
+                }catch(Exception error){runOnUiThread(()->{
+                    if(!isDestroyed()&&ticket==generation){
+                        Button current=root.findViewWithTag("mark:"+work.optLong("id")+":"+field);
+                        if(current==null&&button.isAttachedToWindow())current=button;
+                        if(current!=null){markStyle(current,work,field,old,compact);current.setEnabled(true);}
+                        message("未保存："+error.getMessage());
+                    }
+                });}
             });
         });return button;
     }
