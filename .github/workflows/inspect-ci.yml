@@ -1,112 +1,137 @@
-name: Verify and deliver Lumen 0.4.34 installer artifacts
+name: Publish the verified Lumen 0.4.34 prerelease
 on:
   workflow_dispatch:
 permissions:
-  contents: read
+  contents: write
   actions: read
+concurrency:
+  group: preview-v0.4.34-preview.1
+  cancel-in-progress: false
 env:
-  SOURCE_COMMIT: 4c254d23b6e0d4a977e59b6e4ed4538567420fcc
-  GH_TOKEN: ${{ github.token }}
   GH_REPO: ${{ github.repository }}
+  GH_TOKEN: ${{ github.token }}
+  SOURCE_COMMIT: 4c254d23b6e0d4a977e59b6e4ed4538567420fcc
+  RELEASE_TAG: v0.4.34-preview.1
+  VERIFIED_RUN: '47543791049'
 jobs:
-  windows:
+  publish:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 15
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/checkout@v4
         with:
           ref: ${{ env.SOURCE_COMMIT }}
-      - name: Verify Windows build, installer checksum and acceptance
-        shell: bash
-        env:
-          PYTHONPATH: src
-        run: |
-          run=47543762734
-          gh run watch "$run" --exit-status --interval 20
-          test "$(gh run view "$run" --json headSha --jq .headSha)" = "$SOURCE_COMMIT"
-          gh run download "$run" -n Lumen-windows-x64 -D .local/windows
-          python - <<'PY'
-          import hashlib, json, os
-          from pathlib import Path
-          from shutil import copy2
-          from lumen.release_acceptance import validate
-
-          installer = next(Path('.local/windows').rglob('Lumen-Setup-x64.exe'))
-          checksum = Path(str(installer) + '.sha256')
-          acceptance = installer.parent / 'acceptance.json'
-          report = json.loads(acceptance.read_text(encoding='utf-8-sig'))
-          validate(report, installer)
-          assert report['version'] == '0.4.34' and report['source']['commit'] == os.environ['SOURCE_COMMIT']
-          with installer.open('rb') as asset:
-              sha = hashlib.file_digest(asset, 'sha256').hexdigest()
-          assert sha == checksum.read_text(encoding='utf-8-sig').split()[0].lower()
-          output = Path('.local/windows-verified')
-          output.mkdir()
-          for asset in (installer, checksum, acceptance):
-              copy2(asset, output / asset.name)
-          tests = report['automated']['tests']['tests']
-          message = f'Windows 0.4.34, {tests} automated tests, installation and uninstall verified. SHA-256 `{sha}`.'
-          print(message)
-          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
-              summary.write(message + '\n')
-          PY
-      - uses: actions/upload-artifact@v4
+          path: source
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
         with:
           name: Lumen-0.4.34-Windows-x64-installer
-          path: .local/windows-verified/*
-          if-no-files-found: error
-          compression-level: 0
-
-  android:
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ env.SOURCE_COMMIT }}
-      - name: Verify Android build, version, architectures and persistent signature
-        shell: bash
-        run: |
-          run=47543762466
-          gh run watch "$run" --exit-status --interval 20
-          test "$(gh run view "$run" --json headSha --jq .headSha)" = "$SOURCE_COMMIT"
-          gh run download "$run" -n Lumen-android-debug -D .local/android
-          sdk_tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
-          apk=.local/android/app-debug.apk
-          "$sdk_tools/apksigner" verify --verbose --print-certs "$apk" > .local/android/certificate.txt
-          "$sdk_tools/zipalign" -c -p 4 "$apk"
-          "$sdk_tools/aapt" dump badging "$apk" > .local/android/package.txt
-          python - <<'PY'
-          import hashlib, json, os, re
-          from pathlib import Path
-          from shutil import copy2
-
-          source = Path('.local/android')
-          expected = json.loads(Path('docs/validation/beauty-preview.json').read_text())['android_signature']['certificate_sha256']
-          certificate = (source / 'certificate.txt').read_text()
-          actual = set(re.findall(r'(?im)^.*certificate SHA-256 digest:\s*([0-9a-f]{64})\s*$', certificate))
-          assert actual == {expected}, 'Persistent signing certificate mismatch'
-          package = (source / 'package.txt').read_text()
-          assert "package: name='net.lumen.media' versionCode='53' versionName='0.4.34'" in package
-          assert "'arm64-v8a'" in package and "'armeabi-v7a'" in package
-          output = Path('.local/android-verified')
-          output.mkdir()
-          apk = output / 'Lumen-android-debug.apk'
-          copy2(source / 'app-debug.apk', apk)
-          with apk.open('rb') as asset:
-              sha = hashlib.file_digest(asset, 'sha256').hexdigest()
-          Path(str(apk) + '.sha256').write_text(f'{sha}  {apk.name}\n')
-          proof = {'version':'0.4.34', 'version_code':53, 'source_commit':os.environ['SOURCE_COMMIT'],
-                   'certificate_sha256':expected, 'sha256':sha, 'bytes':apk.stat().st_size}
-          (output / 'android-verification.json').write_text(json.dumps(proof, indent=2) + '\n')
-          message = f'Android 0.4.34, versionCode 53, ARM and ARM64, original signing certificate verified. SHA-256 `{sha}`.'
-          print(message)
-          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
-              summary.write(message + '\n')
-          PY
-      - uses: actions/upload-artifact@v4
+          path: .local/windows
+          run-id: ${{ env.VERIFIED_RUN }}
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v4
         with:
           name: Lumen-0.4.34-Android-signed
-          path: .local/android-verified/*
-          if-no-files-found: error
-          compression-level: 0
+          path: .local/android
+          run-id: ${{ env.VERIFIED_RUN }}
+          github-token: ${{ github.token }}
+      - name: Check the exact installers and publish a prerelease
+        shell: bash
+        env:
+          PYTHONPATH: source/src
+        run: |
+          python - <<'PY'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          import subprocess
+          import tomllib
+          import zipfile
+
+          from lumen.release_acceptance import validate
+
+          repo = os.environ['GH_REPO']
+          source = os.environ['SOURCE_COMMIT']
+          tag = os.environ['RELEASE_TAG']
+          run = os.environ['VERIFIED_RUN']
+          version = tomllib.loads(Path('source/pyproject.toml').read_text())['project']['version']
+          assert version == '0.4.34' and tag == f'v{version}-preview.1'
+
+          def gh(*args):
+              return subprocess.check_output(['gh', *map(str, args)], text=True).strip()
+
+          def digest(path):
+              with path.open('rb') as stream:
+                  return hashlib.file_digest(stream, 'sha256').hexdigest()
+
+          run_state = json.loads(gh('api', f'repos/{repo}/actions/runs/{run}'))
+          assert run_state['conclusion'] == 'success'
+          assert run_state['head_sha'] == 'ba3b015d4232b5fd29cdc13166d388496938c26f'
+          assert subprocess.check_output(['git', '-C', 'source', 'rev-parse', 'HEAD'], text=True).strip() == source
+          windows_dir = Path('.local/windows')
+          android_dir = Path('.local/android')
+          exe = windows_dir / 'Lumen-Setup-x64.exe'
+          apk = android_dir / 'Lumen-android-debug.apk'
+          windows_report = windows_dir / 'acceptance.json'
+          android_report = android_dir / 'android-verification.json'
+          windows = json.loads(windows_report.read_text(encoding='utf-8-sig'))
+          android = json.loads(android_report.read_text())
+          validate(windows, exe)
+          assert windows['source']['commit'] == android['source_commit'] == source
+          assert windows['version'] == android['version'] == version and android['version_code'] == 53
+          certificate = json.loads(Path('source/docs/validation/beauty-preview.json').read_text())['android_signature']['certificate_sha256']
+          assert android['certificate_sha256'] == certificate
+          assert android['bytes'] == apk.stat().st_size
+          assert android['sha256'] == digest(apk)
+          with zipfile.ZipFile(apk) as archive:
+              assert archive.testzip() is None
+              assert {'AndroidManifest.xml', 'classes.dex'} <= set(archive.namelist())
+          original_hashes = {
+              exe: '1a1d072b13479b1b192030ba0b8e83a066ef7e33fc9c752834490d3051a597f9',
+              apk: '1e204ef0ae74c8fd06c2fabf230ff2bdc8a2c236eff2ff708157d487f8a7dd3a',
+          }
+          assets = []
+          for package, expected in original_hashes.items():
+              checksum = Path(str(package) + '.sha256')
+              assert digest(package) == expected == checksum.read_text(encoding='utf-8-sig').split()[0].lower()
+              assets.extend((package, checksum))
+          report_asset = windows_report.with_name('windows-acceptance.json')
+          windows_report.rename(report_asset)
+          assets.extend((report_asset, android_report))
+
+          remote_ref = subprocess.check_output(['git', 'ls-remote', 'origin', f'refs/tags/{tag}'], text=True).split()
+          if not remote_ref:
+              gh('api', '--method', 'POST', f'repos/{repo}/git/refs', '-f', f'ref=refs/tags/{tag}', '-f', f'sha={source}')
+              remote_ref = subprocess.check_output(['git', 'ls-remote', 'origin', f'refs/tags/{tag}'], text=True).split()
+          assert remote_ref and remote_ref[0] == source, 'Release tag must match the verified checkout'
+          notes = Path('.local/notes.md')
+          tests = windows['automated']['tests']['tests']
+          notes.write_text(Path(f'docs/releases/{version}.md').read_text() +
+              f'\nWindows 通过 {tests} 项自动测试及安装、启动和卸载验收。Android 通过 lint、单元测试和原签名校验。\n\n'
+              f'源码提交 `{source}`。这两个安装包与打包时已验收的文件完全一致。'
+              f'[打包验证](https://github.com/{repo}/actions/runs/{run})。\n')
+
+          existing = subprocess.run(['gh', 'release', 'view', tag, '--json', 'isDraft,isPrerelease,url'], capture_output=True, text=True)
+          if existing.returncode:
+              gh('release', 'create', tag, '--verify-tag', '--draft', '--prerelease',
+                 '--title', f'Lumen {version} Preview 1 · Windows + Android', '--notes-file', notes)
+          else:
+              current = json.loads(existing.stdout)
+              assert current['isDraft'], 'A release is already public'
+          gh('release', 'upload', tag, *assets, '--clobber')
+          uploaded = {asset['name']: asset for asset in json.loads(gh('release', 'view', tag, '--json', 'assets'))['assets']}
+          assert set(uploaded) == {asset.name for asset in assets}
+          for asset in assets:
+              info = uploaded[asset.name]
+              assert info['size'] == asset.stat().st_size
+              if info.get('digest'):
+                  assert info['digest'] == 'sha256:' + digest(asset)
+          gh('release', 'edit', tag, '--draft=false', '--prerelease', '--latest=false')
+          published = json.loads(gh('release', 'view', tag, '--json', 'isDraft,isPrerelease,url'))
+          assert published['isPrerelease'] and not published['isDraft']
+          print(published['url'])
+          PY
