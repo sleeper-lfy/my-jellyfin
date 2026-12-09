@@ -84,7 +84,7 @@ def show_migration(settings):
         if remaining:message+=f'还有 {remaining} 个目录未选择新位置，其中离线的文件会保留原路径。'
         if QMessageBox.question(dialog,'确认恢复',message)!=QMessageBox.StandardButton.Yes:return
         path=archive;mapping=dict(relocations);include_plugins=plugins.isChecked()
-        window.player.close()
+        window.close_playback()
         journal=window.player.playback_journal
         dialog.restoring=True
         dialog.setEnabled(False)

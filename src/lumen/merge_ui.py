@@ -140,12 +140,12 @@ def preview_and_merge(detail,source_ids,creator=None):
 
 
 def refresh_after_merge(window,target_id):
-    player=window.player
-    if player.file:
-        row=window.library.db.execute('SELECT work_id FROM files WHERE id=?',(player.file['id'],)).fetchone()
-        if row:
-            player.file['work_id']=row['work_id']
-            player.update_like(window.library.work(row['work_id']))
+    for player in (window.player,*getattr(window,'playback_windows',())):
+        if player.file:
+            row=window.library.db.execute('SELECT work_id FROM files WHERE id=?',(player.file['id'],)).fetchone()
+            if row:
+                player.file['work_id']=row['work_id']
+                player.update_like(window.library.work(row['work_id']))
     window.reload_details(target_id)
 
 

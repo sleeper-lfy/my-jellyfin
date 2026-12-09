@@ -83,6 +83,25 @@ public class PlayerUiTest {
         root.offsetDescendantRectToMyCoords(child,rect);
         return rect;
     }
+
+    @Test public void pictureInPictureFillsTheMiniWindowAndRestoresPlayerControls()throws Exception{
+        try(ActivityController<PlayerActivity> lifecycle=Robolectric.buildActivity(PlayerActivity.class).create()){
+            PlayerActivity activity=lifecycle.get();
+            call(activity,"buildPlayerUi",android.content.SharedPreferences.class,activity.getSharedPreferences("playback",0));
+            FrameLayout root=(FrameLayout)field(activity,"root"),overlay=(FrameLayout)field(activity,"overlay");
+            View surface=(View)field(activity,"video");
+            android.content.res.Configuration configuration=activity.getResources().getConfiguration();
+            activity.onPictureInPictureModeChanged(true,configuration);
+            root.measure(View.MeasureSpec.makeMeasureSpec(240,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(135,View.MeasureSpec.EXACTLY));
+            root.layout(0,0,240,135);
+            assertEquals(View.GONE,overlay.getVisibility());assertEquals(135,surface.getHeight());
+            activity.onPictureInPictureModeChanged(false,configuration);
+            root.measure(View.MeasureSpec.makeMeasureSpec(360,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(780,View.MeasureSpec.EXACTLY));
+            root.layout(0,0,360,780);
+            assertEquals(View.VISIBLE,overlay.getVisibility());
+            assertEquals(203,surface.getHeight());
+        }
+    }
     @Test public void websiteLinksAlwaysOpenThePrivateViewer()throws Exception{
         try(ActivityController<PlayerActivity> lifecycle=Robolectric.buildActivity(PlayerActivity.class).create()){
             PlayerActivity activity=lifecycle.get();

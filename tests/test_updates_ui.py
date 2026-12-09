@@ -70,6 +70,32 @@ def test_cached_update_recovers_without_network_and_failed_install_does_not_auto
     controller.maybe_install();assert not controller.busy
 
 
+def test_preview_can_be_downloaded_manually_even_with_automatic_settings(qapp,window,monkeypatch):
+    from dataclasses import replace
+
+    value=candidate();tag=value.tag+'-preview.1'
+    value=replace(value,tag=tag,url=updates.release_url(updates.INSTALLER,tag))
+    monkeypatch.setattr(updates,'check',lambda *args:value)
+    monkeypatch.setattr(updates,'can_install',lambda:True)
+    controller=window.updater();until(qapp,lambda:not controller.restoring and not window._auxiliary_jobs)
+    window.library.set_setting('updates:download',True)
+    window.library.set_setting('updates:install',True)
+    downloads=[]
+    def download(selected,directory,progress,cancelled,**kwargs):
+        downloads.append(selected)
+        directory.mkdir(parents=True,exist_ok=True)
+        path=directory/f'Lumen-Setup-{selected.version}-x64.exe'
+        path.write_bytes(executable())
+        return path
+    monkeypatch.setattr(updates,'download',download)
+    monkeypatch.setattr(controller,'install',lambda **kwargs:pytest.fail('Preview must wait for manual install'))
+    controller.check();until(qapp,lambda:not controller.busy and not window._auxiliary_jobs)
+    assert controller.candidate==value and '预发布' in controller.message and not downloads
+    controller.download();until(qapp,lambda:controller.staged is not None and not window._auxiliary_jobs)
+    assert downloads==[value]
+    controller.maybe_install()
+
+
 def test_failed_owner_exit_cancels_the_waiting_helper_and_keeps_the_update(qapp, window, monkeypatch):
     from types import SimpleNamespace
 
@@ -125,3 +151,45 @@ def test_idle_probe_never_waits_for_busy_server_lock_or_lan_download(qapp,window
     server.downloads=Downloads();window.lan_server=server
     try:assert not controller.idle()
     finally:window.lan_server=None
+
+
+def test_update_proxy_routes_metadata_size_and_download_without_changing_default_proxy(qapp,window,monkeypatch):
+    controller=window.updater();until(qapp,lambda:not controller.restoring and not window._auxiliary_jobs)
+    window.library.set_setting('proxy','http://127.0.0.1:7890')
+    assert controller.proxy()=='http://127.0.0.1:7890'
+    proxy='socks5://127.0.0.1:1080'
+    controller.set_proxy(proxy)
+    with pytest.raises(ValueError):controller.set_proxy('http://127.0.0.1')
+    assert controller.proxy()==proxy and window.library.setting('proxy')=='http://127.0.0.1:7890'
+    value=candidate();calls=[]
+    monkeypatch.setattr(updates,'fetch',lambda url,limit,proxy,cancelled:calls.append(('metadata',proxy)))
+    monkeypatch.setattr(updates,'install_size',lambda url,proxy:calls.append(('size',proxy)))
+    def check(version,fetch,cancelled,size):
+        fetch(updates.API,10);size(value.url)
+        return value
+    def download(selected,directory,progress,cancelled,proxy):
+        calls.append(('download',proxy));directory.mkdir(parents=True,exist_ok=True)
+        path=directory/f'Lumen-Setup-{selected.version}-x64.exe';path.write_bytes(executable())
+        return path
+    monkeypatch.setattr(updates,'check',check);monkeypatch.setattr(updates,'download',download)
+    controller.check();until(qapp,lambda:not controller.busy and not window._auxiliary_jobs)
+    controller.download();until(qapp,lambda:controller.staged is not None and not window._auxiliary_jobs)
+    assert calls==[('metadata',proxy),('size',proxy),('download',proxy)]
+    controller.set_proxy('');assert controller.proxy()=='http://127.0.0.1:7890'
+
+
+def test_separate_players_keep_the_library_visible_and_share_progress_journal(qapp,window,video_factory):
+    source=video_factory('First window.mp4','blue',10)
+    second_source=video_factory('Second window.mp4','red',10)
+    for path in (source,second_source):window.library.import_folder(path.parent,'movie')
+    files=[work['files'][0] for work in window.library.query()]
+    first=window.play_file_in_window(files[0]);second=window.play_file_in_window(files[1])
+    assert len(window.playback_windows)==2
+    assert first.isWindow() and second.isWindow() and window.window_pages.currentWidget() is window.root
+    assert first.session.id!=second.session.id and first.media is not second.media
+    assert first.playback_journal is second.playback_journal is window.player.playback_journal
+    assert not window.updater().idle()
+    first.close()
+    assert window.playback_windows=={second} and second.session is not None
+    window.close_playback(lambda file:file['id']==files[1]['id'])
+    assert not window.playback_windows

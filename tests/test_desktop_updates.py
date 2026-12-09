@@ -23,7 +23,7 @@ def candidate():
 
 
 def test_update_endpoints_use_the_github_repository():
-    assert updates.API=='https://api.github.com/repos/sleeper-lfy/my-jellyfin/releases/latest'
+    assert updates.API=='https://api.github.com/repos/sleeper-lfy/my-jellyfin/releases?per_page=20'
     assert updates.RAW=='https://raw.githubusercontent.com/sleeper-lfy/my-jellyfin/main/target/'
     assert updates.release_url(updates.INSTALLER,'v0.4.6')==candidate().url
 
@@ -52,9 +52,9 @@ def test_release_api_fallback_and_no_downgrades_or_unpublished_packages():
 def test_release_checksums_and_newest_stable_asset():
     value=candidate()
     def read(url,limit):
-        if url==updates.API:return json.dumps({'tag_name':'v0.4.7','assets':[
+        if url==updates.API:return json.dumps([{'tag_name':'v0.4.7','assets':[
             {'name':'Lumen-Setup-x64.exe','browser_download_url':value.url.replace('0.4.6','0.4.7'),'size':value.size},
-            {'name':'Lumen-Setup-x64.exe.sha256','browser_download_url':value.url.replace('0.4.6','0.4.7')+'.sha256'}]}).encode()
+            {'name':'Lumen-Setup-x64.exe.sha256','browser_download_url':value.url.replace('0.4.6','0.4.7')+'.sha256'}]}]).encode()
         if url.endswith('.sha256'):return (value.sha256+'\n').encode()
         return metadata(url,limit)
     assert updates.check('0.4.5',read).version=='0.4.7'
@@ -70,11 +70,13 @@ def test_split_installer_parts_merge_verify_and_reject_tampering(tmp_path):
         if url==updates.API:
             assets=[{'name':f'Lumen-Setup-x64.exe.part{index:03d}','browser_download_url':updates.release_url(f'Lumen-Setup-x64.exe.part{index:03d}','v0.4.8'),'size':len(part)} for index,part in enumerate(parts,1)]
             assets.append({'name':'Lumen-Setup-x64.exe.sha256','browser_download_url':updates.release_url('Lumen-Setup-x64.exe.sha256','v0.4.8')})
-            return json.dumps({'tag_name':'v0.4.8','assets':assets}).encode()
+            return json.dumps([{'tag_name':'v0.4.8','assets':assets}]).encode()
         if url.endswith('.sha256'):return (checksum+'\n').encode()
         raise httpx.HTTPError('unexpected '+url)
     best=updates.check('0.4.7',read)
     assert best.version=='0.4.8' and not best.url and len(best.parts)==2
+    old_cache=json.loads(json.dumps(asdict(best)));old_cache.pop('tag')
+    assert updates.Candidate(**old_cache)==best
     def serve(request):
         path=request.url.path
         for index,part in enumerate(parts,1):
@@ -91,7 +93,7 @@ def test_split_installer_parts_merge_verify_and_reject_tampering(tmp_path):
     with pytest.raises(ValueError):
         updates.Candidate('0.4.8','',len(data),checksum,parts=(('https://github.com/evil/repo/releases/download/v0.4.8/Lumen-Setup-x64.exe.part001',half),))
     def empty(url,limit):
-        if url==updates.API:return json.dumps({'tag_name':'v0.4.8','assets':[]}).encode()
+        if url==updates.API:return json.dumps([{'tag_name':'v0.4.8','assets':[]}]).encode()
         return metadata(url,limit)
     assert updates.check('0.4.7',empty) is None
 
@@ -197,13 +199,17 @@ def test_powershell_helper_waits_for_the_gui_even_if_the_owner_has_exited(tmp_pa
 
 
 def test_missing_release_is_not_a_network_failure():
+    def empty(url,limit):
+        assert url==updates.API
+        return b'[]'
+    assert updates.check('0.4.5',empty) is None
     def missing(url,limit):
         raise httpx.HTTPStatusError('Not Found',request=httpx.Request('GET',url),
                                     response=httpx.Response(404,request=httpx.Request('GET',url)))
-    assert updates.check('0.4.5',missing) is None
+    with pytest.raises(ValueError,match='发布列表和备用清单均不可用'):updates.check('0.4.5',missing)
     def broken(url,limit):
         raise httpx.HTTPError('connection refused')
-    with pytest.raises(ValueError,match='仓库还没有发布 Release'):
+    with pytest.raises(ValueError,match='发布列表和备用清单均不可用'):
         updates.check('0.4.5',broken)
 
 
@@ -212,9 +218,9 @@ def test_missing_api_size_is_resolved_and_github_asset_cdn_is_allowed():
     assets={'Lumen-Setup-x64.exe':{'browser_download_url':value.url,'size':None,'digest':None},
             'Lumen-Setup-x64.exe.sha256':{'browser_download_url':value.url+'.sha256','size':None}}
     def read(url,limit):
-        if url==updates.API:return json.dumps({'tag_name':'v0.4.6','assets':[
+        if url==updates.API:return json.dumps([{'tag_name':'v0.4.6','assets':[
             {'name':name,'browser_download_url':asset['browser_download_url'],'size':asset['size'],'digest':asset.get('digest')}
-            for name,asset in assets.items()]}).encode()
+            for name,asset in assets.items()]}]).encode()
         if url.endswith('.sha256'):return (value.sha256+'\n').encode()
         return metadata(url,limit)
     resolved=[]
@@ -226,3 +232,28 @@ def test_missing_api_size_is_resolved_and_github_asset_cdn_is_allowed():
         updates.validate_url(url)
     for url in ('https://github.com.evil.test/a','https://evil-github.com/a','https://github.com:444/a','http://release-assets.githubusercontent.com/a','https://gitee.com/a','https://foruda.gitee.com/a','https://sub.github.com/a'):
         with pytest.raises(ValueError):updates.validate_url(url)
+
+
+def test_preview_only_publications_offer_the_latest_valid_package_and_keep_its_tag():
+    value=candidate()
+    def release(tag,preview=True):
+        return {'tag_name':tag,'prerelease':preview,'assets':[{
+            'name':updates.INSTALLER,'browser_download_url':updates.release_url(updates.INSTALLER,tag),
+            'digest':'sha256:'+value.sha256,'size':value.size}]}
+    draft=dict(release('v0.5.0-preview.1'),draft=True)
+    wrong=release('v0.4.35-preview.1')
+    wrong['assets'][0]['browser_download_url']=updates.release_url(updates.INSTALLER,'v0.4.34')
+    releases=[draft,wrong,release('v0.4.34-preview.2'),release('v0.4.33-preview.12'),
+              release('v0.4.34-preview.10'),release('v0.6.0-nightly.1')]
+    def read(url,limit):
+        assert url==updates.API
+        return json.dumps(releases).encode()
+    update=updates.check('0.4.33',read)
+    assert (update.version,update.tag,update.preview)==('0.4.34','v0.4.34-preview.10',True)
+    assert update.url==updates.release_url(updates.INSTALLER,update.tag)
+    assert updates.Candidate(**json.loads(json.dumps(asdict(update))))==update
+    with pytest.raises(ValueError,match='校验信息不可用'):updates.check('0.4.34',read)
+    releases.remove(wrong)
+    assert updates.check('0.4.34',read) is None
+    releases.append(release('v0.4.33',preview=False))
+    assert not updates.check('0.4.32',read).preview

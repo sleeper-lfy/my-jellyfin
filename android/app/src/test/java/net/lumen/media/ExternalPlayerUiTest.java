@@ -85,6 +85,32 @@ public class ExternalPlayerUiTest {
             assertEquals(PlaybackDecoderPolicy.MEDIACODEC_JNI,get(activity,"decoderMode"));assertEquals(true,get(activity,"vrEnabled"));assertNull(get(activity,"externalResolution"));assertNull(get(activity,"api"));assertNull(get(activity,"player"));assertEquals("Provider movie.mp4",((TextView)get(activity,"title")).getText().toString());
         }finally{provider.release.countDown();}
     }
+    @Test public void cinemaModeUsesTheWholeVideoAndCanReturnToOrdinaryPlayback()throws Exception{
+        try(ActivityController<PlayerActivity> lifecycle=Robolectric.buildActivity(PlayerActivity.class,view()).create()){
+            PlayerActivity activity=lifecycle.get();
+            VrVideoView projection=(VrVideoView)get(activity,"vrVideo");
+            call(activity,"vrSettings");AlertDialog settings=ShadowAlertDialog.getLatestAlertDialog();
+            android.widget.RadioButton cinema=settings.getWindow().getDecorView().findViewWithTag("vrCinemaMode");
+            cinema.performClick();assertTrue(cinema.isChecked());
+            ((android.widget.CheckBox)button(settings.getWindow().getDecorView(),"双眼观看（关闭为单屏预览）")).setChecked(true);
+            settings.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            assertEquals(true,get(activity,"vrEnabled"));assertEquals(true,get(activity,"vrCinema"));
+            assertEquals(true,get(projection,"cinema"));assertEquals(false,get(projection,"flatVideo"));
+            assertEquals(View.VISIBLE,projection.getVisibility());
+            assertFalse(((Button)get(activity,"projection")).isEnabled());
+            assertEquals(false,get(activity,"controlsVisible"));set(activity,"chromePlaying",true);
+            Method playbackState=PlayerActivity.class.getDeclaredMethod("renderPlaybackState",boolean.class);
+            playbackState.setAccessible(true);playbackState.invoke(activity,false);
+            assertEquals(false,get(activity,"controlsVisible"));
+            call(activity,"vrSettings");settings=ShadowAlertDialog.getLatestAlertDialog();
+            button(settings.getWindow().getDecorView(),"普通播放").performClick();
+            settings.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            assertEquals(false,get(activity,"vrEnabled"));assertEquals(false,get(projection,"cinema"));
+            assertEquals(View.GONE,projection.getVisibility());
+        }
+    }
     @Test public void externalChangesStayInMemoryAndNeverPostLibraryRecordsOrConsumeTheQueue()throws Exception{
         try(MockWebServer server=new MockWebServer();ActivityController<PlayerActivity> lifecycle=Robolectric.buildActivity(PlayerActivity.class,view()).create()){
             server.start();PlayerActivity activity=lifecycle.get();waitFor(()->{try{return get(activity,"externalSource")!=null;}catch(Exception ignored){return false;}});

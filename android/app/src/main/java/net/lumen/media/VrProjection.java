@@ -29,8 +29,32 @@ public final class VrProjection {
         "uniform mat4 texMatrix; uniform vec2 angles; uniform float aspect; uniform float tanHalfFov;" +
         "uniform float eye; uniform int fish; uniform vec2 texel; uniform bool flatVideo; uniform float videoAspect;" +
         "uniform vec2 pixelStep; uniform vec4 sampleBounds; uniform vec2 beautyAmount;" +
+        "uniform bool cinema, cinemaReticle, cinemaTimeline; uniform vec4 cinemaLayout;" +
+        "uniform float cinemaDwell; uniform sampler2D cinemaHud;" +
         "vec4 samplePixel(vec2 t){return texture2D(video,(texMatrix*vec4(clamp(t,sampleBounds.xy,sampleBounds.zw),0,1)).xy);}" +
         "BEAUTY_CORE\n" +
+        "vec3 cinemaPixel(vec3 ray){" +
+        "vec3 color=vec3(0.014,0.021,0.033);" +
+        "if(ray.z>0.0001){vec2 plane=ray.xy/ray.z;vec2 screen=plane/cinemaLayout.xy;" +
+        "color+=vec3(0.018,0.027,0.038)*(1.0-smoothstep(0.4,1.25,length(plane)));" +
+        "if(all(lessThanEqual(abs(screen),vec2(1.0)))){color=beauty(screen*.5+.5,beautyAmount.x,beautyAmount.y);}" +
+        "else if(all(lessThanEqual(abs(plane),cinemaLayout.xy+vec2(0.005)))){color=vec3(0.17,0.23,0.30);}" +
+        "if(cinemaTimeline){" +
+        "float panelWidth=cinemaLayout.z+"+VrCinemaOverlay.SIDE_PADDING+";" +
+        "float top=cinemaLayout.w+"+VrCinemaGaze.HUD_ABOVE_TRACK+";" +
+        "vec2 hud=vec2(.5+.5*plane.x/panelWidth,(top-plane.y)/"+(VrCinemaGaze.HUD_ABOVE_TRACK+VrCinemaGaze.HUD_BELOW_TRACK)+");" +
+        "if(all(greaterThanEqual(hud,vec2(0.0)))&&all(lessThanEqual(hud,vec2(1.0)))){" +
+        "vec4 overlay=texture2D(cinemaHud,hud);color=overlay.rgb+color*(1.0-overlay.a);}}}" +
+        "if(cinemaReticle){vec2 aim=(uv-.5)*vec2(aspect,1.0);float radius=length(aim);" +
+        "float ring=cinemaDwell>0.0?0.019:0.012;" +
+        "float outline=1.0-smoothstep(0.0015,0.0030,abs(radius-ring));" +
+        "float dot=1.0-smoothstep(0.002,0.0035,radius);" +
+        "float angle=fract(atan(aim.x,aim.y)/6.2831853+1.0);" +
+        "vec3 mark=cinemaDwell<=0.0?vec3(0.93,0.97,1.0):" +
+        "angle<=cinemaDwell?vec3(0.48,0.88,1.0):vec3(0.33,0.43,0.53);" +
+        "color=mix(color,vec3(0.023,0.05,0.08),1.0-smoothstep(ring+0.003,ring+0.005,radius));" +
+        "color=mix(color,mark,outline);color=mix(color,vec3(0.94,0.98,1.0),dot);}" +
+        "return color;}" +
         "void main(){" +
         "if(flatVideo){vec2 p=uv*2.0-1.0;if(aspect>videoAspect)p.x*=aspect/videoAspect;else p.y*=videoAspect/aspect;" +
         "if(abs(p.x)>1.0||abs(p.y)>1.0){gl_FragColor=vec4(0,0,0,1);return;}" +
@@ -39,6 +63,7 @@ public final class VrProjection {
         "float cp=cos(angles.y),sp=sin(angles.y),cy=cos(angles.x),sy=sin(angles.x);" +
         "d=vec3(d.x,cp*d.y+sp*d.z,-sp*d.y+cp*d.z);" +
         "d=vec3(cy*d.x+sy*d.z,d.y,-sy*d.x+cy*d.z);" +
+        "if(cinema){gl_FragColor=vec4(cinemaPixel(d),1.0);return;}" +
         "if(d.z<0.0){gl_FragColor=vec4(0,0,0,1);return;}" +
         "vec2 t; if(fish==1){float r=acos(clamp(d.z,0.0,1.0))/3.14159265;" +
         "float l=length(d.xy); t=vec2(.5)+vec2(d.x,-d.y)*(l>0.00001?r/l:0.0);}" +

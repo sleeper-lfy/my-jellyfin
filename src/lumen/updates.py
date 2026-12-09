@@ -15,7 +15,7 @@ import httpx
 from .core import check_cancelled
 
 REPO='sleeper-lfy/my-jellyfin'
-API=f'https://api.github.com/repos/{REPO}/releases/latest'
+API=f'https://api.github.com/repos/{REPO}/releases?per_page=20'
 RAW=f'https://raw.githubusercontent.com/{REPO}/main/target/'
 MAX_INSTALLER=1024*1024*1024
 INSTALLER='Lumen-Setup-x64.exe'
@@ -24,6 +24,12 @@ INSTALLER='Lumen-Setup-x64.exe'
 def version(value):
     if not isinstance(value,str) or not re.fullmatch(r'\d{1,6}\.\d{1,6}\.\d{1,6}',value):raise ValueError('更新版本格式无效')
     return tuple(map(int,value.split('.')))
+
+
+def release_identity(tag):
+    match=re.fullmatch(r'v([0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6})(?:-preview\.([1-9][0-9]{0,5}))?',tag or '')
+    if not match:raise ValueError('更新发布标签格式无效')
+    return match[1],int(match[2]) if match[2] else 0
 
 
 def release_url(name,tag):
@@ -41,6 +47,23 @@ def validate_url(url):
         raise ValueError('更新地址必须来自 GitHub HTTPS')
 
 
+def proxy_setting(value):
+    address=value.strip()
+    if not address:return ''
+    if '://' not in address:address='http://'+address
+    message='请输入无需认证的 HTTP 或 SOCKS5 代理地址，例如 http://127.0.0.1:7890。'
+    try:
+        parsed=urlsplit(address)
+        invalid=(parsed.scheme not in ('http','socks5','socks5h') or not parsed.hostname or
+                 parsed.port is None or parsed.port==0 or parsed.username is not None or
+                 parsed.path not in ('','/') or '?' in address or '#' in address or
+                 any(char.isspace() or ord(char)<32 for char in address))
+    except ValueError:
+        raise ValueError(message) from None
+    if invalid:raise ValueError(message)
+    return f'{parsed.scheme}://{parsed.netloc}'
+
+
 @dataclass(frozen=True)
 class Candidate:
     version:str
@@ -49,17 +72,27 @@ class Candidate:
     sha256:str
     notes:str=''
     parts:tuple=field(default=())
+    tag:str=''
     def __post_init__(self):
-        version(self.version);validate_url(self.url) if self.url else None
-        expected=release_url(INSTALLER,f'v{self.version}')
+        tag=self.tag or f'v{self.version}'
+        if release_identity(tag)[0]!=self.version:raise ValueError('安装包版本与发布标签不符')
+        object.__setattr__(self,'tag',tag)
+        if self.url:validate_url(self.url)
+        expected=release_url(INSTALLER,tag)
+        if not isinstance(self.parts,(list,tuple)) or len(self.parts)>64 or any(
+                not isinstance(part,(list,tuple)) or len(part)!=2 for part in self.parts):
+            raise ValueError('更新安装包分卷信息无效')
+        object.__setattr__(self,'parts',tuple(tuple(part) for part in self.parts))
         if self.parts:
             if self.url or type(self.size) is not int or not 4096<=self.size<=MAX_INSTALLER or not re.fullmatch(r'[a-f0-9]{64}',self.sha256):raise ValueError('更新安装包信息无效或缺少 SHA-256')
-            if len(self.parts)>64 or any(not isinstance(part,tuple) or len(part)!=2 for part in self.parts):raise ValueError('更新安装包信息无效或缺少 SHA-256')
             for index,part in enumerate(self.parts,1):
                 part_url,part_size=part
-                if part_url!=release_url(f'{INSTALLER}.part{index:03d}',f'v{self.version}') or type(part_size) is not int or part_size<=0:raise ValueError('更新安装包信息无效或缺少 SHA-256')
+                if part_url!=release_url(f'{INSTALLER}.part{index:03d}',tag) or type(part_size) is not int or part_size<=0:raise ValueError('更新安装包信息无效或缺少 SHA-256')
             if sum(part[1] for part in self.parts)!=self.size:raise ValueError('更新安装包分卷大小与总量不符')
         elif self.url!=expected or type(self.size) is not int or not 4096<=self.size<=MAX_INSTALLER or not re.fullmatch(r'[a-f0-9]{64}',self.sha256):raise ValueError('更新安装包信息无效或缺少 SHA-256')
+
+    @property
+    def preview(self):return '-preview.' in self.tag
 
 
 def response(client,url):
@@ -117,63 +150,74 @@ def install_size(url,client=None,proxy=None):
         if owned:client.close()
 
 
-def installer_candidate(new,assets,fetcher,notes,size_resolver=None):
+def installer_candidate(tag,assets,fetcher,notes,size_resolver=None):
     """Prefer the complete installer, while retaining support for split attachments."""
+    new,_=release_identity(tag)
     size_resolver=size_resolver or install_size
-    def size_of(asset):
+    def size_of(name,asset):
+        url=asset.get('browser_download_url')
+        if url!=release_url(name,tag):raise ValueError('安装包地址与发布标签不符')
         value=asset.get('size')
-        return value if type(value) is int and value>0 else size_resolver(asset['browser_download_url'])
+        return value if type(value) is int and value>0 else size_resolver(url)
+    def sidecar_hash():
+        url=assets.get(INSTALLER+'.sha256',{}).get('browser_download_url','')
+        if url!=release_url(INSTALLER+'.sha256',tag):raise ValueError('缺少可信的安装包校验文件')
+        return fetcher(url,4096).decode('utf-8-sig').split()[0].lower()
     installer=assets.get(INSTALLER)
     if installer:
-        checksum=(installer.get('digest') or '').removeprefix('sha256:')
-        if not re.fullmatch('[a-f0-9]{64}',checksum):
-            url=assets.get(INSTALLER+'.sha256',{}).get('browser_download_url','')
-            if url!=release_url(INSTALLER+'.sha256',f'v{new}'):raise ValueError('缺少可信的安装包校验文件')
-            checksum=fetcher(url,4096).decode('utf-8-sig').split()[0].lower()
-        return Candidate(new,installer['browser_download_url'],size_of(installer),checksum,notes)
-    numbered=[(name,asset) for name,asset in assets.items() if re.fullmatch(re.escape(INSTALLER)+r'\.part\d{3}',name)]
+        checksum=(installer.get('digest') or '').removeprefix('sha256:').lower()
+        if not re.fullmatch('[a-f0-9]{64}',checksum):checksum=sidecar_hash()
+        size=size_of(INSTALLER,installer)
+        return Candidate(new,installer['browser_download_url'],size,checksum,notes,tag=tag)
+    numbered=[name for name in assets if re.fullmatch(re.escape(INSTALLER)+r'\.part\d{3}',name)]
     if not numbered:return None
-    ordered=[assets[f'{INSTALLER}.part{index:03d}'] for index in range(1,len(numbered)+1) if f'{INSTALLER}.part{index:03d}' in assets]
-    if len(ordered)!=len(numbered):raise ValueError('安装包分卷编号不连续')
-    url=assets.get(INSTALLER+'.sha256',{}).get('browser_download_url','')
-    if url!=release_url(INSTALLER+'.sha256',f'v{new}'):raise ValueError('缺少可信的安装包校验文件')
-    checksum=fetcher(url,4096).decode('utf-8-sig').split()[0].lower()
-    parts=tuple((part['browser_download_url'],size_of(part)) for part in ordered)
-    return Candidate(new,'',sum(part[1] for part in parts),checksum,notes,parts)
+    ordered=[f'{INSTALLER}.part{index:03d}' for index in range(1,len(numbered)+1)]
+    if set(ordered)!=set(numbered):raise ValueError('安装包分卷编号不连续')
+    checksum=sidecar_hash()
+    parts=tuple((release_url(name,tag),size_of(name,assets[name])) for name in ordered)
+    return Candidate(new,'',sum(part[1] for part in parts),checksum,notes,parts,tag)
 
 
 def check(current,fetcher=fetch,cancelled=None,size_resolver=None):
-    best=None;successful=0;latest=None
+    current_version=version(current)
+    errors=(ValueError,TypeError,AttributeError,KeyError,IndexError,httpx.HTTPError,OSError)
+    checked=False;incomplete=False
     try:
         check_cancelled(cancelled)
-        try:
-            release=json.loads(fetcher(API,1024*1024))
-        except httpx.HTTPStatusError as error:
-            # A repository without any published release answers 404: a normal
-            # state that must not surface as a network failure.
-            if error.response.status_code==404:release=None;successful+=1
-            else:raise
-        else:successful+=1
-        if release:
-            new=release['tag_name'].removeprefix('v');version(new)
-            if not release.get('draft') and not release.get('prerelease'):
-                if version(new)>version(current):
-                    assets={entry['name']:entry for entry in release.get('assets',[])}
-                    best=installer_candidate(new,assets,fetcher,str(release.get('body') or '')[:3000],size_resolver)
-            latest=new
-    except (ValueError,TypeError,AttributeError,KeyError,IndexError,UnicodeError,httpx.HTTPError,OSError):pass
+        releases=json.loads(fetcher(API,1024*1024))
+        if not isinstance(releases,list):raise ValueError('GitHub 发布列表格式无效')
+        checked=True
+        newer=[]
+        for release in releases:
+            if not isinstance(release,dict) or release.get('draft'):continue
+            try:new,preview=release_identity(release.get('tag_name'))
+            except (ValueError,TypeError):continue
+            if bool(preview)!=bool(release.get('prerelease')) or version(new)<=current_version:continue
+            newer.append((not preview,version(new),preview,release))
+        for _,_,_,release in sorted(newer,key=lambda entry:entry[:3],reverse=True):
+            check_cancelled(cancelled)
+            try:
+                assets={entry['name']:entry for entry in release.get('assets',[])}
+                candidate=installer_candidate(release['tag_name'],assets,fetcher,str(release.get('body') or '')[:3000],size_resolver)
+                if candidate:check_cancelled(cancelled);return candidate
+            except errors:incomplete=True
+    except errors:pass
+    check_cancelled(cancelled)
+    if checked:
+        if incomplete:raise ValueError('已找到新版，但 Windows 安装包的下载地址或校验信息不可用')
+        return None
     try:
         check_cancelled(cancelled);status=json.loads(fetcher(RAW+'release-status.json',65536));manifest=json.loads(fetcher(RAW+'windows-installer.json',65536))
-        new=status['tag'].removeprefix('v');version(new)
+        new,preview=release_identity(status['tag'])
+        if preview:raise ValueError('备用清单只适用于正式版')
         if status.get('windows')!='success' or status.get('publish')!='success' or manifest['source_commit']!=status['source_commit'] or not re.fullmatch(r'[a-f0-9]{40}',status['source_commit']) or manifest.get('file')!=INSTALLER:raise ValueError('安装包尚未完成验证发布')
-        candidate=Candidate(new,release_url(INSTALLER,f'v{new}'),manifest['bytes'],manifest['sha256'],'通过仓库 target 发布清单核对的 Windows 安装包。')
-        successful+=1
-        if version(new)>version(current) and (best is None or version(new)>version(best.version)):best=candidate
-    except (ValueError,TypeError,AttributeError,KeyError,IndexError,httpx.HTTPError,OSError):pass
+        candidate=Candidate(new,release_url(INSTALLER,status['tag']),manifest['bytes'],manifest['sha256'],'通过仓库 target 发布清单核对的 Windows 安装包。')
+        checked=True
+        if version(new)>current_version:check_cancelled(cancelled);return candidate
+    except errors:pass
     check_cancelled(cancelled)
-    if not successful:
-        raise ValueError('无法读取 GitHub 更新信息：仓库还没有发布 Release，或网络暂时不可用')
-    return best
+    if not checked:raise ValueError('无法读取 GitHub 更新信息，发布列表和备用清单均不可用')
+    return None
 
 
 def verify(path,candidate,cancelled=None):

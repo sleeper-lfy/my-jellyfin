@@ -6,7 +6,7 @@ from pathlib import Path
 import time
 from PySide6.QtCore import QObject,Signal,Slot,QTimer,Qt,QUrl
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import QWidget,QVBoxLayout,QHBoxLayout,QLabel,QPushButton,QProgressBar,QPlainTextEdit,QDialog,QApplication
+from PySide6.QtWidgets import QWidget,QVBoxLayout,QHBoxLayout,QLabel,QPushButton,QProgressBar,QPlainTextEdit,QDialog,QApplication,QInputDialog,QMessageBox
 from . import __version__,updates
 from .background import run_background
 from .core import Library,check_cancelled
@@ -27,6 +27,8 @@ class UpdatePanel(QWidget):
         buttons=QHBoxLayout();self.check=QPushButton('检查更新');self.download=QPushButton('下载新版');self.install=QPushButton('安装并重启');self.cancel=QPushButton('取消下载')
         for button in (self.check,self.download,self.install,self.cancel):buttons.addWidget(button)
         layout.addLayout(buttons);self.check.clicked.connect(controller.check);self.download.clicked.connect(controller.download);self.install.clicked.connect(controller.install);self.cancel.clicked.connect(controller.cancel)
+        self.proxy_button=QPushButton();self.proxy_button.setObjectName('updateProxy');self.proxy_button.clicked.connect(self.configure_proxy)
+        layout.addWidget(setting_row('更新代理','用于检查版本和下载更新。',self.proxy_button))
         self.options={}
         for key,title,default in (('check','自动检查更新（每天一次）',True),('download','自动下载已校验的新版本',False),('install','空闲时自动安装并重启',False)):
             box=Switch(title);box.setChecked(controller.window.library.setting('updates:'+key,default));self.options[key]=box
@@ -35,15 +37,27 @@ class UpdatePanel(QWidget):
         notice=text_label('更新来自 GitHub Releases。下载后核对大小、SHA-256 和 Windows 程序格式。自动安装等待导入、后台任务、PC / 手机播放结束，并先备份资料库；原媒体和资料库目录保留。' if updates.can_install() else '自动安装适用于打包后的 Windows 客户端；源码运行可检查和下载安装包，更新源码请使用 Git。')
         notice.setWordWrap(True);layout.addWidget(notice);layout.addStretch()
         controller.changed.connect(self.render);self.render(controller.state())
+    def configure_proxy(self):
+        current=self.controller.window.library.setting('updates:proxy','')
+        while True:
+            value,accepted=QInputDialog.getText(self,'更新代理',
+                '输入 HTTP 或 SOCKS5 代理地址，例如 127.0.0.1:7890。留空沿用默认代理。',text=current)
+            if not accepted:return
+            try:self.controller.set_proxy(value);return
+            except ValueError as error:
+                QMessageBox.warning(self,'代理地址无效',str(error));current=value
     @Slot(object)
     def render(self,state):
-        candidate=self.controller.candidate;self.channel_url=f'https://github.com/{updates.REPO}/releases'+(f'/tag/v{candidate.version}' if candidate else '')
-        channel_name='GitHub Releases'+(' · '+candidate.version if candidate else '')
+        candidate=self.controller.candidate;self.channel_url=f'https://github.com/{updates.REPO}/releases'+(f'/tag/{candidate.tag}' if candidate else '')
+        channel_name='GitHub Releases'+(' · '+candidate.tag.removeprefix('v') if candidate else '')
         self.channel.setText(f'更新渠道：<a href="{self.channel_url}">{channel_name} ↗</a>');self.channel.setAccessibleName('更新渠道：'+channel_name+'，打开发布页面')
         self.status.setText(state['message']);self.progress.setValue(state['progress']);self.progress.setVisible(state['busy']);
         if self.notes.toPlainText()!=state['notes']:self.notes.setPlainText(state['notes'])
         self.notes.setVisible(bool(state['notes']))
         self.check.setEnabled(not state['busy']);self.download.setEnabled(not state['busy'] and state['candidate']);self.install.setEnabled(not state['busy'] and state['staged'] and updates.can_install());self.cancel.setEnabled(state['downloading'])
+        custom_proxy=self.controller.window.library.setting('updates:proxy','')
+        self.proxy_button.setText('已配置 · 编辑' if custom_proxy else '沿用默认 · 配置')
+        self.proxy_button.setAccessibleName('更新代理，'+self.proxy_button.text())
         for key,box in self.options.items():
             box.blockSignals(True);box.setChecked(self.controller.window.library.setting('updates:'+key,key=='check'));box.blockSignals(False)
 
@@ -64,6 +78,11 @@ class DesktopUpdates(QObject):
         self.window.library.set_setting('updates:'+key,enabled)
         if key=='install' and enabled:self.window.library.set_setting('updates:download',True)
         self.notify();self.maybe_install()
+    def set_proxy(self,value):
+        self.window.library.set_setting('updates:proxy',updates.proxy_setting(value));self.notify()
+    def proxy(self):
+        library=self.window.library
+        return library.setting('updates:proxy','') or library.setting('proxy','')
     def panel(self,parent=None):return UpdatePanel(self,parent)
     def show(self):
         if self.dialog is None:
@@ -96,15 +115,17 @@ class DesktopUpdates(QObject):
     def check(self):
         if self.restoring:self.check_requested=True;return
         if self.busy or self.window._closing:return
-        self.busy=True;self.progress=0;self.notify('正在后台检查 GitHub 更新…');proxy=self.window.library.setting('proxy','')
+        self.busy=True;self.progress=0;self.notify('正在后台检查 GitHub 更新…');proxy=self.proxy()
         def checked(candidate):
             self.busy=False
             if self.candidate!=candidate:self.staged=None
             self.candidate=candidate
-            self.notify('未发现可用的更高版本安装包。' if candidate is None else '发现新版 '+candidate.version)
-            if candidate and self.window.library.setting('updates:download',False):self.download()
+            self.notify('未发现可用的更高版本安装包。' if candidate is None else
+                        '发现预发布 '+candidate.tag.removeprefix('v') if candidate.preview else '发现新版 '+candidate.version)
+            if candidate and not candidate.preview and self.window.library.setting('updates:download',False):self.download()
         def read(job):
-            candidate=updates.check(__version__,lambda url,limit:updates.fetch(url,limit,proxy,job.isInterruptionRequested),job.isInterruptionRequested)
+            candidate=updates.check(__version__,lambda url,limit:updates.fetch(url,limit,proxy,job.isInterruptionRequested),
+                                    job.isInterruptionRequested,lambda url:updates.install_size(url,proxy=proxy))
             import sqlite3
             library=Library(self.window.library.directory,initialize=False)
             try:
@@ -121,7 +142,7 @@ class DesktopUpdates(QObject):
         if self.worker and self.downloading:self.worker.requestInterruption();self.notify('正在取消下载…')
     def download(self):
         if self.busy or self.candidate is None or self.window._closing:return
-        candidate=self.candidate;proxy=self.window.library.setting('proxy','');self.busy=self.downloading=True;self.progress=0;self.notify('正在后台下载 '+candidate.version+'…')
+        candidate=self.candidate;proxy=self.proxy();self.busy=self.downloading=True;self.progress=0;self.notify('正在后台下载 '+candidate.version+'…')
         def transfer(job):
             destination=self.directory/f'Lumen-Setup-{candidate.version}-x64.exe'
             if destination.is_file():
@@ -140,7 +161,8 @@ class DesktopUpdates(QObject):
     def download_progress(self,done,total):self.progress=done*1000//max(1,total);self.notify(f'下载 {done/1048576:.1f} / {total/1048576:.1f} MiB · {done*100//max(1,total)}%')
     def idle(self,automatic=False,ignore=None):
         window=self.window
-        if window._closing or window.task_budget.active or window.jobs or window.job_queue or window._browse_job or window._auxiliary_jobs-({ignore} if ignore else set()) or (window.player.is_open() and window.player.file):return False
+        if window._closing or window.task_budget.active or window.jobs or window.job_queue or window._browse_job or window._auxiliary_jobs-({ignore} if ignore else set()):return False
+        if any(player.is_open() and player.file for player in window.playback_players()):return False
         if automatic and QApplication.activeModalWidget() is not None:return False
         client=getattr(window,'desktop_client',None)
         if client is not None and not client.idle():return False
@@ -162,7 +184,7 @@ class DesktopUpdates(QObject):
         if self.install_process is not None and self.install_process.poll() is not None:
             self.abort_installation('更新等待程序已退出，可手动重试。详情见 updates/update-result.json。')
             return
-        if updates.can_install() and not self.busy and self.staged and self.window.library.setting('updates:install',False) and self.failed_version!=self.candidate.version and self.idle(True):self.install(automatic=True)
+        if updates.can_install() and not self.busy and self.staged and not self.candidate.preview and self.window.library.setting('updates:install',False) and self.failed_version!=self.candidate.version and self.idle(True):self.install(automatic=True)
 
     def abort_installation(self, message):
         process, self.install_process = self.install_process, None

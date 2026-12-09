@@ -938,6 +938,7 @@ class Details(QWidget):
         self.management_menu=QMenu(more)
         playback = self.playback_menu = QMenu('播放与观看', self.management_menu)
         self.management_menu.addMenu(playback)
+        if w['files']:playback.addAction('在新窗口播放',lambda:window.play_work_in_window(work_id))
         playback.addAction('从头播放',lambda:window.catalog_restart(work_id))
         playback.addAction('加入电脑播放队列',lambda:window.library.edit_queue([*window.library.setting('queue',{'ids':[]})['ids'],work_id]))
         playback.addSeparator()
@@ -1801,6 +1802,7 @@ class Details(QWidget):
     def file_menu(self, file):
         menu=QMenu(self)
         menu.addAction(icon('play'), '播放', lambda: self.window.play_file(file))
+        menu.addAction('在新窗口播放',lambda:self.window.play_file_in_window(file))
         menu.addAction(icon('check'), '标为已看', lambda: self.set_watched('completed', file))
         menu.addAction('重置进度', lambda: self.set_watched('unwatched', file))
         menu.addSeparator()
@@ -1926,6 +1928,7 @@ class MainWindow(QMainWindow):
         self.root.setObjectName('root')
         self.window_pages.addWidget(self.root)
         self.player = Player(self.library, self.window_pages, embedded=True)
+        self.playback_windows=set()
         self.window_pages.addWidget(self.player)
         self.player.opening.connect(self.show_playback_page)
         self.player.closed.connect(self.restore_library_page)
@@ -2284,7 +2287,8 @@ class MainWindow(QMainWindow):
 
     def sync_playback_budget(self):
         if self._closing:return
-        playing=self.player.is_open() and self.player.file is not None and self.player.media.playbackState()==QMediaPlayer.PlaybackState.PlayingState
+        playing=any(player.is_open() and player.file is not None and player.media.playbackState()==QMediaPlayer.PlaybackState.PlayingState
+                    for player in self.playback_players())
         if self.lan_server:
             now=self.lan_server.clock()
             playing=playing or any(state.get('playing') and now-state['time']<5 for state in tuple(self.lan_server.sessions.values()))
@@ -3075,6 +3079,7 @@ class MainWindow(QMainWindow):
                            lambda: self.toggle_card_personal(data['id'], 'watchlist'))
         if data.get('files'):
             menu.addAction('播放 / 继续观看', lambda: self.play_work(data['id']))
+            menu.addAction('在新窗口播放',lambda:self.play_work_in_window(data['id']))
             menu.addAction('在系统文件夹中显示…',lambda:self.reveal_work_file(data['id']))
         if data.get('kind') in {'movie', 'vr'}:
             target = 'movie' if data['kind'] == 'vr' else 'vr'
@@ -3122,7 +3127,7 @@ class MainWindow(QMainWindow):
                     return
                 current_ids = {file['id'] for file in self.library.work(work_id, BUILTIN_SCOPE)['files']}
                 ids = [file['id'] for file in files if file['id'] in current_ids]
-                if self.player.file and self.player.file['id'] in ids:self.player.close()
+                self.close_playback(lambda file:file['id'] in ids)
                 if len(ids) == len(self.library.work(work_id)['files']):
                     self.library.remove_catalog(work_id)
                 else:
@@ -3137,7 +3142,7 @@ class MainWindow(QMainWindow):
             except ValueError as error:QMessageBox.warning(self,'未移除',str(error));return
             self.back_details();self.refresh();return
         if QMessageBox.question(self,'仅移出媒体库','移除该条目及其观看记录、书签？原始视频和 NFO 文件保留；再次扫描可能重新入库。')!=QMessageBox.StandardButton.Yes:return
-        if self.player.file and self.player.file['work_id']==work_id:self.player.close()
+        self.close_playback(lambda file:file['work_id']==work_id)
         try:self.library.remove_catalog(work_id)
         except Exception as error:QMessageBox.warning(self,'未移除',str(error));return
         self.back_details();self.refresh()
@@ -3162,7 +3167,7 @@ class MainWindow(QMainWindow):
         dialog.button(QMessageBox.StandardButton.Ok).setText('永久删除')
         dialog.button(QMessageBox.StandardButton.Cancel).setText('取消')
         if dialog.exec() != QMessageBox.StandardButton.Ok:return
-        if self.player.file and self.player.file['work_id']==work_id and (file_ids is None or self.player.file['id'] in file_ids):self.player.close()
+        self.close_playback(lambda file:file['work_id']==work_id and (file_ids is None or file['id'] in file_ids))
         from .files import execute_delete
         def done(result):
             self.status.setText(f"已删除 {result['deleted']} 个文件并移出媒体库")
@@ -3613,13 +3618,56 @@ class MainWindow(QMainWindow):
         self.random_active = False
         self.player.open_file(file)
 
-    def play_other_video(self, work_id, file_id):
+    def playback_players(self):
+        return (self.player,*self.playback_windows)
+
+    def close_playback(self, matches=None):
+        for player in self.playback_players():
+            if matches is None or player.file and matches(player.file):player.close()
+
+    def play_work_in_window(self,work_id):
+        try:file=self.library.resume_file(work_id,media_library_id=self.media_library_id)
+        except Exception as error:QMessageBox.warning(self,'无法播放',str(error));return
+        return self.play_file_in_window(file)
+
+    def play_file_in_window(self,file):
+        if self._closing:return
+        scope=self.media_library_id
+        work_order=[item['id'] for item in self.current_items if item.get('files')]
+        player=Player(self.library,self,playback_journal=self.player.playback_journal)
+        player.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        self.playback_windows.add(player)
+
+        def step(direction):
+            work_id=player.file['work_id'] if player.file else None
+            if work_id not in work_order:return
+            index=work_order.index(work_id)+direction
+            if 0<=index<len(work_order):
+                try:player.open_file(self.library.resume_file(work_order[index],media_library_id=scope))
+                except Exception as error:QMessageBox.warning(player,'无法播放',str(error))
+
+        def closed():
+            self.playback_windows.discard(player)
+            player.shutdown_mpv()
+
+        player.closed.connect(closed)
+        player.refreshed.connect(self.playback_refreshed)
+        player.bookmarksChanged.connect(lambda:self.detail_page.refresh_bookmarks() if self.detail_page else None)
+        player.queueNext.connect(lambda:step(1))
+        player.queuePrevious.connect(lambda:step(-1))
+        try:player.open_file(file)
+        except Exception as error:
+            player.close();QMessageBox.warning(self,'无法播放',str(error));return
+        return player
+
+    def play_other_video(self, work_id, file_id, *, new_window=False):
         try:
             work = self.library.work(work_id, self.media_library_id)
             file = next((file for file in work['files'] if file['id'] == file_id), None)
             if not file:
                 raise ValueError('该视频已移除或不在当前媒体库')
-            self.play_file(file)
+            if new_window:self.play_file_in_window(file)
+            else:self.play_file(file)
         except Exception as error:
             QMessageBox.warning(self, '无法播放', str(error))
 
@@ -4048,8 +4096,9 @@ class MainWindow(QMainWindow):
                 self.hide()
                 event.ignore()
                 return
-        if not self._closing:self.player.close()
+        first_close=not self._closing
         self._closing = True
+        if first_close:self.close_playback()
         self.task_budget.set_playback(False)
         if self.desktop_client is None:self.task_budget.set_paused(False)
         self.discovery_images.stop()

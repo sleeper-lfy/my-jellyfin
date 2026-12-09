@@ -1,0 +1,157 @@
+package net.lumen.media;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.Intent;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.view.InputDevice;
+import android.view.KeyEvent;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.robolectric.Robolectric;
+import org.robolectric.RobolectricTestRunner;
+import org.robolectric.android.controller.ActivityController;
+import org.robolectric.annotation.Config;
+import org.robolectric.shadows.ShadowAlertDialog;
+import static net.lumen.media.ControllerBindings.Action.*;
+import static org.junit.Assert.*;
+import static org.robolectric.Shadows.shadowOf;
+
+@RunWith(RobolectricTestRunner.class)
+@Config(sdk=33)
+public class ControllerChordsTest {
+    private static final int CENTER=KeyEvent.KEYCODE_DPAD_CENTER, LEFT=KeyEvent.KEYCODE_DPAD_LEFT,
+        RIGHT=KeyEvent.KEYCODE_DPAD_RIGHT, UP=KeyEvent.KEYCODE_DPAD_UP, DOWN=KeyEvent.KEYCODE_DPAD_DOWN;
+    private static final int REMOTE=12, OTHER_REMOTE=13;
+
+    private static final class Host implements PlayerController.Host {
+        final List<ControllerBindings.Action> actions=new ArrayList<>();
+        boolean vr=true;
+        @Override public void action(ControllerBindings.Action action){actions.add(action);}
+        @Override public void seek(long position){}
+        @Override public boolean vrActive(){return vr;}
+    }
+
+    private static KeyEvent event(int device,int action,int key,int repeats){
+        long now=SystemClock.uptimeMillis();
+        return new KeyEvent(now,now,action,key,repeats,0,device,0,0,InputDevice.SOURCE_KEYBOARD);
+    }
+    private static KeyEvent down(int key){return event(REMOTE,KeyEvent.ACTION_DOWN,key,0);}
+    private static KeyEvent up(int key){return event(REMOTE,KeyEvent.ACTION_UP,key,0);}
+    private static void waitMs(long ms){shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(ms));}
+
+    @Test public void vrChordRepeatsUntilEitherKeyIsReleasedWithoutRunningSingleActions(){
+        try(ActivityController<Activity> lifecycle=Robolectric.buildActivity(Activity.class).setup()){
+            Host host=new Host();PlayerController controller=new PlayerController(lifecycle.get(),host);
+            try{
+                controller.active(true);
+                assertTrue(controller.key(down(CENTER)));
+                waitMs(800);
+                assertTrue(host.actions.isEmpty());
+                assertTrue(controller.key(down(LEFT),key->{fail("The chord must run before keyboard shortcuts");return false;}));
+                assertTrue(controller.key(event(REMOTE,KeyEvent.ACTION_DOWN,LEFT,1)));
+                assertEquals(List.of(PAN_LEFT),host.actions);
+                waitMs(310);
+                assertEquals(List.of(PAN_LEFT,PAN_LEFT,PAN_LEFT),host.actions);
+                assertTrue(controller.key(up(LEFT)));
+                waitMs(500);
+                assertEquals(3,host.actions.size());
+                controller.key(down(UP));
+                assertEquals(PAN_UP,host.actions.get(3));
+                assertTrue(controller.key(up(CENTER)));
+                waitMs(500);
+                assertEquals(4,host.actions.size());
+                assertTrue(controller.key(event(REMOTE,KeyEvent.ACTION_DOWN,UP,1)));
+                assertTrue(controller.key(up(UP)));
+                assertEquals(4,host.actions.size());
+            }finally{controller.release();}
+        }
+    }
+
+    @Test public void separateRemotesAndOrdinaryPlaybackKeepTheirSingleKeyActions(){
+        try(ActivityController<Activity> lifecycle=Robolectric.buildActivity(Activity.class).setup()){
+            Host host=new Host();PlayerController controller=new PlayerController(lifecycle.get(),host);
+            try{
+                controller.active(true);
+                controller.key(down(CENTER));
+                controller.key(event(OTHER_REMOTE,KeyEvent.ACTION_DOWN,RIGHT,0));
+                assertEquals(List.of(FORWARD),host.actions);
+                controller.key(up(CENTER));
+                assertEquals(List.of(FORWARD,TOGGLE),host.actions);
+                controller.key(down(CENTER));controller.key(down(DOWN));
+                assertEquals(PAN_DOWN,host.actions.get(2));
+                controller.clearHeld();waitMs(800);
+                controller.key(up(CENTER));controller.key(up(DOWN));
+                assertEquals(3,host.actions.size());
+                host.vr=false;
+                controller.key(down(CENTER));controller.key(down(LEFT));
+                assertEquals(List.of(FORWARD,TOGGLE,PAN_DOWN,TOGGLE,BACKWARD),host.actions);
+            }finally{controller.release();}
+        }
+    }
+
+    @Test public void customCombinationIsLearnedInOrderAndRestoredAlongsideSingleMappings()throws Exception{
+        try(ActivityController<Activity> lifecycle=Robolectric.buildActivity(Activity.class).setup()){
+            Activity activity=lifecycle.get();Host host=new Host();host.vr=false;
+            int first=KeyEvent.KEYCODE_BUTTON_L1,second=KeyEvent.KEYCODE_BUTTON_X;
+            android.content.SharedPreferences prefs=activity.getSharedPreferences("controller_bindings",0);
+            prefs.edit().clear().putString(":"+first,"RECENTER").apply();
+            PlayerController controller=new PlayerController(activity,host);
+            try{
+                controller.active(true);
+                Method capture=PlayerController.class.getDeclaredMethod("capture",ControllerBindings.Action.class,boolean.class);
+                capture.setAccessible(true);capture.invoke(controller,NEXT_EPISODE,true);
+                AlertDialog dialog=ShadowAlertDialog.getLatestAlertDialog();
+                dialog.dispatchKeyEvent(down(first));
+                dialog.dispatchKeyEvent(event(OTHER_REMOTE,KeyEvent.ACTION_DOWN,second,0));
+                String key=":"+first+"+"+second;
+                assertFalse(prefs.contains(key));
+                dialog.dispatchKeyEvent(down(second));
+                assertEquals("NEXT_EPISODE",prefs.getString(key,null));
+                controller.key(event(REMOTE,KeyEvent.ACTION_DOWN,second,1));
+                controller.key(up(first));controller.key(up(second));
+                assertTrue(host.actions.isEmpty());
+            }finally{controller.release();}
+
+            PlayerController restored=new PlayerController(activity,host);
+            try{
+                restored.active(true);
+                restored.key(down(first));restored.key(up(first));
+                restored.key(down(first));restored.key(down(second));waitMs(1000);
+                restored.key(up(second));restored.key(up(first));
+                assertEquals(List.of(RECENTER,NEXT_EPISODE),host.actions);
+            }finally{restored.release();prefs.edit().clear().apply();}
+        }
+    }
+
+    @Test public void keyboardRemotePanReachesCinemaViewAndKeepsControlsHidden()throws Exception{
+        Intent source=new Intent(Intent.ACTION_VIEW).setDataAndType(android.net.Uri.parse("https://example.invalid/video.mp4"),"video/mp4");
+        try(ActivityController<PlayerActivity> lifecycle=Robolectric.buildActivity(PlayerActivity.class,source).create()){
+            PlayerActivity activity=lifecycle.get();
+            PlayerController controller=(PlayerController)field(activity,"controller");controller.active(true);
+            Method mode=PlayerActivity.class.getDeclaredMethod("setVrMode",boolean.class,boolean.class);
+            mode.setAccessible(true);mode.invoke(activity,true,true);
+            Method controls=PlayerActivity.class.getDeclaredMethod("showControls",boolean.class);
+            controls.setAccessible(true);controls.invoke(activity,false);
+            VrVideoView view=(VrVideoView)field(activity,"vrVideo");
+            activity.dispatchKeyEvent(down(KeyEvent.KEYCODE_ENTER));
+            activity.dispatchKeyEvent(down(RIGHT));activity.dispatchKeyEvent(up(RIGHT));
+            activity.dispatchKeyEvent(down(DOWN));activity.dispatchKeyEvent(up(DOWN));
+            activity.dispatchKeyEvent(up(KeyEvent.KEYCODE_ENTER));
+            assertEquals(3,view.getViewYaw(),.001);
+            assertEquals(-3,view.getViewPitch(),.001);
+            assertEquals(true,field(view,"cinemaRemoteAim"));
+            assertEquals(false,field(activity,"controlsVisible"));
+        }
+    }
+
+    private static Object field(Object target,String name)throws Exception{
+        Field field=target.getClass().getDeclaredField(name);field.setAccessible(true);return field.get(target);
+    }
+}

@@ -7,6 +7,8 @@ import android.net.Uri;
 import android.os.Looper;
 import android.provider.OpenableColumns;
 import android.widget.TextView;
+import android.app.AlertDialog;
+import android.widget.EditText;
 import org.json.JSONObject;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -15,6 +17,7 @@ import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
 import org.robolectric.android.controller.ActivityController;
+import org.robolectric.shadows.ShadowAlertDialog;
 import java.io.*;
 import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
@@ -30,22 +33,38 @@ import static org.robolectric.Shadows.shadowOf;
 public class GitHubUpdatesTest {
     private final String hash="a".repeat(64);
     @Test public void endpointsAndRedirectHostsUseGithub()throws Exception{
-        assertEquals("https://api.github.com/repos/sleeper-lfy/my-jellyfin/releases/latest",GitHubUpdates.RELEASE);
+        assertEquals("https://api.github.com/repos/sleeper-lfy/my-jellyfin/releases?per_page=20",GitHubUpdates.RELEASE);
         assertEquals("https://raw.githubusercontent.com/sleeper-lfy/my-jellyfin/main/target/",GitHubUpdates.TARGET);
         for(String host:new String[]{"github.com","api.github.com","raw.githubusercontent.com","release-assets.githubusercontent.com","objects.githubusercontent.com","github-releases.githubusercontent.com"})GitHubUpdates.validateUrl("https://"+host+"/asset?signature=test");
     }
     private byte[] bytes(String value){return value.getBytes(StandardCharsets.UTF_8);}
     private byte[] manifest(String version,long code)throws Exception{return bytes(new JSONObject().put("version",version).put("version_code",code).put("bytes",5).put("sha256",hash).toString());}
-    private String release(String version){return "{\"tag_name\":\"v"+version+"\",\"assets\":[{\"name\":\"Lumen-android-debug.apk\",\"browser_download_url\":\"https://github.com/sleeper-lfy/my-jellyfin/releases/download/v"+version+"/Lumen-android-debug.apk\",\"size\":5,\"digest\":\"sha256:"+hash+"\"}]}";}
+    private String release(String version){return "{\"tag_name\":\"v"+version+"\",\"prerelease\":"+version.contains("-preview.")+",\"assets\":[{\"name\":\"Lumen-android-debug.apk\",\"browser_download_url\":\"https://github.com/sleeper-lfy/my-jellyfin/releases/download/v"+version+"/Lumen-android-debug.apk\",\"size\":5,\"digest\":\"sha256:"+hash+"\"}]}";}
+    private byte[] releases(String... releases){return bytes("["+String.join(",",releases)+"]");}
     @Test public void targetFallbackWorksWhenReleaseApiIsUnavailable()throws Exception{
         ArrayList<String> urls=new ArrayList<>();GitHubUpdates.Candidate update=GitHubUpdates.check("0.4.3",6,(url,limit)->{urls.add(url);if(url.equals(GitHubUpdates.RELEASE))throw new IOException("HTTP 403");return manifest("0.4.4",7);});
         assertEquals("0.4.4",update.version);assertEquals(7,update.code);assertEquals(GitHubUpdates.TARGET+"Lumen-android-debug.apk",update.url);assertEquals(2,urls.size());
     }
     @Test public void newestStableReleaseWinsAndInstalledVersionDoesNotDowngrade()throws Exception{
-        GitHubUpdates.Candidate update=GitHubUpdates.check("0.4.3",6,(url,limit)->url.equals(GitHubUpdates.RELEASE)?bytes(release("0.4.5")):manifest("0.4.4",7));
+        GitHubUpdates.Candidate update=GitHubUpdates.check("0.4.3",6,(url,limit)->releases(release("0.4.8-preview.2"),release("0.4.5")));
         assertEquals("0.4.5",update.version);assertEquals("GitHub Releases",update.source);
-        assertNull(GitHubUpdates.check("0.4.3",6,(url,limit)->url.equals(GitHubUpdates.RELEASE)?bytes(release("0.4.2")):manifest("0.4.3",6)));
+        assertNull(GitHubUpdates.check("0.4.3",6,(url,limit)->releases(release("0.4.2"),release("0.4.3-preview.2"))));
+        assertNull(GitHubUpdates.check("0.4.3",6,(url,limit)->releases()));
         assertEquals(1,GitHubUpdates.compare("0.4.10","0.4.9"));
+    }
+    @Test public void previewOnlyReleasesUseThePackageVersionAndExactAttachmentTag()throws Exception{
+        String broken=release("0.4.35-preview.1").replace("/download/v0.4.35-preview.1/","/download/v0.4.34/");
+        String draft=release("0.6.0-preview.1").replaceFirst("\\{","{\"draft\":true,");
+        GitHubUpdates.Candidate update=GitHubUpdates.check("0.4.33",52,(url,limit)->{
+            assertEquals(GitHubUpdates.RELEASE,url);
+            return releases(broken,draft,release("0.4.34-preview.2"),release("0.4.34-preview.10"),release("0.6.0-nightly.1"));
+        });
+        assertEquals("0.4.34",update.version);
+        assertEquals("GitHub 预发布",update.source);
+        assertEquals(GitHubUpdates.RELEASES+"/tag/v0.4.34-preview.10",GitHubUpdates.releasePage(update));
+        assertEquals(hash,update.sha256);
+        assertNull(GitHubUpdates.check("0.4.34",53,(url,limit)->releases(release("0.4.34-preview.10"))));
+        assertThrows(IOException.class,()->GitHubUpdates.check("0.4.34",53,(url,limit)->releases(broken)));
     }
     @Test public void missingChecksumsAndUntrustedUrlsCannotBecomeUpdatePackages()throws Exception{
         for(String url:new String[]{"http://github.com/file.apk","https://github.com.evil.test/file.apk","https://github.com@evil.test/file.apk","https://github.com:444/file.apk","file:///tmp/a.apk","https://gitee.com/file.apk","https://foruda.gitee.com/file.apk","https://sub.github.com/file.apk"})assertThrows(Exception.class,()->GitHubUpdates.validateUrl(url));
@@ -76,6 +95,22 @@ public class GitHubUpdatesTest {
         assertThrows(FileNotFoundException.class,()->provider.openFile(uri,"w"));assertThrows(FileNotFoundException.class,()->provider.openFile(Uri.parse("content://net.lumen.media.updates/../library.sqlite"),"r"));
     }
     private Object field(Object object,String name)throws Exception{Field field=object.getClass().getDeclaredField(name);field.setAccessible(true);return field.get(object);}
+    @Test public void proxySettingsAreValidatedAndSavedWhileAnUpdateCheckIsRunning()throws Exception{
+        CountDownLatch release=new CountDownLatch(1);
+        try(ActivityController<UpdateActivity> lifecycle=Robolectric.buildActivity(UpdateActivity.class)){
+            UpdateActivity activity=lifecycle.get();activity.fetcher=(url,limit)->{release.await(3,TimeUnit.SECONDS);return releases();};
+            lifecycle.create().start().resume().visible();
+            activity.findViewById(android.R.id.content).findViewWithTag("updateProxy").performClick();
+            AlertDialog dialog=ShadowAlertDialog.getLatestAlertDialog();
+            EditText input=dialog.getWindow().getDecorView().findViewWithTag("updateProxyInput");
+            input.setText("https://127.0.0.1:7890");dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+            assertNotNull(input.getError());assertTrue(dialog.isShowing());
+            input.setText("socks5://192.168.1.10:1080");dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+            assertEquals("socks5://192.168.1.10:1080",activity.getSharedPreferences("updates",0).getString("proxy",""));
+            assertThrows(IOException.class,()->GitHubUpdates.transport("relative/path://invalid"));
+            assertThrows(IOException.class,()->GitHubUpdates.transport("http://name:pass@127.0.0.1:7890"));
+        }finally{release.countDown();}
+    }
     @Test public void updateScreenChecksWithoutServerAndKeepsMainThreadResponsive()throws Exception{
         android.content.pm.PackageInfo current=RuntimeEnvironment.getApplication().getPackageManager().getPackageInfo("net.lumen.media",0);
         String[] version=current.versionName.split("\\.");

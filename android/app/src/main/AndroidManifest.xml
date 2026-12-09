@@ -5,7 +5,7 @@
     <application android:allowBackup="false" android:dataExtractionRules="@xml/data_extraction_rules" android:label="Lumen" android:theme="@style/AppTheme"
         android:icon="@mipmap/ic_lumen" android:roundIcon="@mipmap/ic_lumen" android:usesCleartextTraffic="true" android:supportsRtl="true">
         <activity android:name=".PrivateBrowserActivity" android:exported="false" android:excludeFromRecents="true" />
-        <activity android:name=".PlayerActivity" android:exported="false" android:configChanges="orientation|screenSize|keyboardHidden" />
+        <activity android:name=".PlayerActivity" android:exported="false" android:supportsPictureInPicture="true" android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden" />
         <activity android:name=".VideoOpenActivity" android:exported="true" android:excludeFromRecents="true" android:noHistory="true">
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />

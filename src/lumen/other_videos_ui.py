@@ -318,10 +318,11 @@ class OtherVideosPage(QWidget):
         play.clicked.connect(lambda: self.window.play_other_video(video['work_id'], video['file_id']))
         layout.addWidget(play, 0, Qt.AlignmentFlag.AlignLeft)
         card.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
-        card.customContextMenuRequested.connect(lambda point: self.video_menu(card, point, video['work_id']))
+        card.customContextMenuRequested.connect(lambda point: self.video_menu(card, point, video['work_id'],video['file_id']))
         return card
 
-    def video_menu(self, card, point, work_id):
+    def video_menu(self, card, point, work_id,file_id):
         menu = QMenu(card)
+        menu.addAction('在新窗口播放',lambda:self.window.play_other_video(work_id,file_id,new_window=True))
         menu.addAction('查看媒体详情', lambda: self.window.open_details(work_id))
         menu.exec(card.mapToGlobal(point))

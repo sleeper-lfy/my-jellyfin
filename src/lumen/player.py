@@ -17,11 +17,12 @@ class Player(QWidget):
     opening = Signal()
     closed = Signal()
 
-    def __init__(self, library, parent=None, *, embedded=False):
+    def __init__(self, library, parent=None, *, embedded=False, playback_journal=None):
         super().__init__(parent, Qt.WindowType.Widget if embedded else Qt.WindowType.Window)
         self._windowed_geometry = None
         self.library = library
-        self.playback_journal = PlaybackJournal(library.directory)
+        self.playback_journal = playback_journal if playback_journal is not None else PlaybackJournal(library.directory)
+        self._independent_queue = playback_journal is not None
         self.setWindowTitle('Lumen · 播放器')
         self.resize(1100, 720)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
@@ -565,6 +566,7 @@ class Player(QWidget):
         self.title.setToolTip(work['title'])
         self.title.setText(work['title'] + (f" · S{file['season']:02}E{file['episode']:02}" if work['kind'] == 'series' and file['season'] is not None and file['episode'] is not None else ''))
         if work['kind']=='fans':self.title.setText(work['title']+' · '+Path(file['path']).stem)
+        if self.isWindow():self.setWindowTitle(self.title.text()+' · Lumen')
         previous,next_item=(('上一视频','下一视频') if work['kind']=='fans' else
                             ('上一集','下一集') if work['kind']=='series' else ('上一作品','下一集 / 下一作品'))
         for control,text in ((self.previous_control,previous),(self.next_control,next_item)):
@@ -613,7 +615,7 @@ class Player(QWidget):
 
     def duration_changed(self, milliseconds):
         self.timeline.setRange(0, milliseconds)
-        if self.file and milliseconds > 0:
+        if self.file and self.session and milliseconds > 0:
             self.playback_journal.duration(self.file['id'],milliseconds/1000)
 
     def position_changed(self, position):
@@ -667,14 +669,14 @@ class Player(QWidget):
             self.seek_guard = 2
             self.media.setPosition(int(self.resume * 1000))
             self.resume = None
-        if status == QMediaPlayer.MediaStatus.EndOfMedia and self.file:
+        if status == QMediaPlayer.MediaStatus.EndOfMedia and self.file and self.session:
             self.finish()
             self.playback_journal.completed(self.file['id'])
             if self.playback_work()['kind'] in {'series','fans'}:
                 if not self.library.setting('auto_next',True):return
                 if self.next_episode():return
             owner = self._owner_window()
-            if getattr(owner,'random_active',False) and self.library.setting('queue',{}).get('repeat')=='one':
+            if not self._independent_queue and getattr(owner,'random_active',False) and self.library.setting('queue',{}).get('repeat')=='one':
                 work=self.playback_work()
                 first=work['files'][0] if work['kind'] in {'series','fans'} else self.library.resume_file(work['id'],media_library_id=self.file.get('_media_library_id'))
                 self.open_file({**first,'position':0});return

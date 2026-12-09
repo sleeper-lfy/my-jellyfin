@@ -412,7 +412,7 @@ class Settings(ManagementDialog):
             return
         try:
             from .backup import restore_database
-            self.window.player.close()
+            self.window.close_playback()
             restore_database(self.library, path)
             self.window.random_active = False
             self.accept()

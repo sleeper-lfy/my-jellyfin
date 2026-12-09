@@ -273,9 +273,12 @@ class GuiRuntimeClient(QObject):
         if window is None or self._stopped.is_set():
             return
         remote = window.remote.state()
+        from PySide6.QtMultimedia import QMediaPlayer
+        other_playing=any(player.media.playbackState()==QMediaPlayer.PlaybackState.PlayingState
+                          for player in getattr(window,'playback_windows',()))
         snapshot = {'remote': remote,
                     'busy': bool(window.jobs or window.job_queue or window._browse_job or window._auxiliary_jobs),
-                    'playing': bool(remote.get('playing')), 'closing': bool(window._closing),
+                    'playing': bool(remote.get('playing')) or other_playing, 'closing': bool(window._closing),
                     'accept_commands': not window._closing and len(self._pending_commands)<32 and not window.remote.pending.full()}
         if self._quit_handled and not window._closing:
             snapshot['exit_cancelled']=True
@@ -294,9 +297,9 @@ class GuiRuntimeClient(QObject):
     @staticmethod
     def gui_active(window):
         from PySide6.QtMultimedia import QMediaPlayer
-        player=window.player
-        playing=player.media.playbackState()!=QMediaPlayer.PlaybackState.StoppedState
-        playback=player.session is not None or (player.is_open() and player.file is not None) or playing
+        playback=any(player.session is not None or (player.is_open() and player.file is not None) or
+                     player.media.playbackState()!=QMediaPlayer.PlaybackState.StoppedState
+                     for player in (window.player,*getattr(window,'playback_windows',())))
         return bool(playback or window.jobs or window.job_queue or window._browse_job or window._auxiliary_jobs)
 
     def _run(self):
