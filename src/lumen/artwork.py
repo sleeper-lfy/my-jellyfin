@@ -126,7 +126,11 @@ def thumbnail_path(library, work):
     selected=library.setting(f'artwork_{work["id"]}',{}).get('thumbnail')
     local=work.get('metadata',{}).get('nfo_thumbnails',{})
     files=work.get('files',[])
-    paths=[selected,scraped_image_path(work,'cover'),*still_paths(work),
+    chosen=None
+    if len(files)==1:
+        try:chosen=selected_file_thumbnail(library,files[0])
+        except ValueError:pass
+    paths=[selected,chosen,scraped_image_path(work,'cover'),*still_paths(work),
            *[local.get(str(file['id'])) for file in files],
            *[library.directory/'cache'/(file['digest']+'.jpg') for file in files],
            scraped_image_path(work,'poster'),work.get('thumbnail')]
@@ -146,13 +150,18 @@ def card_cover_path(library, work, landscape):
     return custom if custom and Path(custom).is_file() else None
 
 
-def file_thumbnail_target(library, file):
+def file_thumbnail_target(library, file, *, selected=False):
     """A frame cache belongs to one file; a database digest is never a path."""
     import re
     digest = file.get('digest')
     if not isinstance(digest, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,160}', digest):
         raise ValueError('无效缩略图缓存编号')
-    return _thumbnail_cache_path(library, library.directory / 'cache' / (digest + '.jpg'))
+    if selected:
+        identifier=file.get('id')
+        if type(identifier) is not int or identifier<=0:raise ValueError('无效视频编号')
+        name=f'player-frame-{identifier}-{digest}.jpg'
+    else:name=digest+'.jpg'
+    return _thumbnail_cache_path(library, library.directory / 'cache' / name)
 
 
 def _thumbnail_cache_path(library, path):
@@ -177,8 +186,15 @@ def uses_work_thumbnail(work):
     return work.get('kind') == 'movie' or len(work.get('files', [])) == 1
 
 
+def selected_file_thumbnail(library, file):
+    target=file_thumbnail_target(library,file,selected=True)
+    return target if target.is_file() and target.stat().st_size else None
+
+
 def file_thumbnail_path(library, work, file, *, allow_work_artwork=True):
     """Reuse explicit thumbnail roles while keeping multi-episode previews file-specific."""
+    chosen=selected_file_thumbnail(library,file)
+    if chosen:return chosen
     frame = file_thumbnail_target(library, file)
     metadata = work.get('metadata', {})
     artwork = library.setting(f'artwork_{work["id"]}', {})
@@ -213,6 +229,24 @@ def file_thumbnail_path(library, work, file, *, allow_work_artwork=True):
         if (not known_poster(target) or target == frame) and target.is_file() and target.stat().st_size:
             return target
     return frame if frame.is_file() and frame.stat().st_size else None
+
+
+def write_frame_image(image, path, format='JPEG'):
+    from PySide6.QtCore import QIODevice, QSaveFile
+    output=QSaveFile(str(path))
+    if not output.open(QIODevice.OpenModeFlag.WriteOnly) or not image.save(output,format,95) or not output.commit():
+        raise ValueError('无法保存当前帧图片')
+
+
+def save_file_frame(library, file_id, image):
+    from PySide6.QtCore import QSize, Qt
+    row=library.db.execute('SELECT id, work_id, digest FROM files WHERE id=?',(file_id,)).fetchone()
+    if row is None:raise ValueError('当前视频已经移出媒体库')
+    target=file_thumbnail_target(library,dict(row),selected=True)
+    if image.width()>1280 or image.height()>1280:
+        image=image.scaled(QSize(1280,1280),Qt.AspectRatioMode.KeepAspectRatio,Qt.TransformationMode.SmoothTransformation)
+    write_frame_image(image,target)
+    return row['work_id']
 
 
 def capture_file_thumbnail(library, file, cancelled=None):

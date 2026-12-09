@@ -3,6 +3,7 @@ import os
 import sys
 from pathlib import Path
 from PySide6.QtCore import QObject, Signal, QTimer, Qt, QUrl
+from PySide6.QtGui import QImage
 from PySide6.QtWidgets import QWidget
 from PySide6.QtMultimedia import QMediaPlayer, QMediaMetaData
 
@@ -79,7 +80,7 @@ class MpvMedia(QObject):
             input_default_bindings=False, input_vo_keyboard=True, osc=False,
             audio_channels='stereo', sub_auto='no', gpu_sw=os.environ.get('LUMEN_ALLOW_SOFTWARE_GPU')=='1', **({'ao': 'null'} if headless else {'wid':str(window_id)}))
         if not headless:
-            for key in ('LEFT','RIGHT','SPACE','f','ESC','MBTN_LEFT_DBL'):
+            for key in ('LEFT','RIGHT','SPACE','f','ESC','MBTN_LEFT_DBL','MBTN_RIGHT'):
                 engine.on_key_press(key)(lambda key=key:self.keyPressed.emit(key))
         return engine
 
@@ -132,6 +133,13 @@ class MpvMedia(QObject):
         self._status = QMediaPlayer.MediaStatus.NoMedia
         self._state = QMediaPlayer.PlaybackState.StoppedState
     def duration(self): return self._duration
+    def current_frame(self):
+        if not self._loaded or self.engine is None:return QImage()
+        frame=self.engine.command('screenshot-raw','video')
+        width,height,stride=frame['w'],frame['h'],frame['stride']
+        if frame['format']!='bgr0' or width<=0 or height<=0 or width*height>40_000_000 or stride<width*4 or len(frame['data'])<stride*height:
+            raise ValueError('无法读取当前帧的像素格式')
+        return QImage(frame['data'],width,height,stride,QImage.Format.Format_RGB32).copy()
     def position(self): return self._position
     def playbackState(self): return self._state
     def mediaStatus(self): return self._status

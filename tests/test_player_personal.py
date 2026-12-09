@@ -106,3 +106,58 @@ def test_picture_toggles_are_first_level_and_stay_in_sync(qapp,library):
             assert not player.beauty_control.isChecked()
     finally:
         player.close()
+
+
+def test_video_context_menu_can_use_the_decoded_frame_without_restarting_playback(qapp,library,video_factory,monkeypatch,tmp_path):
+    from PySide6.QtGui import QContextMenuEvent,QImage
+    from PySide6.QtCore import QPoint
+    from lumen.artwork import file_thumbnail_path,poster_path,selected_file_thumbnail,thumbnail_path
+    source=video_factory('Cover frame.mp4','blue',10)
+    library.import_folder(source.parent,'movie')
+    work=library.query()[0];file=work['files'][0]
+    player=Player(library)
+    try:
+        player.open_file(file);spin(qapp,.7)
+        session=player.session.id
+        context=[]
+        monkeypatch.setattr(player,'show_video_menu',lambda position:context.append(position))
+        viewport=player.canvas.viewport();point=QPoint(30,30)
+        QApplication.sendEvent(viewport,QContextMenuEvent(QContextMenuEvent.Reason.Mouse,point,viewport.mapToGlobal(point)))
+        assert context==[viewport.mapToGlobal(point)]
+
+        menu=player.video_menu()
+        options=next(action.menu() for action in menu.actions() if action.text()=='使用当前帧')
+        actions={action.text():action for action in options.actions()}
+        actions['设为此视频的缩略图'].trigger()
+        override=selected_file_thumbnail(library,file)
+        assert override is not None and file_thumbnail_path(library,work,file)==override
+        assert Path(thumbnail_path(library,work))==override
+        color=QImage(str(override)).pixelColor(20,20)
+        assert color.blue()>200 and color.red()<30
+        actions['设为作品横向封面'].trigger()
+        assert Path(thumbnail_path(library,work))!=override
+        actions['设为作品海报'].trigger()
+        poster=QImage(poster_path(library,work))
+        assert poster.width()*3==poster.height()*2
+        assert file_thumbnail_path(library,work,file)==override
+
+        actions['复制图片'].trigger()
+        assert not QApplication.clipboard().image().isNull()
+        destination=tmp_path/'frame.png'
+        monkeypatch.setattr('lumen.dialogs.save_file_name',lambda *args:str(destination))
+        actions['保存为图片…'].trigger()
+        assert not QImage(str(destination)).isNull()
+        assert player.session.id==session and player.media.playbackState()==QMediaPlayer.PlaybackState.PlayingState
+    finally:player.close()
+
+
+def test_mpv_current_frame_uses_video_pixels_and_honors_row_stride():
+    from types import SimpleNamespace
+    from lumen.mpv_backend import MpvMedia
+    def command(*args):
+        assert args==('screenshot-raw','video')
+        return {'format':'bgr0','w':1,'h':2,'stride':8,'data':bytes((0,0,255,0,0,0,0,0,255,0,0,0,0,0,0,0))}
+    media=SimpleNamespace(_loaded=True,engine=SimpleNamespace(command=command))
+    image=MpvMedia.current_frame(media)
+    assert image.width()==1 and image.height()==2
+    assert image.pixelColor(0,0).red()==255 and image.pixelColor(0,1).blue()==255

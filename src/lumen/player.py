@@ -1,7 +1,7 @@
 from pathlib import Path
 from datetime import datetime, timedelta
 from PySide6.QtCore import Qt, QTimer, QUrl, Signal, QEvent, QSizeF, QSize
-from PySide6.QtWidgets import QDialog, QVBoxLayout, QHBoxLayout, QPushButton, QLabel, QSlider, QComboBox, QWidget, QGridLayout, QGraphicsView, QGraphicsScene, QFrame, QStyle, QCheckBox, QApplication, QDoubleSpinBox,QSpinBox,QFormLayout,QPlainTextEdit,QInputDialog,QListWidget,QListWidgetItem,QScrollArea,QMenu,QLineEdit,QDialogButtonBox,QGraphicsDropShadowEffect
+from PySide6.QtWidgets import QDialog, QVBoxLayout, QHBoxLayout, QPushButton, QLabel, QSlider, QComboBox, QWidget, QGridLayout, QGraphicsView, QGraphicsScene, QFrame, QStyle, QCheckBox, QApplication, QDoubleSpinBox,QSpinBox,QFormLayout,QPlainTextEdit,QInputDialog,QListWidget,QListWidgetItem,QScrollArea,QMenu,QLineEdit,QDialogButtonBox,QGraphicsDropShadowEffect,QToolTip
 from PySide6.QtGui import QShortcut, QKeySequence, QPainter, QIcon, QColor, QCursor, QRegion
 from PySide6.QtMultimedia import QMediaPlayer
 from PySide6.QtMultimediaWidgets import QGraphicsVideoItem
@@ -313,6 +313,7 @@ class Player(QWidget):
         elif key=='RIGHT':self.jump(10000)
         elif key=='SPACE':self.toggle()
         elif key=='MBTN_LEFT_DBL':self.toggle_from_video()
+        elif key=='MBTN_RIGHT':self.show_video_menu(QCursor.pos())
         elif key=='f':self.toggle_fullscreen()
         elif key=='ESC':
             if self.window().isFullScreen():self.toggle_fullscreen()
@@ -377,6 +378,9 @@ class Player(QWidget):
             self.video.setSize(size)
             self.scene.setSceneRect(0, 0, size.width(), size.height())
         video_surface=watched in (self,self.canvas.viewport(),self.overlay,self.caption)
+        if video_surface and event.type()==QEvent.Type.ContextMenu:
+            self.show_video_menu(event.globalPos())
+            return True
         if video_surface and event.type() in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonDblClick,
                                                QEvent.Type.MouseButtonRelease) and event.button() == Qt.MouseButton.LeftButton:
             if event.type() == QEvent.Type.MouseButtonPress:
@@ -394,6 +398,71 @@ class Player(QWidget):
         elif event.type()==QEvent.Type.MouseMove and not getattr(self,'_controls_hidden_by_click',False):
             self.show_controls()
         return super().eventFilter(watched, event)
+
+    def video_menu(self):
+        menu=QMenu(self)
+        playing=self.media.playbackState()==QMediaPlayer.PlaybackState.PlayingState
+        menu.addAction('暂停' if playing else '播放',self.toggle)
+        menu.addAction('后退 10 秒',lambda:self.jump(-10000))
+        menu.addAction('前进 10 秒',lambda:self.jump(10000))
+        menu.addAction('退出全屏' if self.window().isFullScreen() else '全屏',self.toggle_fullscreen)
+        menu.addSeparator()
+        frame=QMenu('使用当前帧',menu);menu.addMenu(frame)
+        frame.addAction('设为此视频的缩略图',lambda:self.use_current_frame('file'))
+        frame.addAction('设为作品横向封面',lambda:self.use_current_frame('thumbnail'))
+        frame.addAction('设为作品海报',lambda:self.use_current_frame('poster'))
+        frame.addSeparator()
+        frame.addAction('保存为图片…',lambda:self.use_current_frame('save'))
+        frame.addAction('复制图片',lambda:self.use_current_frame('copy'))
+        return menu
+
+    def show_video_menu(self, position):
+        if not self.file or not self.session or getattr(self,'_video_menu',None):return
+        self._video_menu=menu=self.video_menu()
+        self.idle.stop()
+        try:menu.exec(position)
+        finally:
+            self._video_menu=None;menu.deleteLater()
+            if self.is_open():self.show_controls()
+
+    def current_frame(self):
+        if not self.file or not self.session:raise ValueError('请先播放视频')
+        image=self.media.current_frame() if self.mpv_backend else self.video.videoSink().videoFrame().toImage()
+        if image.isNull():raise ValueError('当前画面尚未准备好，请稍后重试')
+        return image
+
+    def use_current_frame(self, action):
+        from .artwork import save_file_frame,write_frame_image
+        from .artwork_ui import save_artwork_image
+        from .images import image_cache
+        from shiboken6 import isValid
+
+        try:
+            image=self.current_frame()
+            if action=='copy':QApplication.clipboard().setImage(image);return
+            if action=='save':
+                from .dialogs import save_file_name
+                name=Path(self.file['path']).stem+f'-{self.media.position()//1000}s.png'
+                destination=save_file_name(self,'保存当前帧',name,'PNG 图片 (*.png)')
+                if destination:write_frame_image(image,Path(destination).with_suffix('.png'),'PNG')
+                return
+            file_id,work_id=self.file['id'],self.file['work_id']
+            owner=self._owner_window()
+            def save(library,progress):
+                if action=='file':return save_file_frame(library,file_id,image)
+                save_artwork_image(library,work_id,image,action)
+                return work_id
+
+            def saved(updated_work):
+                image_cache().invalidate()
+                if hasattr(owner,'refresh'):
+                    owner.refresh()
+                    if owner.detail_page and owner.detail_page.work_id==updated_work:owner.reload_details(updated_work)
+                if isValid(self) and self.isVisible():QToolTip.showText(QCursor.pos(),'已更新封面',self)
+
+            if hasattr(owner,'run_job'):owner.run_job('保存当前帧',save,saved)
+            else:saved(save(self.library,None))
+        except (ValueError,RuntimeError,OSError) as error:self.set_error('当前帧未保存：'+str(error))
 
     def sync_overlay(self):
         if not hasattr(self, 'fullscreen_control'):
@@ -476,7 +545,7 @@ class Player(QWidget):
             self.idle.stop()
 
     def hide_controls(self):
-        if not getattr(self,'_personal_menu',None) and self.auto_hide.isChecked() and self.media.playbackState() == QMediaPlayer.PlaybackState.PlayingState and not any(dialog.isVisible() for dialog in self.findChildren(QDialog)) and not self.timeline.isSliderDown() and not self.footer.underMouse():
+        if not getattr(self,'_personal_menu',None) and not getattr(self,'_video_menu',None) and self.auto_hide.isChecked() and self.media.playbackState() == QMediaPlayer.PlaybackState.PlayingState and not any(dialog.isVisible() for dialog in self.findChildren(QDialog)) and not self.timeline.isSliderDown() and not self.footer.underMouse():
             self._controls_hidden_by_click=False
             self.header.hide()
             self.footer.hide()

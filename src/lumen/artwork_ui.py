@@ -36,8 +36,12 @@ def crop_image(image, role, anchor='center'):
 
 def save_artwork(library, work_id, path, role, anchor):
     from .images import decode
+    return save_artwork_image(library,work_id,decode(str(path),QSize(4096,4096)),role,anchor)
+
+
+def save_artwork_image(library, work_id, image, role, anchor='center'):
     library.work(work_id)
-    image = crop_image(decode(str(path), QSize(4096, 4096)), role, anchor)
+    image = crop_image(image,role,anchor)
     folder = library.directory / 'cache' / 'artwork'
     folder.mkdir(parents=True, exist_ok=True)
     target = folder / (uuid.uuid4().hex + '.jpg')
@@ -48,6 +52,7 @@ def save_artwork(library, work_id, path, role, anchor):
             library.db.execute('BEGIN IMMEDIATE')
             library.work(work_id)
             selected = library.setting(f'artwork_{work_id}', {})
+            if not isinstance(selected,dict):selected={}
             selected[role] = str(target)
             library.db.execute('INSERT OR REPLACE INTO settings VALUES (?,?)',
                                (f'artwork_{work_id}', json.dumps(selected, ensure_ascii=False)))
