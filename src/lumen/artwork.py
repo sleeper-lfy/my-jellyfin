@@ -231,6 +231,25 @@ def file_thumbnail_path(library, work, file, *, allow_work_artwork=True):
     return frame if frame.is_file() and frame.stat().st_size else None
 
 
+def episode_thumbnail_path(library, work, file):
+    """Use artwork belonging to this episode, including cached NFO stills."""
+    try:
+        if thumbnail := file_thumbnail_path(library, work, file, allow_work_artwork=False):
+            return thumbnail
+    except (OSError, ValueError):
+        pass
+    for still in file.get('stills') or ():
+        if not isinstance(still, str) or not still:
+            continue
+        try:
+            path = _thumbnail_cache_path(library, still)
+            if path.is_file() and path.stat().st_size:
+                return path
+        except (OSError, ValueError):
+            continue
+    return None
+
+
 def write_frame_image(image, path, format='JPEG'):
     from PySide6.QtCore import QIODevice, QSaveFile
     output=QSaveFile(str(path))

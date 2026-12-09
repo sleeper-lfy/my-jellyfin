@@ -407,8 +407,13 @@ class Player(QWidget):
         menu.addAction('前进 10 秒',lambda:self.jump(10000))
         menu.addAction('退出全屏' if self.window().isFullScreen() else '全屏',self.toggle_fullscreen)
         menu.addSeparator()
-        frame=QMenu('使用当前帧',menu);menu.addMenu(frame)
-        frame.addAction('设为此视频的缩略图',lambda:self.use_current_frame('file'))
+        # Keep the Python submenu alive for the lifetime of the context menu.
+        frame = menu.frame_menu = QMenu('使用当前帧', menu)
+        menu.addMenu(frame)
+        work = (self.library.db.execute('SELECT kind FROM works WHERE id=?', (self.file['work_id'],)).fetchone()
+                if self.file else None)
+        frame.addAction('设为本集缩略图' if work and work['kind'] == 'series' else '设为此视频的缩略图',
+                        lambda:self.use_current_frame('file'))
         frame.addAction('设为作品横向封面',lambda:self.use_current_frame('thumbnail'))
         frame.addAction('设为作品海报',lambda:self.use_current_frame('poster'))
         frame.addSeparator()

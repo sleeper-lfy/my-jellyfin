@@ -844,15 +844,17 @@ class Details(QWidget):
         self.work = self.library.work(work_id,self.media_library_id) if self.media_library_id is not None else self.library.work(work_id)
         w = self.work
         self.is_fans = w['kind'] == 'fans'
+        self.is_series = w['kind'] == 'series'
         self.setWindowTitle(w['title'])
         self.resize(1050, 800)
         self.poster_path=self.library.setting(f'artwork_{work_id}',{}).get('poster') or w['thumbnail']
         self.backdrop_path = None
         self.backdrop = QPixmap()
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(theme_tokens.SPACE_24, theme_tokens.SPACE_16 if self.is_fans else theme_tokens.DETAIL_HERO_TOP_PADDING,
+        top_padding = theme_tokens.SPACE_16 if self.is_fans else theme_tokens.SPACE_24 if self.is_series else theme_tokens.DETAIL_HERO_TOP_PADDING
+        outer.setContentsMargins(theme_tokens.SPACE_24, top_padding,
                                  theme_tokens.SPACE_24, theme_tokens.SPACE_48)
-        outer.setSpacing(theme_tokens.SPACE_12 if self.is_fans else theme_tokens.SPACE_32)
+        outer.setSpacing(theme_tokens.SPACE_12 if self.is_fans else 20 if self.is_series else theme_tokens.SPACE_32)
         if self.is_fans:
             back = ActionButton('Fans 作者文件夹' if window.section == 'fans' else '返回', 'chevron-left', self.accept)
             outer.addWidget(back, alignment=Qt.AlignmentFlag.AlignLeft)
@@ -862,7 +864,8 @@ class Details(QWidget):
         top.setContentsMargins(0, 0, 0, 0)
         top.setSpacing(theme_tokens.SPACE_24)
         poster = self.poster = CoverImage()
-        poster_width=min(theme_tokens.DETAIL_POSTER_WIDTH,self.library.setting('poster_width',theme_tokens.POSTER_WIDTH)+theme_tokens.SPACE_16)
+        self.poster_width_limit = theme_tokens.EPISODE_POSTER_WIDTH if self.is_series else theme_tokens.DETAIL_POSTER_WIDTH
+        poster_width = min(self.poster_width_limit, self.library.setting('poster_width', theme_tokens.POSTER_WIDTH) + theme_tokens.SPACE_16)
         if self.is_fans:
             size = theme_tokens.DETAIL_AVATAR_SIZE
             poster.setFixedSize(size, size)
@@ -899,15 +902,9 @@ class Details(QWidget):
         info.addWidget(facts_label)
         actions = FlowLayout(spacing=theme_tokens.SPACE_8) if self.is_fans else QHBoxLayout()
         actions.setSpacing(theme_tokens.SPACE_8)
-        play = self.play_action = button('播放' if not any(file['position'] for file in w['files']) else '继续播放',
-                                         lambda: window.play_work(work_id), True)
-        if w['files']:
-            from .continuation import resume_target
-            resume = resume_target(self.library, w)
-            if resume['duration'] > resume['position'] > 0:
-                from math import ceil
-                play.setText(f"继续播放 · 剩余 {ceil((resume['duration'] - resume['position']) / 60)} 分钟")
-        play.setIcon(icon('play',theme_tokens.ON_ACCENT,True));play.setEnabled(bool(w['files']))
+        play = self.play_action = button('播放', lambda: window.play_work(work_id), True)
+        self.sync_play_action()
+        play.setIcon(icon('play',theme_tokens.ON_ACCENT,True))
         play.setFixedHeight(theme_tokens.PRIMARY_HEIGHT)
         actions.addWidget(play)
         if window.section == 'discover' and w['kind'] in {'movie', 'vr', 'series'}:
@@ -1154,6 +1151,8 @@ class Details(QWidget):
             QShortcut(QKeySequence(shortcut), self, activated=self.accept)
         from .images import image_cache
         image_cache().changed.connect(self.render_artwork)
+        if self.is_series:
+            self.files.currentItemChanged.connect(self.select_episode)
         for text in self.findChildren(QLabel):
             if text is not self.poster:
                 text.setTextInteractionFlags(text.textInteractionFlags() | Qt.TextInteractionFlag.TextSelectableByMouse |
@@ -1164,58 +1163,57 @@ class Details(QWidget):
         w, work_id, window = self.work, self.work_id, self.window
         video_section = QVBoxLayout()
         video_section.setSpacing(theme_tokens.SPACE_12)
-        self.files = VideoFileList()
-        sizes = dict(self.library.db.execute('SELECT c.file_id,c.size FROM import_cache c JOIN files f ON f.id=c.file_id WHERE f.work_id=?',
-                                             (work_id,)))
+        if self.is_series:
+            from .episode_list import EpisodeFileList
+            self.files = EpisodeFileList(self)
+        else:
+            self.files = VideoFileList()
+        self.video_file_sizes = dict(self.library.db.execute(
+            'SELECT c.file_id,c.size FROM import_cache c JOIN files f ON f.id=c.file_id WHERE f.work_id=?', (work_id,)))
         for f in w['files']:
-            title = ((f"S{f['season']:02} E{f['episode']:02}  ·  " if f['season'] is not None and f['episode'] is not None else '待补充季集  ·  ') if w['kind'] == 'series' else '') + (f.get('title') or Path(f['path']).name)
-            duration_text = f"{f['duration']/60:.1f} 分钟" if f['duration'] > 0 else "时长待补充"
-            size = sizes.get(f['id'])
-            facts = [duration_text]
-            if size:
-                facts.append(f'{size / 2**30:.1f} GiB' if size >= 2**30 else f'{size / 2**20:.1f} MiB')
-            if f['position'] and f['duration']:
-                facts.append(f"已看 {f['position']/60:.1f} / {f['duration']/60:.1f} 分钟")
-            progress = min(1, f['position'] / f['duration']) if f['duration'] else None
-            if f['completed']:
-                facts.append('已看完');progress = 1
-            metadata = ' · '.join(facts)
-            item = QListWidgetItem(f'{title} · {metadata}')
-            item.setToolTip(f['path'])
-            item.setData(Qt.ItemDataRole.UserRole, f)
-            item.setData(Qt.ItemDataRole.UserRole + 1, (title, metadata, progress))
+            item = QListWidgetItem()
+            self.update_video_file_item(item, f)
             self.files.addItem(item)
-        if self.files.count():self.files.setCurrentRow(0)
         self.files.playRequested.connect(lambda item: window.play_file(item.data(Qt.ItemDataRole.UserRole)))
         self.files_heading=label('视频文件 / 季与集', 'detailSectionTitle')
         self.files_heading.setToolTip('双击文件或按 Enter 播放')
         video_header = QHBoxLayout()
-        video_header.addWidget(self.files_heading, 1)
+        video_header.setSpacing(theme_tokens.SPACE_12)
+        video_header.addWidget(self.files_heading)
         video_section.addLayout(video_header)
-        if w['kind']=='series':
-            self.season_filter=QComboBox();self.season_filter.addItem('全部季',None)
-            for season in sorted({f['season'] for f in w['files'] if f['season'] is not None}):self.season_filter.addItem('特别篇' if season==0 else f'第 {season} 季',season)
-            def choose_season():
-                for i in range(self.files.count()):self.files.item(i).setHidden(self.season_filter.currentData() is not None and self.files.item(i).data(Qt.ItemDataRole.UserRole)['season']!=self.season_filter.currentData())
-                for i in range(self.files.count()):
-                    if not self.files.item(i).isHidden():self.files.setCurrentRow(i);break
-            self.season_filter.currentIndexChanged.connect(choose_season);video_header.addWidget(self.season_filter)
+        if self.is_series:
+            self.season_filter = QComboBox()
+            self.season_filter.setAccessibleName('选择季度')
+            self.season_filter.addItem('全部季', None)
+            for season in sorted({f['season'] for f in w['files'] if f['season'] is not None}):
+                self.season_filter.addItem('特别篇' if season == 0 else f'第 {season} 季', season)
+            self.season_filter.currentIndexChanged.connect(lambda: self.files.set_season(self.season_filter.currentData()))
+            video_header.addWidget(self.season_filter)
+            video_header.addStretch()
             self.files.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
-            episode_actions=FlowLayout(spacing=8)
-            self.remove_episodes_action=button('移除选中集…',lambda:self.remove_selected_episodes(False));episode_actions.addWidget(self.remove_episodes_action)
-            self.remove_season_action=button('移除整季…',lambda:self.remove_selected_episodes(True));episode_actions.addWidget(self.remove_season_action)
-            self.delete_episode_files_action=ActionButton('删除视频文件…','more')
-            delete_menu=QMenu(self.delete_episode_files_action)
-            delete_menu.addAction('删除选中集的本地视频…',lambda:self.delete_selected_episode_files(False))
-            delete_menu.addAction('删除整季的本地视频…',lambda:self.delete_selected_episode_files(True))
-            self.delete_episode_files_action.setMenu(delete_menu);episode_actions.addWidget(self.delete_episode_files_action)
-            video_section.addLayout(episode_actions)
+            self.files.set_season(None)
+            self.episode_manage = QPushButton('管理')
+            self.episode_manage.setAccessibleName('剧集文件管理')
+            manage = QMenu(self.episode_manage)
+            self.remove_episodes_action = manage.addAction('移除选中集…', lambda: self.remove_selected_episodes(False))
+            self.remove_season_action = manage.addAction('移除整季…', lambda: self.remove_selected_episodes(True))
+            manage.addSeparator()
+            manage.addAction('删除选中集的本地视频…', lambda: self.delete_selected_episode_files(False))
+            manage.addAction('删除整季的本地视频…', lambda: self.delete_selected_episode_files(True))
+            self.episode_manage.setMenu(manage)
+            video_header.addWidget(self.episode_manage)
+            self.season_filter.setVisible(bool(w['files']))
+            self.episode_manage.setVisible(bool(w['files']))
+        else:
+            video_header.addStretch()
+            if self.files.count():
+                self.files.setCurrentRow(0)
+            self.files.setFixedHeight(min(3, max(1, len(w['files']))) * theme_tokens.FILE_ROW_HEIGHT)
         video_section.addWidget(self.files)
         self.episode_overview=label('', 'secondaryText')
         self.episode_overview.setWordWrap(True)
         video_section.addWidget(self.episode_overview)
         outer.addLayout(video_section)
-        self.files.setFixedHeight(min(3, max(1, len(w['files']))) * theme_tokens.FILE_ROW_HEIGHT)
         self.files.setVisible(bool(w['files']))
         self.files_heading.setVisible(bool(w['files']))
         self.episode_overview.hide()
@@ -1223,6 +1221,53 @@ class Details(QWidget):
         self.files.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.files.customContextMenuRequested.connect(self.episode_menu)
         self.files.moreRequested.connect(self.episode_menu)
+
+    def update_video_file_item(self, item, file):
+        title = file.get('title') or Path(file['path']).name
+        if self.is_series:
+            season, episode = file['season'], file['episode']
+            number = f'S{season:02} E{episode:02}' if season is not None and episode is not None else '待补充季集'
+            title = f'{number}  ·  {title}'
+        duration, position = file['duration'], file['position']
+        facts = [f'{duration / 60:.1f} 分钟' if duration > 0 else '时长待补充']
+        size = self.video_file_sizes.get(file['id'])
+        size_label = ''
+        if size:
+            size_label = f'{size / 2**30:.1f} GiB' if size >= 2**30 else f'{size / 2**20:.1f} MiB'
+            facts.append(size_label)
+        if position and duration:
+            facts.append(f'已看 {position / 60:.1f} / {duration / 60:.1f} 分钟')
+        progress = min(1, position / duration) if duration > 0 else None
+        if file['completed']:
+            facts.append('已看完')
+            progress = 1
+        metadata = ' · '.join(facts)
+        item.setText(f'{title} · {metadata}')
+        item.setToolTip(file['path'])
+        item.setData(Qt.ItemDataRole.UserRole, file)
+        item.setData(Qt.ItemDataRole.UserRole + 1, (title, metadata, progress))
+        if self.is_series:
+            from .episode_list import FILE_SIZE_ROLE
+            item.setData(FILE_SIZE_ROLE, size_label)
+
+    def episode_state(self):
+        role = Qt.ItemDataRole.UserRole
+        current = self.files.currentItem()
+        return (self.season_filter.currentData(), current.data(role)['id'] if current else None,
+                {item.data(role)['id'] for item in self.files.selectedItems() if not item.isHidden()})
+
+    def restore_episode_state(self, state):
+        season, current_id, selected_ids = state
+        self.season_filter.setCurrentIndex(max(0, self.season_filter.findData(season)))
+        role = Qt.ItemDataRole.UserRole
+        visible = {item.data(role)['id']: item for item in self.files.visible_episodes}
+        if current := visible.get(current_id):
+            self.files.setCurrentItem(current)
+            self.select_episode(current)
+        if selected_ids & visible.keys():
+            self.files.clearSelection()
+            for file_id in selected_ids & visible.keys():
+                visible[file_id].setSelected(True)
 
     def scoped_work(self):
         return self.library.work(self.work_id,self.media_library_id) if self.media_library_id is not None else self.library.work(self.work_id)
@@ -1360,9 +1405,9 @@ class Details(QWidget):
         self.gallery_status.setText(message)
         self.gallery_status.setVisible(bool(message))
 
-    def select_episode(self, item):
+    def select_episode(self, item, _previous=None):
         from .artwork import still_paths
-        file=item.data(Qt.ItemDataRole.UserRole)
+        file = item.data(Qt.ItemDataRole.UserRole) if item is not None else {}
         self.episode_overview.setText(file.get('overview',''))
         self.episode_overview.setVisible(bool(self.episode_overview.text()))
         self.set_stills(file.get('stills') or still_paths(self.work),'单集剧照' if file.get('stills') else '剧照')
@@ -1471,11 +1516,15 @@ class Details(QWidget):
             super().resizeEvent(event)
             return
         available=self.width()-theme_tokens.SPACE_24 * 2
-        stacked=available<610
+        stacked=available<(736 if self.is_series else 610)
         self.header_layout.setDirection(QBoxLayout.Direction.TopToBottom if stacked else QBoxLayout.Direction.LeftToRight)
-        width=min(150 if stacked else theme_tokens.DETAIL_POSTER_WIDTH,max(120,round(available*.26)),
+        limit = min(150, self.poster_width_limit) if stacked else self.poster_width_limit
+        width=min(limit,max(120,round(available*.26)),
                   self.library.setting('poster_width',theme_tokens.POSTER_WIDTH)+theme_tokens.SPACE_16)
-        if self.poster.width()!=width:self.poster.setFixedSize(width,round(width*1.5))
+        if self.poster.width()!=width:
+            self.poster.setFixedSize(width,round(width*1.5))
+            if self.is_series and hasattr(self, 'still_gallery'):
+                self.render_artwork()
         super().resizeEvent(event)
 
     def paintEvent(self, event):
@@ -1510,10 +1559,31 @@ class Details(QWidget):
         self.work=self.scoped_work()
         if self.is_fans:
             self.files.refresh_progress(self.work)
+        elif self.is_series:
+            self.sync_play_action()
+            role = Qt.ItemDataRole.UserRole
+            files = {file['id']: file for file in self.work['files']}
+            for row in range(self.files.count()):
+                item = self.files.item(row)
+                previous = item.data(role)
+                if (file := files.get(previous['id'])) and file != previous:
+                    self.update_video_file_item(item, file)
         self.favorite_action.setChecked(bool(self.work['favorite']));self.favorite_action.setText('已收藏' if self.work['favorite'] else '收藏')
         self.watchlist_action.setChecked(bool(self.work['watchlist']));self.watchlist_action.setText('已想看' if self.work['watchlist'] else '想看')
         self.sync_rating_action()
         self.dislike_action.setChecked(bool(self.work['disliked']))
+
+    def sync_play_action(self):
+        files = self.work['files']
+        text = '继续播放' if any(file['position'] for file in files) else '播放'
+        if files:
+            from math import ceil
+            from .continuation import resume_target
+            resume = resume_target(self.library, self.work)
+            if resume['duration'] > resume['position'] > 0:
+                text = f"继续播放 · 剩余 {ceil((resume['duration'] - resume['position']) / 60)} 分钟"
+        self.play_action.setEnabled(bool(files))
+        self.play_action.setText(text)
 
     def sync_rating_action(self):
         score = self.work['rating']
@@ -2477,7 +2547,7 @@ class MainWindow(QMainWindow):
         while self.tabs.count():
             self.tabs.removeTab(0)
         titles = {'home':['媒体总览','继续观看','最近入库','想看'], 'movie':['影片海报墙','女演员墙'], 'series':['剧集海报墙'],
-                  'recommend':['为我推荐'], 'vr':['VR影片海报墙'], 'fans':['作者文件夹'], 'other':['文件夹','全部视频'], 'discover':['全部发现','网站最新收录','想看清单'], 'stats':['数据概览','日趋势','周趋势','月趋势','年度报告','影片偏好','评分分布','观看历史']}
+                  'recommend':['为我推荐'], 'vr':['VR影片海报墙'], 'fans':['作者文件夹'], 'other':['混合浏览','全部视频'], 'discover':['全部发现','网站最新收录','想看清单'], 'stats':['数据概览','日趋势','周趋势','月趋势','年度报告','影片偏好','评分分布','观看历史']}
         for text in titles[section]:
             self.tabs.addTab(text)
         self.tabs.blockSignals(False)
@@ -2620,7 +2690,8 @@ class MainWindow(QMainWindow):
                  'year':getattr(self,'report_year',__import__('datetime').datetime.now().year)}
         if self.section=='discover':request.update(self.discovery_panel.request_fields())
         if self.section=='other':
-            request.update(other_folder=self.other_videos.folder_id, other_limit=self.other_videos.limit)
+            request.update(other_folder=self.other_videos.folder_id, other_limit=self.other_videos.limit,
+                           other_order=self.other_videos.sort_order())
         if _data is None:
             self._browse_epoch+=1
             self.discovery_images.refresh_visible()
@@ -2728,8 +2799,13 @@ class MainWindow(QMainWindow):
             self.other_videos.render(page)
             self.current_items = []
             self.shuffle_action.setEnabled(other_all and bool(page['total']))
-            unit = '个文件夹' if page['mode'] == 'folders' else '个视频'
-            self.subtitle.setText(f"{page['total']} {unit}")
+            if page['mode'] == 'mixed' and page['folder_count']:
+                count = f"{page['folder_count']} 个文件夹"
+                if page['video_count']:
+                    count += f" · {page['video_count']} 个视频"
+            else:
+                count = f"{page['total']} 个视频"
+            self.subtitle.setText(count)
             self.subtitle.setToolTip('')
             return
         if actresses:
@@ -2883,6 +2959,8 @@ class MainWindow(QMainWindow):
         if remember and (self.detail_page is None or self.detail_page.work_id!=work_id):self._remember_navigation()
         previous = self.detail_page
         fans_state = previous.files.state() if previous and previous.is_fans and previous.work_id == work_id else None
+        episode_state = (previous.episode_state() if previous and previous.is_series and previous.work_id == work_id
+                         and previous.media_library_id == self.media_library_id else None)
         self._close_details()
         self.detail_page = Details(self, work_id)
         self.details_scroll = QScrollArea()
@@ -2893,6 +2971,10 @@ class MainWindow(QMainWindow):
         if self.detail_page.is_fans:
             if fans_state is not None:
                 self.detail_page.files.restore(fans_state)
+            self.detail_page.files.attach_scroll(self.details_scroll)
+        elif self.detail_page.is_series:
+            if episode_state is not None:
+                self.detail_page.restore_episode_state(episode_state)
             self.detail_page.files.attach_scroll(self.details_scroll)
         self.navigation_back.show()
         self.load_detail_backdrop()

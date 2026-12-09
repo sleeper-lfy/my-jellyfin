@@ -35,9 +35,10 @@ def load_view(library,request,cancelled=None):
     if section=='other':
         from .other_videos import PAGE_SIZE, browse_other_videos
         return {'other_videos':browse_other_videos(
-            library, request['filters'], mode='all' if tab else 'folders',
+            library, request['filters'], mode='all' if tab else 'mixed',
             folder_id=request.get('other_folder','') if not tab else '',
-            limit=request.get('other_limit',PAGE_SIZE), desktop=True, cancelled=cancelled)}
+            limit=request.get('other_limit',PAGE_SIZE), desktop=True,
+            order=request.get('other_order', 'recent'), cancelled=cancelled)}
     return {'items':library.query(request['filters'])}
 
 

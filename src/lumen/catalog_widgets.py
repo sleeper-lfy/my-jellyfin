@@ -415,17 +415,21 @@ class VideoFileList(QListWidget):
         rect = self.visualRect(QModelIndex(self.action_row))
         visible = self.action_row.isValid() and self.viewport().rect().contains(rect)
         if visible:
-            self.more.move(rect.right() + 1 - tokens.SPACE_12 - self.more.width(),
-                           rect.top() + (rect.height() - tokens.SPACE_4 - self.more.height()) // 2)
+            self.more.move(self.row_menu_rect(rect).topLeft())
             self.more.raise_()
         self.more.setVisible(visible)
+
+    def row_menu_rect(self, rect):
+        return QRect(rect.right() + 1 - tokens.SPACE_12 - self.more.width(),
+                     rect.top() + (rect.height() - tokens.SPACE_4 - self.more.height()) // 2,
+                     self.more.width(), self.more.height())
 
     def open_row_menu(self):
         if self.action_row.isValid():
             self.moreRequested.emit(self.more.geometry().center())
 
     def mouseDoubleClickEvent(self, event):
-        if event.button() == Qt.MouseButton.LeftButton and event.position().x() < tokens.SPACE_48:
+        if self.is_play_click(event):
             self.skip_play_release = True
             event.accept()
             return
@@ -433,14 +437,16 @@ class VideoFileList(QListWidget):
 
     def mouseReleaseEvent(self, event):
         item = self.itemAt(event.position().toPoint())
-        if (event.button() == Qt.MouseButton.LeftButton and item is not None and
-                event.position().x() < tokens.SPACE_48):
+        if item is not None and self.is_play_click(event):
             if not self.skip_play_release:
                 self.playRequested.emit(item)
             self.skip_play_release = False
             event.accept()
             return
         super().mouseReleaseEvent(event)
+
+    def is_play_click(self, event):
+        return event.button() == Qt.MouseButton.LeftButton and event.position().x() < tokens.SPACE_48
 
     def keyPressEvent(self, event):
         if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and self.currentItem():

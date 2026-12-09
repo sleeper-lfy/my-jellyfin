@@ -1,12 +1,14 @@
 import threading
 import time
+import json
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 
 import pytest
 from PySide6.QtCore import Qt,QMimeData,QUrl,QPoint,QPointF
-from PySide6.QtGui import QDragEnterEvent,QDragMoveEvent,QDropEvent
+from PySide6.QtGui import QDragEnterEvent,QDragMoveEvent,QDropEvent,QColor,QImage,QWheelEvent
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication,QMessageBox
 from lumen.ui import MainWindow
 from lumen.plugins import Plugins
@@ -128,11 +130,141 @@ def test_visible_episode_and_season_actions_are_scoped_and_keep_files(qapp,windo
     window.open_details(series,fetch=False);detail=window.detail_page;requested=[]
     monkeypatch.setattr(detail,'remove_episode_records',lambda ids:requested.append(set(ids)))
     first=detail.files.item(0);detail.files.setCurrentItem(first)
-    detail.remove_episodes_action.click();assert requested[-1]=={first.data(Qt.ItemDataRole.UserRole)['id']}
-    detail.season_filter.setCurrentIndex(detail.season_filter.findData(1));detail.remove_season_action.click()
+    detail.remove_episodes_action.trigger();assert requested[-1]=={first.data(Qt.ItemDataRole.UserRole)['id']}
+    detail.season_filter.setCurrentIndex(detail.season_filter.findData(1));detail.remove_season_action.trigger()
     assert requested[-1]=={f['id'] for f in detail.work['files'] if f['season']==1}
-    detail.season_filter.setCurrentIndex(detail.season_filter.findData(0));detail.remove_season_action.click()
+    detail.season_filter.setCurrentIndex(detail.season_filter.findData(0));detail.remove_season_action.trigger()
     assert requested[-1]=={f['id'] for f in detail.work['files'] if f['season']==0}
+    deleted=[]
+    monkeypatch.setattr(window,'delete_work_files',lambda work,ids:deleted.append((work,set(ids))))
+    action=next(action for action in detail.episode_manage.menu().actions() if action.text()=='删除整季的本地视频…')
+    action.trigger()
+    assert deleted==[(series,requested[-1])]
+
+
+def test_episode_rows_reflow_and_keep_page_scrolling_and_multiselect(qapp,window,monkeypatch):
+    from lumen.episode_list import ROW_HEIGHT, _row_rect, _thumbnail_rect
+
+    series = add_work(window.library, 'Two seasons', kind='series', local=False)
+    with window.library.db:
+        for season, count in ((1, 20), (2, 8)):
+            window.library.db.executemany(
+                'INSERT INTO files(work_id,path,digest,root,duration,season,episode) VALUES(?,?,?,?,?,?,?)',
+                [(series, f'/media/s{season}e{episode}.mp4', f's{season}e{episode}', '/media', 900, season, episode)
+                 for episode in range(1, count + 1)],
+            )
+    window.resize(1440, 900)
+    window.open_details(series,fetch=False)
+    detail = window.detail_page
+    files = detail.files
+    scroll = window.details_scroll
+    detail.season_filter.setCurrentIndex(detail.season_filter.findData(2))
+    spin(qapp)
+    second_season = files.visible_episodes
+    assert len(second_season) == 8 and files.height() == ROW_HEIGHT * 4
+    offset = files.viewport().mapTo(scroll.viewport(), QPoint())
+    cells = [files.visualItemRect(item) for item in second_season]
+    assert len({cell.x() for cell in cells}) == 2
+    assert all(scroll.viewport().rect().contains(cell.translated(offset)) for cell in cells)
+    assert files.verticalScrollBar().maximum() == 0
+
+    played = []
+    monkeypatch.setattr(window, 'play_file', lambda file: played.append(file['id']))
+    first, second = second_season[:2]
+    for item, modifier in ((first, Qt.KeyboardModifier.NoModifier), (second, Qt.KeyboardModifier.ControlModifier)):
+        cell = files.visualItemRect(item)
+        point = cell.center() if item is first else _thumbnail_rect(_row_rect(cell)).center()
+        QTest.mouseClick(files.viewport(), Qt.MouseButton.LeftButton, modifier, point)
+    expected = {item.data(Qt.ItemDataRole.UserRole)['id'] for item in (first, second)}
+    assert set(detail.selected_episode_ids()) == expected and not played
+    QTest.keyClick(files, Qt.Key.Key_Return)
+    assert played == [second.data(Qt.ItemDataRole.UserRole)['id']]
+    thumbnail = _thumbnail_rect(_row_rect(files.visualItemRect(second))).center()
+    QTest.mouseClick(files.viewport(), Qt.MouseButton.LeftButton, pos=thumbnail)
+    assert played == [second.data(Qt.ItemDataRole.UserRole)['id']] * 2
+
+    last = second_season[4]
+    QTest.mouseClick(files.viewport(), Qt.MouseButton.LeftButton, pos=files.visualItemRect(first).center())
+    QTest.mouseClick(files.viewport(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.ShiftModifier,
+                     files.visualItemRect(last).center())
+    expected = {item.data(Qt.ItemDataRole.UserRole)['id'] for item in second_season[:5]}
+    assert set(detail.selected_episode_ids()) == expected
+
+    window.resize(1120, 900)
+    spin(qapp)
+    assert files.height() == ROW_HEIGHT * 8
+    assert len({files.visualItemRect(item).x() for item in second_season}) == 1
+    assert set(detail.selected_episode_ids()) == expected
+    point = QPointF(files.visualItemRect(second).center())
+    event = QWheelEvent(point, QPointF(files.viewport().mapToGlobal(point.toPoint())), QPoint(), QPoint(0, -120),
+                        Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier, Qt.ScrollPhase.NoScrollPhase, False)
+    QApplication.sendEvent(files.viewport(), event)
+    assert scroll.verticalScrollBar().value() > 0 and files.verticalScrollBar().value() == 0
+    window.reload_details(series)
+    spin(qapp)
+    assert window.detail_page.season_filter.currentData() == 2
+    assert set(window.detail_page.selected_episode_ids()) == expected
+    detail = window.detail_page
+    files = detail.files
+    scroll = window.details_scroll
+    scroll.verticalScrollBar().setValue(0)
+    detail.season_filter.setCurrentIndex(detail.season_filter.findData(1))
+    first, last = (files.visible_episodes[i] for i in (0, -1))
+    first_id, last_id = (item.data(Qt.ItemDataRole.UserRole)['id'] for item in (first, last))
+    until(qapp, lambda: first_id in files.thumbnail_paths)
+    assert last_id not in files.thumbnail_paths
+    target = files.viewport().mapTo(detail, files.visualItemRect(last).center())
+    scroll.ensureVisible(target.x(), target.y(), 0, ROW_HEIGHT // 2)
+    until(qapp, lambda: last_id in files.thumbnail_paths)
+
+
+def test_current_episode_frame_replaces_its_still_without_changing_other_episodes(qapp,window,monkeypatch,video_factory):
+    from lumen.artwork import file_thumbnail_target, selected_file_thumbnail
+
+    series = add_work(window.library,'Episode artwork',kind='series')
+    first = window.library.work(series)['files'][0]
+    cache = window.library.directory / 'cache'
+    video = video_factory('Episode without artwork.mp4','yellow')
+    stills = {}
+    for number, name in enumerate(('red', 'green'), 1):
+        path = cache / f'episode-still-{number}.jpg'
+        image = QImage(320, 180, QImage.Format.Format_RGB32)
+        image.fill(QColor(name))
+        assert image.save(str(path))
+        stills[str(number)] = str(path)
+    with window.library.db:
+        second = window.library.db.execute(
+            'INSERT INTO files(work_id,path,digest,root,duration,season,episode) VALUES(?,?,?,?,?,?,?)',
+            (series, '/media/episode2.mp4', 'episode2', '/media', 100, 1, 2)).lastrowid
+        third = window.library.db.execute(
+            'INSERT INTO files(work_id,path,digest,root,duration,season,episode) VALUES(?,?,?,?,?,?,?)',
+            (series, str(video), 'episode3', str(video.parent), 4, 1, 3)).lastrowid
+        window.library.db.execute('UPDATE works SET metadata=? WHERE id=?',
+                                  (json.dumps({'episode_stills': {str(first['id']): [stills['1']], str(second): [stills['2']]}}), series))
+    window.open_details(series,fetch=False)
+    detail = window.detail_page
+    detail.season_filter.setCurrentIndex(detail.season_filter.findData(1))
+    detail.files.setCurrentRow(1)
+    until(qapp, lambda: len(detail.files.thumbnail_paths) == 3)
+    generated = file_thumbnail_target(window.library, {'id':third, 'digest':'episode3'})
+    assert generated.is_file() and not QImage(str(generated)).isNull()
+    assert detail.files.thumbnail_paths == {first['id']: stills['1'], second: stills['2'], third: str(generated)}
+
+    frame = QImage(320, 180, QImage.Format.Format_RGB32)
+    frame.fill(QColor('blue'))
+    monkeypatch.setattr(window.player, 'current_frame', lambda: frame)
+    window.player.file = detail.selected_video_file()
+    menu = window.player.video_menu()
+    frame_menu = next(action.menu() for action in menu.actions() if action.text() == '使用当前帧')
+    next(action for action in frame_menu.actions() if action.text() == '设为本集缩略图').trigger()
+    window.player.file = None
+    until(qapp, lambda: window.detail_page is not detail)
+    saved = window.detail_page
+    until(qapp, lambda: len(saved.files.thumbnail_paths) == 3)
+    assert saved.season_filter.currentData() == 1 and saved.selected_video_file()['id'] == second
+    thumbnail = selected_file_thumbnail(window.library, saved.selected_video_file())
+    assert thumbnail is not None and QImage(str(thumbnail)).pixelColor(10, 10).blue() > 200
+    assert saved.files.thumbnail_paths == {first['id']: stills['1'], second: str(thumbnail), third: str(generated)}
 
 
 def test_httpx_plugin_request_can_cancel_while_waiting_for_headers(library,monkeypatch):

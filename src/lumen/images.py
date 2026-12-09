@@ -1,8 +1,17 @@
 """Bounded background image decoding. QPixmap creation remains on the GUI thread."""
 from collections import OrderedDict
 from PySide6.QtCore import QObject,Signal,Slot,QSize,QRunnable,QThreadPool,Qt
-from PySide6.QtGui import QImage,QImageReader,QPixmap
+from PySide6.QtGui import QImage,QImageIOHandler,QImageReader,QPixmap
 from PySide6.QtWidgets import QApplication
+
+
+def image_aspect_ratio(path):
+    reader = QImageReader(str(path))
+    size = reader.size()
+    if size.width() <= 0 or size.height() <= 0:
+        return 0
+    rotated = reader.transformation().value & QImageIOHandler.Transformation.TransformationRotate90.value
+    return size.height() / size.width() if rotated else size.width() / size.height()
 
 
 def decode(path,size):
