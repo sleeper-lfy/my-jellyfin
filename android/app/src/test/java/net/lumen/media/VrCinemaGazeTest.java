@@ -79,4 +79,66 @@ public class VrCinemaGazeTest {
         lookAt(layout.trackHalfWidth(), layout.trackY(), 2500);
         assertEquals(DURATION, lookAt(layout.trackHalfWidth(), layout.trackY(), 4000));
     }
+
+    @Test public void reticleAppearsOnlyWhileLookingDirectlyAtTheRevealedTrack() {
+        lookAt(0, layout.trackY(), 0);
+        assertFalse(gaze.reticleVisible());
+        reveal(100);
+        assertFalse(gaze.reticleVisible());
+        lookAt(0, layout.trackY(), 450);
+        assertTrue(gaze.reticleVisible());
+        lookAt(0, -layout.halfHeight(), 600);
+        assertTrue(gaze.visible());
+        assertFalse(gaze.reticleVisible());
+        assertEquals(-1, gaze.fraction(), 0);
+    }
+
+    private long panorama(float yaw, float pitch, long now) {
+        return gaze.update(VrCinemaGaze.Layout.PANORAMA, yaw, pitch, now, DURATION);
+    }
+
+    @Test public void vr180TimelineAnchorsWhereRevealedAndMapsHorizontalTurnsAcrossTheYawSeam() {
+        panorama(145, -15, 0);
+        panorama(145, -15, 400);
+        assertFalse(gaze.visible());
+        panorama(145, -27, 500);
+        panorama(160, -27, 800);
+        assertTrue(gaze.visible());
+        assertFalse(gaze.reticleVisible());
+        assertEquals(160, gaze.anchorYaw(), 0);
+        assertEquals(-27, gaze.anchorPitch(), 0);
+        float pitch = gaze.anchorPitch() + yawAt(VrCinemaGaze.Layout.PANORAMA.trackY());
+        // A still target straddling the +/-180 seam must keep its original dwell time.
+        panorama(179.9f, pitch, 850);
+        assertTrue(gaze.reticleVisible());
+        long target = Math.round((double)gaze.fraction() * DURATION);
+        assertTrue(target > DURATION / 2);
+        assertEquals(-1, panorama(-179.9f, pitch, 2349));
+        assertEquals(target, panorama(-179.9f, pitch, 2350));
+        assertEquals(-1, panorama(-176, pitch, 4100));
+        assertEquals(160, gaze.anchorYaw(), 0);
+        panorama(160, -27, 4200);
+        assertFalse(gaze.reticleVisible());
+        panorama(160, pitch, 4250);
+        assertEquals(DURATION / 2, panorama(160, pitch, 5750));
+    }
+
+    @Test public void vr180TimelineClosesOnTurningAwayAndRearmsOnLevelingTheView() {
+        panorama(0, -30, 0);
+        panorama(0, -30, 300);
+        panorama(120, -30, 350);
+        panorama(120, -30, 2350);
+        assertFalse(gaze.visible());
+        panorama(120, -30, 3000);
+        panorama(120, -30, 3600);
+        assertFalse(gaze.visible());
+        panorama(120, 0, 3700);
+        panorama(120, -30, 3800);
+        panorama(120, -30, 4100);
+        assertTrue(gaze.visible());
+        assertEquals(120, gaze.anchorYaw(), 0);
+        assertEquals(-1, gaze.update(VrCinemaGaze.Layout.PANORAMA, 120, -37, 5000, 0));
+        assertFalse(gaze.visible());
+        assertFalse(gaze.reticleVisible());
+    }
 }

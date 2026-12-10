@@ -143,33 +143,55 @@ final class PlayerController {
         }else if(event.getAction()==KeyEvent.ACTION_UP)repeats.remove(identity);
         return true;
     }
+    private static final int[][] AXES={
+        {MotionEvent.AXIS_X,ControllerBindings.STICK_LEFT,ControllerBindings.STICK_RIGHT},
+        {MotionEvent.AXIS_Y,ControllerBindings.STICK_UP,ControllerBindings.STICK_DOWN},
+        {MotionEvent.AXIS_Z,ControllerBindings.RIGHT_LEFT,ControllerBindings.RIGHT_RIGHT},
+        {MotionEvent.AXIS_RZ,ControllerBindings.RIGHT_UP,ControllerBindings.RIGHT_DOWN},
+        {MotionEvent.AXIS_HAT_X,ControllerBindings.HAT_LEFT,ControllerBindings.HAT_RIGHT},
+        {MotionEvent.AXIS_HAT_Y,ControllerBindings.HAT_UP,ControllerBindings.HAT_DOWN},
+        {MotionEvent.AXIS_LTRIGGER,0,ControllerBindings.TRIGGER_LEFT},
+        {MotionEvent.AXIS_RTRIGGER,0,ControllerBindings.TRIGGER_RIGHT}
+    };
     boolean motion(MotionEvent event){
-        if(!active||(event.getSource()&InputDevice.SOURCE_JOYSTICK)!=InputDevice.SOURCE_JOYSTICK)return false;
-        if(captureDialog!=null&&captureCombination)return true;
-        int[][] axes={{MotionEvent.AXIS_X,ControllerBindings.STICK_LEFT,ControllerBindings.STICK_RIGHT},
-            {MotionEvent.AXIS_Y,ControllerBindings.STICK_UP,ControllerBindings.STICK_DOWN},
-            {MotionEvent.AXIS_Z,ControllerBindings.RIGHT_LEFT,ControllerBindings.RIGHT_RIGHT},
-            {MotionEvent.AXIS_RZ,ControllerBindings.RIGHT_UP,ControllerBindings.RIGHT_DOWN},
-            {MotionEvent.AXIS_HAT_X,ControllerBindings.STICK_LEFT,ControllerBindings.STICK_RIGHT},
-            {MotionEvent.AXIS_HAT_Y,ControllerBindings.STICK_UP,ControllerBindings.STICK_DOWN},
-            {MotionEvent.AXIS_LTRIGGER,0,ControllerBindings.TRIGGER_LEFT},
-            {MotionEvent.AXIS_RTRIGGER,0,ControllerBindings.TRIGGER_RIGHT}};
+        boolean controllerAxis=event.isFromSource(InputDevice.SOURCE_JOYSTICK)
+            ||event.isFromSource(InputDevice.SOURCE_GAMEPAD)||event.isFromSource(InputDevice.SOURCE_DPAD);
+        if(!active||!controllerAxis)return false;
+        if(event.getActionMasked()==MotionEvent.ACTION_CANCEL){clearHeld();return true;}
+        if(event.getActionMasked()!=MotionEvent.ACTION_MOVE)return false;
         boolean handled=false,learning=captureDialog!=null;
-        for(int[] axis:axes){
-            handled|=axis(event,axis[0],axis[1],axis[2]);
-            if(learning&&captureDialog==null)return true;
+        int deviceId=event.getDeviceId(),history=event.getHistorySize();
+        String device=descriptor(event.getDevice());
+        for(int sample=0;sample<=history;sample++){
+            for(int[] axis:AXES){
+                float value=sample==history?event.getAxisValue(axis[0]):event.getHistoricalAxisValue(axis[0],sample);
+                handled|=axis(deviceId,device,axis[0],axis[1],axis[2],value,learning);
+            }
         }
-        return handled;
+        return handled||learning;
     }
-    private boolean axis(MotionEvent event,int axis,int negative,int positive){
-        String device=descriptor(event.getDevice()),identity=device+":"+axis;
-        int before=directions.getOrDefault(identity,0),after=ControllerBindings.direction(event.getAxisValue(axis),before);
-        if(after==before)return held.containsKey(identity);
-        directions.put(identity,after);held.remove(identity);
-        if(after==0)return before!=0;
+    private boolean axis(int deviceId,String device,int axis,int negative,int positive,float value,boolean learning){
+        String identity=deviceId+":"+axis;
+        int before=directions.getOrDefault(identity,0),after=ControllerBindings.direction(value,before);
+        if(after==before)return after!=0;
+        directions.put(identity,after);
+        if(before!=0){
+            int previousCode=before<0?negative:positive;
+            chords.direction(new ControllerChords.Key(deviceId,device,previousCode),false,host.vrActive());
+            held.remove(identity);
+        }
+        if(after==0)return true;
         int code=after<0?negative:positive;
         if(code==0)return false;
-        if(captureDialog!=null){assign(device,code);return true;}
+        ControllerChords.Key key=new ControllerChords.Key(deviceId,device,code);
+        if(learning){
+            if(captureDialog!=null){
+                if(captureCombination)captureSecond(key);
+                else assign(device,code);
+            }
+            return true;
+        }
+        if(chords.direction(key,true,host.vrActive()))return true;
         ControllerBindings.Action action=bindings.resolve(device,code,host.vrActive());
         if(action==null)return false;
         host.action(action);held.put(identity,action);
@@ -190,7 +212,7 @@ final class PlayerController {
     }
     private void chooseBindingType(ControllerBindings.Action action){
         new AlertDialog.Builder(activity).setTitle(action.label)
-            .setItems(new String[]{"单键 / 摇杆","两个按键组合"},(d,w)->{if(w==0)capture(action);else capture(action,true);})
+            .setItems(new String[]{"单键 / 摇杆","组合（按键＋按键或摇杆方向）"},(d,w)->{if(w==0)capture(action);else capture(action,true);})
             .setNegativeButton("取消",null).show();
     }
     private void capture(ControllerBindings.Action action){capture(action,false);}
@@ -211,7 +233,7 @@ final class PlayerController {
     private void resetCaptureFirst(){
         captureFirst=null;
         captureInfo.setText(captureCombination
-            ?"按住同一遥控器上的第一个键，再按第二个键。松开第一个键可重新选择。"
+            ?"按住一个按钮，再按另一个按钮或推动同一设备上的摇杆、方向帽。松开第一个按钮可重新选择。"
             :"按下要绑定的按键，或推动摇杆、按下扳机。HID 按设备保存，耳机媒体键使用通用映射。\n\n返回、主页和电源键由系统保留。");
     }
     private boolean captureKey(KeyEvent event){
@@ -226,15 +248,17 @@ final class PlayerController {
         if(event.getAction()==KeyEvent.ACTION_UP&&key.equals(captureFirst))resetCaptureFirst();
         if(event.getAction()!=KeyEvent.ACTION_DOWN||event.getRepeatCount()!=0)return true;
         if(captureFirst==null){
-            captureFirst=key;captureInfo.setText("继续按住「"+keyName(code)+"」，再按第二个键。");
-        }else if(key.sameDevice(captureFirst)&&code!=captureFirst.code()){
-            ControllerChords.Key first=captureFirst;
-            ControllerBindings.Chord chord=new ControllerBindings.Chord(first.code(),code);
-            bindings.put(key.descriptor(),chord,capture);
-            saveBinding(key.descriptor(),chord.preferenceSuffix(),keyName(first.code())+" + "+keyName(code));
-            chords.suppressCaptured(first,key);
-        }
+            captureFirst=key;captureInfo.setText("已识别「"+keyName(code)+"」。继续按住，再按另一个按钮或推动摇杆、方向帽。");
+        }else captureSecond(key);
         return true;
+    }
+    private void captureSecond(ControllerChords.Key key){
+        ControllerChords.Key first=captureFirst;
+        if(first==null||!key.sameDevice(first)||key.code()==first.code())return;
+        ControllerBindings.Chord chord=new ControllerBindings.Chord(first.code(),key.code());
+        bindings.put(key.descriptor(),chord,capture);
+        saveBinding(key.descriptor(),chord.preferenceSuffix(),keyName(first.code())+" + "+keyName(key.code()));
+        chords.suppressCaptured(first,key);
     }
     private void assign(String device,int code){
         if(captureDialog==null||capture==null)return;
@@ -243,15 +267,17 @@ final class PlayerController {
     private void saveBinding(String device,String key,String name){
         preferences.edit().putString(device+":"+key,capture.name()).apply();
         Toast.makeText(activity,"已绑定 "+name+" → "+capture.label,Toast.LENGTH_SHORT).show();
-        AlertDialog dialog=captureDialog;clearCapture();clearHeld();dialog.dismiss();
+        // Keep the learned axes latched until they return to neutral after the dialog closes.
+        AlertDialog dialog=captureDialog;clearCapture();dialog.dismiss();
     }
     private void clearCapture(){capture=null;captureDialog=null;captureFirst=null;captureInfo=null;}
     private static String keyName(int code){
         switch(code){
-            case -1:return "摇杆 / 方向轴左";case -2:return "摇杆 / 方向轴右";
-            case -3:return "摇杆 / 方向轴上";case -4:return "摇杆 / 方向轴下";
+            case -1:return "左摇杆左";case -2:return "左摇杆右";
+            case -3:return "左摇杆上";case -4:return "左摇杆下";
             case -5:return "左扳机";case -6:return "右扳机";
             case -7:return "右摇杆左";case -8:return "右摇杆右";case -9:return "右摇杆上";case -10:return "右摇杆下";
+            case -11:return "方向帽左";case -12:return "方向帽右";case -13:return "方向帽上";case -14:return "方向帽下";
             case KeyEvent.KEYCODE_DPAD_CENTER:return "方向中键";
             case KeyEvent.KEYCODE_DPAD_LEFT:return "方向左键";case KeyEvent.KEYCODE_DPAD_RIGHT:return "方向右键";
             case KeyEvent.KEYCODE_DPAD_UP:return "方向上键";case KeyEvent.KEYCODE_DPAD_DOWN:return "方向下键";
@@ -260,7 +286,7 @@ final class PlayerController {
         }
     }
     private void showSaved(){
-        StringBuilder text=new StringBuilder("VR 转向默认按住方向中键、Enter 或手柄 A 键，再按方向键。\n方向左／右快退或快进 10 秒，上／下拉近或拉远，中键／A／媒体键播放暂停，X 切换投影，Y 回正，Start 恢复初始视角，B 显隐控制栏。\n\n自定义映射\n");
+        StringBuilder text=new StringBuilder("VR 转向默认按住方向中键、Enter 或手柄 A 键，再按方向键或推动摇杆、方向帽。\n方向左／右快退或快进 10 秒，上／下拉近或拉远，中键／A／媒体键播放暂停，X 切换投影，Y 回正，Start 恢复初始视角，B 显隐控制栏。\n\n自定义映射\n");
         for(Map.Entry<String,?> entry:preferences.getAll().entrySet()){
             int split=entry.getKey().lastIndexOf(':');if(split<0)continue;
             String key=entry.getKey().substring(split+1);

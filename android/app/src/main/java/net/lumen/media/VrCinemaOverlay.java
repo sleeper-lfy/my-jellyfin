@@ -9,11 +9,12 @@ import android.opengl.GLES20;
 import android.opengl.GLUtils;
 import java.util.Locale;
 
-/** Timeline artwork for the shared cinema plane, rendered once and sampled by both eyes. */
+/** Timeline artwork shared by both eyes in cinema and VR180. */
 final class VrCinemaOverlay {
     static final float SIDE_PADDING = .055f;
-    record Frame(boolean active, boolean visible, float dwell, float fraction, long position, long duration) {
-        static final Frame HIDDEN = new Frame(false, false, 0, -1, 0, 0);
+    record Frame(boolean reticle, boolean visible, float dwell, float fraction, long position, long duration,
+                 float anchorYaw, float anchorPitch) {
+        static final Frame HIDDEN = new Frame(false, false, 0, -1, 0, 0, 0, 0);
     }
 
     private static final int WIDTH = 768, HEIGHT = 144;

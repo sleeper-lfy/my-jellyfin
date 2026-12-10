@@ -30,7 +30,7 @@ public final class VrProjection {
         "uniform float eye; uniform int fish; uniform vec2 texel; uniform bool flatVideo; uniform float videoAspect;" +
         "uniform vec2 pixelStep; uniform vec4 sampleBounds; uniform vec2 beautyAmount;" +
         "uniform bool cinema, cinemaReticle, cinemaTimeline; uniform vec4 cinemaLayout;" +
-        "uniform float cinemaDwell; uniform sampler2D cinemaHud;" +
+        "uniform float cinemaDwell; uniform sampler2D cinemaHud; uniform vec2 hudAnchor;" +
         "vec4 samplePixel(vec2 t){return texture2D(video,(texMatrix*vec4(clamp(t,sampleBounds.xy,sampleBounds.zw),0,1)).xy);}" +
         "BEAUTY_CORE\n" +
         "vec3 cinemaPixel(vec3 ray){" +
@@ -38,13 +38,19 @@ public final class VrProjection {
         "if(ray.z>0.0001){vec2 plane=ray.xy/ray.z;vec2 screen=plane/cinemaLayout.xy;" +
         "color+=vec3(0.018,0.027,0.038)*(1.0-smoothstep(0.4,1.25,length(plane)));" +
         "if(all(lessThanEqual(abs(screen),vec2(1.0)))){color=beauty(screen*.5+.5,beautyAmount.x,beautyAmount.y);}" +
-        "else if(all(lessThanEqual(abs(plane),cinemaLayout.xy+vec2(0.005)))){color=vec3(0.17,0.23,0.30);}" +
-        "if(cinemaTimeline){" +
+        "else if(all(lessThanEqual(abs(plane),cinemaLayout.xy+vec2(0.005)))){color=vec3(0.17,0.23,0.30);}}" +
+        "return color;}" +
+        "vec3 timelinePixel(vec3 color,vec3 ray){" +
+        "float cy=cos(hudAnchor.x),sy=sin(hudAnchor.x);" +
+        "vec3 local=vec3(cy*ray.x-sy*ray.z,ray.y,sy*ray.x+cy*ray.z);" +
+        "float pitch=asin(clamp(ray.y,-1.0,1.0))-hudAnchor.y;" +
+        "if(local.z>0.0001&&abs(pitch)<1.5707){" +
+        "vec2 plane=vec2(local.x/local.z,cinema?local.y/local.z:tan(pitch));" +
         "float panelWidth=cinemaLayout.z+"+VrCinemaOverlay.SIDE_PADDING+";" +
         "float top=cinemaLayout.w+"+VrCinemaGaze.HUD_ABOVE_TRACK+";" +
         "vec2 hud=vec2(.5+.5*plane.x/panelWidth,(top-plane.y)/"+(VrCinemaGaze.HUD_ABOVE_TRACK+VrCinemaGaze.HUD_BELOW_TRACK)+");" +
         "if(all(greaterThanEqual(hud,vec2(0.0)))&&all(lessThanEqual(hud,vec2(1.0)))){" +
-        "vec4 overlay=texture2D(cinemaHud,hud);color=overlay.rgb+color*(1.0-overlay.a);}}}" +
+        "vec4 overlay=texture2D(cinemaHud,hud);color=overlay.rgb+color*(1.0-overlay.a);}}" +
         "if(cinemaReticle){vec2 aim=(uv-.5)*vec2(aspect,1.0);float radius=length(aim);" +
         "float ring=cinemaDwell>0.0?0.019:0.012;" +
         "float outline=1.0-smoothstep(0.0015,0.0030,abs(radius-ring));" +
@@ -55,6 +61,14 @@ public final class VrProjection {
         "color=mix(color,vec3(0.023,0.05,0.08),1.0-smoothstep(ring+0.003,ring+0.005,radius));" +
         "color=mix(color,mark,outline);color=mix(color,vec3(0.94,0.98,1.0),dot);}" +
         "return color;}" +
+        "vec3 panoramaPixel(vec3 d){" +
+        "if(d.z<0.0)return vec3(0.0);" +
+        "vec2 t; if(fish==1){float r=acos(clamp(d.z,0.0,1.0))/3.14159265;" +
+        "float l=length(d.xy); t=vec2(.5)+vec2(d.x,-d.y)*(l>0.00001?r/l:0.0);}" +
+        "else{t=vec2(.5+atan(d.x,d.z)/3.14159265,.5-asin(clamp(d.y,-1.0,1.0))/3.14159265);}" +
+        "t=clamp(t,texel,vec2(1.0)-texel);t.x=(t.x+eye)*.5;" +
+        // Android SurfaceTexture transform accounts for decoder crop and Y orientation.
+        "t.y=1.0-t.y;return beauty(t,beautyAmount.x,beautyAmount.y);}" +
         "void main(){" +
         "if(flatVideo){vec2 p=uv*2.0-1.0;if(aspect>videoAspect)p.x*=aspect/videoAspect;else p.y*=videoAspect/aspect;" +
         "if(abs(p.x)>1.0||abs(p.y)>1.0){gl_FragColor=vec4(0,0,0,1);return;}" +
@@ -63,12 +77,7 @@ public final class VrProjection {
         "float cp=cos(angles.y),sp=sin(angles.y),cy=cos(angles.x),sy=sin(angles.x);" +
         "d=vec3(d.x,cp*d.y+sp*d.z,-sp*d.y+cp*d.z);" +
         "d=vec3(cy*d.x+sy*d.z,d.y,-sy*d.x+cy*d.z);" +
-        "if(cinema){gl_FragColor=vec4(cinemaPixel(d),1.0);return;}" +
-        "if(d.z<0.0){gl_FragColor=vec4(0,0,0,1);return;}" +
-        "vec2 t; if(fish==1){float r=acos(clamp(d.z,0.0,1.0))/3.14159265;" +
-        "float l=length(d.xy); t=vec2(.5)+vec2(d.x,-d.y)*(l>0.00001?r/l:0.0);}" +
-        "else{t=vec2(.5+atan(d.x,d.z)/3.14159265,.5-asin(clamp(d.y,-1.0,1.0))/3.14159265);}" +
-        "t=clamp(t,texel,vec2(1.0)-texel);t.x=(t.x+eye)*.5;" +
-        // Android SurfaceTexture transform accounts for decoder crop and Y orientation.
-        "t.y=1.0-t.y; gl_FragColor=vec4(beauty(t,beautyAmount.x,beautyAmount.y),1);}";
+        "vec3 color=cinema?cinemaPixel(d):panoramaPixel(d);" +
+        "if(cinemaTimeline)color=timelinePixel(color,d);" +
+        "gl_FragColor=vec4(color,1);}";
 }

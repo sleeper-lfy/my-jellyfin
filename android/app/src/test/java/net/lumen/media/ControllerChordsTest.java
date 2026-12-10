@@ -7,6 +7,7 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.view.InputDevice;
 import android.view.KeyEvent;
+import android.view.MotionEvent;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.time.Duration;
@@ -127,6 +128,82 @@ public class ControllerChordsTest {
                 restored.key(up(second));restored.key(up(first));
                 assertEquals(List.of(RECENTER,NEXT_EPISODE),host.actions);
             }finally{restored.release();prefs.edit().clear().apply();}
+        }
+    }
+
+    private static MotionEvent motion(int device,int axis,float value){
+        MotionEvent.PointerProperties pointer=new MotionEvent.PointerProperties();
+        pointer.id=0;
+        MotionEvent.PointerCoords coordinates=new MotionEvent.PointerCoords();
+        coordinates.setAxisValue(axis,value);
+        long now=SystemClock.uptimeMillis();
+        return MotionEvent.obtain(now,now,MotionEvent.ACTION_MOVE,1,
+            new MotionEvent.PointerProperties[]{pointer},new MotionEvent.PointerCoords[]{coordinates},
+            0,0,1,1,device,0,InputDevice.SOURCE_JOYSTICK,0);
+    }
+
+    @Test public void learnButtonAndStickInTheDialogAndUseAfterRestart()throws Exception{
+        try(ActivityController<Activity> lifecycle=Robolectric.buildActivity(Activity.class).setup()){
+            Activity activity=lifecycle.get();Host host=new Host();
+            int button=KeyEvent.KEYCODE_BUTTON_A,axis=MotionEvent.AXIS_X;
+            android.content.SharedPreferences prefs=activity.getSharedPreferences("controller_bindings",0);
+            prefs.edit().clear().apply();
+            String key=":"+button+"+"+ControllerBindings.STICK_RIGHT;
+            PlayerController controller=new PlayerController(activity,host);
+            try{
+                controller.active(true);
+                Method capture=PlayerController.class.getDeclaredMethod("capture",ControllerBindings.Action.class,boolean.class);
+                capture.setAccessible(true);capture.invoke(controller,PAN_UP,true);
+                AlertDialog dialog=ShadowAlertDialog.getLatestAlertDialog();
+                dialog.dispatchKeyEvent(down(button));
+                dialog.dispatchGenericMotionEvent(motion(OTHER_REMOTE,axis,.9f));
+                dialog.dispatchGenericMotionEvent(motion(REMOTE,axis,.2f));
+                assertFalse(prefs.contains(key));
+                dialog.dispatchGenericMotionEvent(motion(REMOTE,axis,.9f));
+                assertEquals("PAN_UP",prefs.getString(key,null));
+                controller.motion(motion(REMOTE,axis,.85f));
+                controller.key(up(button));
+                controller.motion(motion(REMOTE,axis,0));
+                waitMs(500);
+                assertTrue(host.actions.isEmpty());
+            }finally{controller.release();}
+
+            PlayerController restored=new PlayerController(activity,host);
+            try{
+                restored.active(true);
+                restored.key(down(button));restored.motion(motion(REMOTE,axis,.8f));
+                restored.motion(motion(REMOTE,axis,.5f));waitMs(310);
+                assertEquals(List.of(PAN_UP,PAN_UP,PAN_UP),host.actions);
+                restored.motion(motion(REMOTE,axis,.25f));waitMs(800);
+                restored.key(up(button));
+                assertEquals(3,host.actions.size());
+                restored.key(down(button));restored.motion(motion(REMOTE,axis,.8f));
+                restored.key(up(button));waitMs(800);
+                restored.motion(motion(REMOTE,axis,0));
+                assertEquals(List.of(PAN_UP,PAN_UP,PAN_UP,PAN_UP),host.actions);
+                restored.key(down(button));restored.key(up(button));
+                restored.motion(motion(REMOTE,axis,.9f));restored.motion(motion(REMOTE,axis,0));
+                assertEquals(List.of(PAN_UP,PAN_UP,PAN_UP,PAN_UP,TOGGLE,FORWARD),host.actions);
+            }finally{restored.release();prefs.edit().clear().apply();}
+        }
+    }
+
+    @Test public void defaultVrTurnAcceptsHatAndRightStickAndKeepsRemotesSeparate(){
+        try(ActivityController<Activity> lifecycle=Robolectric.buildActivity(Activity.class).setup()){
+            Host host=new Host();PlayerController controller=new PlayerController(lifecycle.get(),host);
+            try{
+                controller.active(true);controller.key(down(CENTER));
+                controller.motion(motion(OTHER_REMOTE,MotionEvent.AXIS_HAT_X,1));
+                controller.motion(motion(REMOTE,MotionEvent.AXIS_HAT_X,1));
+                controller.motion(motion(REMOTE,MotionEvent.AXIS_HAT_X,-1));
+                controller.motion(motion(REMOTE,MotionEvent.AXIS_HAT_X,0));
+                controller.motion(motion(REMOTE,MotionEvent.AXIS_RZ,-1));
+                controller.key(up(CENTER));
+                controller.motion(motion(REMOTE,MotionEvent.AXIS_RZ,0));
+                controller.motion(motion(OTHER_REMOTE,MotionEvent.AXIS_HAT_X,0));
+                waitMs(500);
+                assertEquals(List.of(FORWARD,PAN_RIGHT,PAN_LEFT,PAN_UP),host.actions);
+            }finally{controller.release();}
         }
     }
 

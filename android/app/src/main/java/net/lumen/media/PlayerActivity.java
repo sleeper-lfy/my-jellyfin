@@ -53,12 +53,14 @@ public final class PlayerActivity extends Activity {
     private VLCVideoLayout video;
     private VrVideoView vrVideo;
     private boolean vrEnabled=false, vrCinema=false, vrFish=false, vrHeadset=false, vrSwap=false, vrTracking=true;
-    private boolean cinemaForeground=false;
+    private enum ViewingMode { NORMAL, CINEMA, VR180, PANORAMA_WINDOW }
+    private boolean panoramaWindow, adjustingView, playerForeground;
+    private Button viewingAction, adjustViewAction;
     private boolean pictureInPicture,pictureInPictureRequested;
     private double pictureAspect=16.0/9;
     private BeautySettings beauty=new BeautySettings(null);
     private boolean beautyUnavailable=false;
-    private boolean usesGlVideo(){return vrEnabled||beauty.enabled&&!beautyUnavailable;}
+    private boolean usesGlVideo(){return vrEnabled||panoramaWindow||beauty.enabled&&!beautyUnavailable;}
     private FrameLayout root,overlay,bottomDock,seekPreview,volumePopup;
     private PlaybackBackdrop backdrop;
     private PlaybackIconButton playbackFeedback;
@@ -254,7 +256,7 @@ public final class PlayerActivity extends Activity {
             public void lost(){if(usesGlVideo()&&player!=null)stopPlayback(false);}
             public void failed(String reason){stopPlayback(false);beautyUnavailable=true;setVrEnabled(false);updateRenderMode();startPlayback();setPlaybackNotice("GPU 滤镜不可用，已恢复普通播放："+reason,Notice.WARNING);showControls(true);}
             public void tap(){videoTap();}public void zoom(float fov){saveFov(fov);}public void viewChanged(){saveVrPreferences();}public boolean gesture(View view,MotionEvent event){return playbackTouch(view,event);}
-            public void seekFromCinema(long position){seekTo(position);}
+            public void seekFromGaze(long position){seekTo(position);}
         });vrVideo.setSwipeSeeking(vrSwipeSeek);vrVideo.setFov(prefs.getInt("vr_fov",90));vrVideo.setVisibility(View.GONE);root.addView(vrVideo,new FrameLayout.LayoutParams(-1,-1));
         overlay=new FrameLayout(this);root.addView(overlay,new FrameLayout.LayoutParams(-1,-1));
         topBar=new LinearLayout(this);topBar.setGravity(Gravity.CENTER_VERTICAL);topBar.setPadding(0,dp(8),0,dp(8));topBar.setBackground(shade(true,false));
@@ -268,6 +270,13 @@ public final class PlayerActivity extends Activity {
         topBookmark=iconButton("bookmark","时间点书签",this::bookmarkMenu);topBar.addView(topBookmark,new LinearLayout.LayoutParams(dp(48),dp(48)));
         noticePause=iconButton("play","播放 / 暂停",()->performAction(ControllerBindings.Action.TOGGLE));noticePause.setTag("playerNoticePause");noticePause.setVisibility(View.GONE);topBar.addView(noticePause,new LinearLayout.LayoutParams(dp(48),dp(48)));
         rotate=iconButton("fullscreen","横屏观看",()->{orientationMode=PlaybackPolicy.LANDSCAPE;applyOrientation();});topBar.addView(rotate,new LinearLayout.LayoutParams(dp(48),dp(48)));
+        adjustViewAction=button("调整视角",()->setAdjustingView(!adjustingView));
+        adjustViewAction.setTag("playerVrAdjustView");
+        topBar.addView(adjustViewAction,new LinearLayout.LayoutParams(-2,dp(48)));
+        viewingAction=button("VR 影院",this::toggleViewingMode);
+        viewingAction.setTag("playerVrViewingMode");
+        topBar.addView(viewingAction,new LinearLayout.LayoutParams(-2,dp(48)));
+        refreshViewingActions();
         topBar.addView(iconButton("settings","播放选项",this::playbackSettings),new LinearLayout.LayoutParams(dp(48),dp(48)));overlay.addView(topBar,new FrameLayout.LayoutParams(-1,-2,Gravity.TOP));
         portraitInfo=new LinearLayout(this);portraitInfo.setOrientation(LinearLayout.VERTICAL);portraitInfo.setPadding(dp(8),dp(8),dp(8),dp(8));portraitInfo.setTag("portraitFilmInfo");
         portraitTitle=label("",NativeActionTokens.titleLargeSp());portraitTitle.setMaxLines(2);portraitTitle.setEllipsize(TextUtils.TruncateAt.END);portraitTitle.setTypeface(android.graphics.Typeface.DEFAULT,android.graphics.Typeface.BOLD);portraitInfo.addView(portraitTitle);
@@ -624,6 +633,7 @@ public final class PlayerActivity extends Activity {
         }
         int w=Math.max(1,width-overlay.getPaddingLeft()-overlay.getPaddingRight()),h=Math.max(1,height-overlay.getPaddingTop()-overlay.getPaddingBottom());float font=getResources().getConfiguration().fontScale;boolean portrait=h>w&&!vrEnabled;
         if(w==controlWidth&&h==controlHeight&&font==controlFont&&portrait==portraitControls)return;controlWidth=w;controlHeight=h;controlFont=font;portraitControls=portrait;
+        refreshViewingActions();
         boolean shortWindow=h<dp(280),large=font>1.35f;
         topBookmark.setVisibility(View.GONE);rotate.setVisibility(portrait?View.VISIBLE:View.GONE);portraitInfo.setVisibility(portrait&&controlsVisible?View.VISIBLE:View.GONE);portraitHoldHint.setVisibility(portrait&&controlsVisible?View.VISIBLE:View.GONE);
         boolean compactNotice=playbackNotice!=Notice.NONE&&!portrait&&h<dp(380);
@@ -752,7 +762,7 @@ public final class PlayerActivity extends Activity {
         seek.setLayoutParams(new LinearLayout.LayoutParams(clockAbove?-1:0,dp(48),clockAbove?0:1));
     }
     private void arrangePersonalActions(boolean portrait,boolean large,int availableWidth){
-        landscapePersonal.setVisibility(!portrait&&!externalPlayback?View.VISIBLE:View.GONE);
+
         LinearLayout destination=portrait?personalRow:landscapePersonal;
         if(personalFavorite.getParent()!=destination){
             ((LinearLayout)personalFavorite.getParent()).removeView(personalFavorite);
@@ -765,6 +775,9 @@ public final class PlayerActivity extends Activity {
         int railHeight=dp(large?72:64);
         for(Button action:new Button[]{railBookmark,railMore})action.setLayoutParams(new LinearLayout.LayoutParams(-1,railHeight));
         int width=portrait?-1:dp(availableWidth<dp(360)?48:availableWidth>=dp(600)||large?72:64);
+        int primaryWidth=dp(48)*(3+(panoramaWindow?1:0)+(noticePause.getVisibility()==View.VISIBLE?1:0));
+        boolean fits=availableWidth>=dp(620)||availableWidth>=primaryWidth+3*width;
+        landscapePersonal.setVisibility(!portrait&&!externalPlayback&&fits?View.VISIBLE:View.GONE);
         int height=portrait?railHeight:dp(large?64:48);
         LinearLayout.LayoutParams group=new LinearLayout.LayoutParams(-2,dp(large?64:48));
         group.setMarginEnd(availableWidth>=dp(480)?dp(8):0);
@@ -842,7 +855,7 @@ public final class PlayerActivity extends Activity {
         if(smallWindow())visible=false;
         boolean changed=controlsVisible!=visible;
         controlsVisible=visible;
-        refreshCinemaGaze();
+        refreshGaze();
         if(changed||!fade){
             setChromeView(topBar,visible,fade&&changed);
             setChromeView(bottomDock,visible,fade&&changed);
@@ -952,7 +965,7 @@ public final class PlayerActivity extends Activity {
     }
     private String settingSummary(String name){
         if(externalPlayback&&libraryAction(name))return "仅媒体库";
-        switch(name){case "音轨":return "默认";case "字幕":return player!=null&&player.getSpuTrack()>=0?"已开启":"关闭";case "播放速度":return PlaybackPolicy.speedLabel(getSharedPreferences("player",0).getFloat("speed",1))+"×";case "自动播放下一集":return getSharedPreferences("player",0).getBoolean("auto_next",true)?"已开启":"关闭";case "实时美颜":return beauty.enabled&&!beautyUnavailable?"已开启":"关闭";case "选集 / 文件":return work!=null&&work.optJSONArray("files")!=null?work.optJSONArray("files").length()+" 个文件":"";case "评分":return work!=null&&!work.isNull("rating")?work.optInt("rating")+" 分":"未评分";case "收藏":return work!=null&&work.optInt("favorite")==1?"已收藏":"";case "不喜欢":return work!=null&&work.optInt("disliked")==1?"已标记":"";case "VR 设置":return vrCinema?"影院模式":vrEnabled?(vrHeadset?"双眼":"单眼"):"关闭";default:return "";}
+        switch(name){case "音轨":return "默认";case "字幕":return player!=null&&player.getSpuTrack()>=0?"已开启":"关闭";case "播放速度":return PlaybackPolicy.speedLabel(getSharedPreferences("player",0).getFloat("speed",1))+"×";case "自动播放下一集":return getSharedPreferences("player",0).getBoolean("auto_next",true)?"已开启":"关闭";case "实时美颜":return beauty.enabled&&!beautyUnavailable?"已开启":"关闭";case "选集 / 文件":return work!=null&&work.optJSONArray("files")!=null?work.optJSONArray("files").length()+" 个文件":"";case "评分":return work!=null&&!work.isNull("rating")?work.optInt("rating")+" 分":"未评分";case "收藏":return work!=null&&work.optInt("favorite")==1?"已收藏":"";case "不喜欢":return work!=null&&work.optInt("disliked")==1?"已标记":"";case "VR 设置":return panoramaWindow?"普通观看":vrCinema?"影院模式":vrEnabled?(vrHeadset?"双眼":"单眼"):"关闭";default:return "";}
     }
     private void addSettingGroup(LinearLayout page,LinearLayout card){LinearLayout.LayoutParams group=new LinearLayout.LayoutParams(-1,-2);if(page.getChildCount()>0)group.topMargin=dp(16);page.addView(card,group);}
     private AlertDialog playerOptions(String heading,String[] names,Runnable[] actions){
@@ -1146,7 +1159,7 @@ public final class PlayerActivity extends Activity {
     @Override public void onConfigurationChanged(Configuration configuration){
         super.onConfigurationChanged(configuration);if(root!=null){root.requestApplyInsets();handler.post(refreshSurfaces);}
     }
-    @Override public void onWindowFocusChanged(boolean focused){super.onWindowFocusChanged(focused);if(focused&&root!=null&&!smallWindow())setPlayerImmersive(immersive);if(!focused){cancelHoldSpeed();if(controller!=null)controller.clearHeld();}refreshCinemaGaze();}
+    @Override public void onWindowFocusChanged(boolean focused){super.onWindowFocusChanged(focused);if(focused&&root!=null&&!smallWindow())setPlayerImmersive(immersive);if(!focused){cancelHoldSpeed();if(controller!=null)controller.clearHeld();}refreshGaze();}
     private void setPlaybackNotice(String text,Notice notice){
         if(status==null)return;
         // An asynchronous record/session success must not erase a visible decoding error.
@@ -1201,7 +1214,7 @@ public final class PlayerActivity extends Activity {
     private void startPlayback() {
         if(player!=null||(!externalPlayback&&file==null)||(externalPlayback&&externalSource==null)||!started||(usesGlVideo()&&vrVideo.videoTexture()==null))return;
         ending=false;sequence=0;seekGuard=2;session=null;progressRecovery=null;
-        refreshCinemaGaze();
+        refreshGaze();
         ready=false;buffering=true;lastPosition=resumeMs;setPlaybackNotice("正在连接视频…",Notice.LOADING);measurements=new PlaybackMeasurements();measurements.buffering(true,android.os.SystemClock.elapsedRealtime());
         try {
             if(!externalPlayback)bridge=new PlaybackBridge(api.connection.base,api.connection.token,file.optLong("id"));
@@ -1275,7 +1288,7 @@ public final class PlayerActivity extends Activity {
                 }
                 if(event.type==MediaPlayer.Event.Vout||event.type==MediaPlayer.Event.ESSelected)updateVideoGeometry();
                 if(event.type==MediaPlayer.Event.EndReached&&!ending){
-                    ending=true;refreshCinemaGaze();handler.post(()->{if(player==current)onPlaybackEnded();});
+                    ending=true;refreshGaze();handler.post(()->{if(player==current)onPlaybackEnded();});
                 }
                 updateProgress();
             });
@@ -1321,7 +1334,7 @@ public final class PlayerActivity extends Activity {
     }
     private void stopPlayback(boolean completed) {
         chromePlaying=null;
-        if(vrVideo!=null)vrVideo.setCinemaPlayback(0,0);
+        if(vrVideo!=null)vrVideo.setGazePlayback(0,0);
         cancelHoldSpeed();
         handler.removeCallbacks(hideControls);
         handler.removeCallbacks(sampleBackdrop);
@@ -1348,7 +1361,7 @@ public final class PlayerActivity extends Activity {
         if(player==null)return;
         long position=positionMs();if(ready)lastPosition=position;
         long duration=durationMs();if(!dragging&&duration>0)seek.setProgress((int)(Math.max(0,position)*10000/duration));
-        if(vrCinema)vrVideo.setCinemaPlayback(position,ready&&player.isSeekable()?duration:0);
+        if(vrEnabled)vrVideo.setGazePlayback(position,ready&&player.isSeekable()?duration:0);
         seek.setEnabled(player.isSeekable());renderPlaybackState(player.isPlaying());
         time.setText(clock(position)+" / "+clock(duration));
         if(portraitControls&&!holdSpeed.active())transportControls.setVisibility(controlsVisible?View.VISIBLE:View.GONE);
@@ -1365,8 +1378,8 @@ public final class PlayerActivity extends Activity {
         Boolean previous=chromePlaying;
         chromePlaying=playing;
         if(previous==null||previous!=playing){
-            boolean cinemaImmersive=vrCinema&&vrHeadset&&!controlsVisible;
-            if(!playing&&previous!=null&&!holdSpeed.active()&&!cinemaImmersive)showControls(true,true);
+            boolean vrImmersive=vrEnabled&&vrHeadset&&!controlsVisible;
+            if(!playing&&previous!=null&&!holdSpeed.active()&&!vrImmersive)showControls(true,true);
             if(previous!=null&&!buffering&&!holdSpeed.active())showPlaybackFeedback(playing);
             scheduleHide();
         }
@@ -1382,28 +1395,83 @@ public final class PlayerActivity extends Activity {
         generation++;setNavigationPending(false);stopPlayback(false);software=useSoftware;startPlayback();
     }
     private void setVrImmersive(boolean enabled){applyOrientation();showControls(!enabled);}
-    private void refreshCinemaGaze(){
-        if(vrVideo!=null)vrVideo.setCinemaGazeAllowed(vrCinema&&cinemaForeground&&hasWindowFocus()
+    private void refreshGaze(){
+        if(vrVideo!=null)vrVideo.setGazeAllowed(vrEnabled&&playerForeground&&hasWindowFocus()
             &&!controlsVisible&&!navigationPending&&!ending);
+    }
+    private ViewingMode viewingMode(){
+        if(panoramaWindow)return ViewingMode.PANORAMA_WINDOW;
+        if(vrCinema)return ViewingMode.CINEMA;
+        return vrEnabled?ViewingMode.VR180:ViewingMode.NORMAL;
+    }
+    private void toggleViewingMode(){
+        switch(viewingMode()){
+            case NORMAL: vrHeadset=true; switchViewingMode(ViewingMode.CINEMA); break;
+            case CINEMA: switchViewingMode(ViewingMode.NORMAL); break;
+            case VR180: switchViewingMode(ViewingMode.PANORAMA_WINDOW); break;
+            case PANORAMA_WINDOW: vrHeadset=true; switchViewingMode(ViewingMode.VR180); break;
+        }
+    }
+    private void setAdjustingView(boolean adjusting){
+        adjustingView=panoramaWindow&&adjusting;
+        vrVideo.setWindowAdjusting(adjustingView);
+        refreshViewingActions();
+    }
+    private void refreshViewingActions(){
+        if(viewingAction==null)return;
+        String label;
+        switch(viewingMode()){
+            case CINEMA: label="退出影院"; break;
+            case VR180: label="普通观看"; break;
+            case PANORAMA_WINDOW: label="VR 观看"; break;
+            default: label="VR 影院";
+        }
+        // Keep both primary actions reachable beside the title even with large system text.
+        boolean compact=controlWidth>0&&(controlFont>1.35f||controlWidth<dp(360)
+            ||!portraitControls&&controlWidth<dp(620));
+        styleViewingAction(viewingAction,label,vrEnabled?"projection":"eyes",compact);
+        adjustViewAction.setVisibility(panoramaWindow?View.VISIBLE:View.GONE);
+        adjustViewAction.setSelected(adjustingView);
+        styleViewingAction(adjustViewAction,adjustingView?"完成调整":"调整视角","recenter",compact);
+    }
+    private void styleViewingAction(Button button,String label,String icon,boolean compact){
+        PlayerChrome.quiet(button,icon,false);
+        button.setSingleLine(true);
+        button.setText(compact?"":label);
+        button.setContentDescription(label);
+        button.setTooltipText(label);
     }
     private void setVrEnabled(boolean enabled){setVrMode(enabled,false);}
     private void setVrMode(boolean enabled,boolean cinema){
-        if(vrEnabled==enabled&&vrCinema==cinema)return;
+        switchViewingMode(cinema?ViewingMode.CINEMA:enabled?ViewingMode.VR180:ViewingMode.NORMAL);
+    }
+    private void switchViewingMode(ViewingMode next){
+        ViewingMode previous=viewingMode();
+        if(previous==next)return;
         if(controller!=null)controller.clearHeld();
         flushRemoteView();
-        boolean useGl=enabled||beauty.enabled&&!beautyUnavailable;
+        boolean useGl=next!=ViewingMode.NORMAL||beauty.enabled&&!beautyUnavailable;
         boolean reopen=player==null||playerGlRendering!=useGl;
         if(reopen){
             if(player!=null&&ready&&!player.isPlaying())pauseAfterStyleChange=true;
-            generation++;setNavigationPending(false);stopPlayback(false);
+            if(loadCancellation==null){
+                generation++;
+                setNavigationPending(false);
+            }
+            stopPlayback(false);
         }
-        vrEnabled=enabled;
-        vrCinema=cinema;
+        vrEnabled=next==ViewingMode.CINEMA||next==ViewingMode.VR180;
+        vrCinema=next==ViewingMode.CINEMA;
+        panoramaWindow=next==ViewingMode.PANORAMA_WINDOW;
+        adjustingView=false;
         updateRenderMode();
         vrVideo.configure(vrFish,vrHeadset,vrSwap,vrTracking);
-        vrVideo.recenter();
+        boolean keepDirection=(previous==ViewingMode.VR180&&panoramaWindow)
+            ||(previous==ViewingMode.PANORAMA_WINDOW&&next==ViewingMode.VR180);
+        if(!keepDirection)vrVideo.recenter();
+        refreshViewingActions();
         refreshVrToolbar();
-        setVrImmersive(enabled&&vrHeadset);
+        setVrImmersive(vrEnabled&&vrHeadset);
         if(reopen)startPlayback();else updateProgress();
     }
     private void vrSettings(){
@@ -1414,18 +1482,22 @@ public final class PlayerActivity extends Activity {
         normal.setId(View.generateViewId());normal.setText("普通播放");
         panorama.setId(View.generateViewId());panorama.setText("VR180（左右 3D）");
         cinema.setId(View.generateViewId());cinema.setText("VR 影院（普通视频）");cinema.setTag("vrCinemaMode");
-        modes.addView(normal);modes.addView(panorama);modes.addView(cinema);
-        modes.check(vrCinema?cinema.getId():vrEnabled?panorama.getId():normal.getId());choices.addView(modes);
+        android.widget.RadioButton window=new android.widget.RadioButton(this);
+        window.setId(View.generateViewId());window.setText("VR180 普通观看（单眼平面）");
+        modes.addView(normal);modes.addView(panorama);modes.addView(cinema);modes.addView(window);
+        modes.check(panoramaWindow?window.getId():vrCinema?cinema.getId():vrEnabled?panorama.getId():normal.getId());choices.addView(modes);
         TextView info=new TextView(this);choices.addView(info);
         CheckBox fish=new CheckBox(this);fish.setText("鱼眼模式（关闭为标准等距柱状投影）");fish.setChecked(vrFish);choices.addView(fish);
         CheckBox headset=new CheckBox(this);headset.setText("双眼观看（关闭为单屏预览）");headset.setChecked(vrHeadset);choices.addView(headset);
         CheckBox swap=new CheckBox(this);swap.setText("交换左右眼");swap.setChecked(vrSwap);choices.addView(swap);
         CheckBox tracking=new CheckBox(this);tracking.setText(vrVideo.hasTracking()?"陀螺仪转向":"此设备无旋转传感器，使用触摸转向");tracking.setChecked(vrTracking&&vrVideo.hasTracking());tracking.setEnabled(vrVideo.hasTracking());choices.addView(tracking);
         Runnable updateModeSettings=()->{
-            boolean vr180=panorama.isChecked();
+            boolean vr180=panorama.isChecked()||window.isChecked();
             fish.setEnabled(vr180);swap.setEnabled(vr180);
+            headset.setEnabled(!window.isChecked());tracking.setEnabled(!window.isChecked()&&vrVideo.hasTracking());
             info.setText(cinema.isChecked()?"隐藏播放控件后，看向银幕下边缘唤出进度条，在目标时间停留 1.5 秒跳转。遥控器可按住确认键再按方向键转向。"
-                :vr180?"180° 全景 · 左右 3D · 立体声音频\n遥控器可按住确认键再按方向键转向。":"戴手机 VR 眼镜观看普通视频时，可选择 VR 影院。");
+                :window.isChecked()?"以固定视角观看，点播放器上的「调整视角」可拖动取景。"
+                :vr180?"180° 全景 · 左右 3D。隐藏控件后，低头约 25° 唤出进度条，在目标时间停留 1.5 秒跳转。":"戴手机 VR 眼镜观看普通视频时，可选择 VR 影院。");
         };
         modes.setOnCheckedChangeListener((group,id)->updateModeSettings.run());updateModeSettings.run();
         CheckBox invertPitch=new CheckBox(this);invertPitch.setText("反转陀螺仪上下方向");invertPitch.setChecked(vrVideo.getTrackingInvertPitch());choices.addView(invertPitch);
@@ -1460,7 +1532,9 @@ public final class PlayerActivity extends Activity {
             getSharedPreferences("playback",0).edit().putFloat("vr_tracking_sensitivity",(sensitivity.getProgress()+25)/100f).putInt("vr_tracking_smoothing",smoothing.getProgress()).putBoolean("vr_tracking_invert_pitch",invertPitch.isChecked()).apply();
             vrVideo.setTrackingParameters((sensitivity.getProgress()+25)/100f,smoothing.getProgress(),invertPitch.isChecked());
             vrVideo.configure(vrFish,vrHeadset,vrSwap,vrTracking);vrVideo.setFov(fov.getProgress()+50);refreshVrToolbar();
-            setVrMode(!normal.isChecked(),cinema.isChecked());setVrImmersive(vrEnabled&&vrHeadset);
+            if(window.isChecked())switchViewingMode(ViewingMode.PANORAMA_WINDOW);
+            else setVrMode(!normal.isChecked(),cinema.isChecked());
+            setVrImmersive(vrEnabled&&vrHeadset);
             saveVrPreferences();
         }).setNegativeButton("取消",null));
     }
@@ -1469,7 +1543,7 @@ public final class PlayerActivity extends Activity {
         if(vrVideo==null)return;
         boolean before=vrVideo.getVisibility()==View.VISIBLE,after=usesGlVideo();
         if(before&&!after&&started)vrVideo.onPause();
-        vrVideo.setProjection(!vrEnabled,vrCinema);
+        vrVideo.setProjection(!vrEnabled&&!panoramaWindow,vrCinema,panoramaWindow);
         video.setVisibility(after?View.GONE:View.VISIBLE);vrVideo.setVisibility(after?View.VISIBLE:View.GONE);
         // Switching flat/VR can keep the same window size and the same GL surface.
         // Recompute viewport and chrome even when the measure specs are unchanged.
@@ -1502,7 +1576,7 @@ public final class PlayerActivity extends Activity {
         showDialog(new AlertDialog.Builder(this).setTitle("实时美颜").setView(scroll).setPositiveButton("应用",(dialog,which)->{
             try{
                 boolean before=usesGlVideo(),paused=player!=null&&!player.isPlaying();
-                boolean after=vrEnabled||enabled.isChecked()&&!beautyUnavailable;
+                boolean after=vrEnabled||panoramaWindow||enabled.isChecked()&&!beautyUnavailable;
                 if(before!=after)stopPlayback(false);
                 JSONObject value=new JSONObject().put("enabled",enabled.isChecked()).put("smoothing",smoothing.getProgress()).put("brighten",brighten.getProgress());
                 filePreferences.put("beauty",value);beauty=new BeautySettings(value);vrVideo.setBeauty(beauty);changedPreferences();updateRenderMode();
@@ -1716,8 +1790,10 @@ public final class PlayerActivity extends Activity {
         if(!automatic)Toast.makeText(this,direction<0?"已经是第一个视频":"已经是最后一个视频",Toast.LENGTH_SHORT).show();return false;
     }
     private void setNavigationPending(boolean value){
-        navigationPending=value;if(previousVideo!=null)previousVideo.setEnabled(!value&&!externalPlayback);if(nextVideo!=null)nextVideo.setEnabled(!value&&!externalPlayback);if(quickFiles!=null)quickFiles.setEnabled(!value&&!externalPlayback);
-        refreshCinemaGaze();
+        navigationPending=value;
+        if(viewingAction!=null)viewingAction.setEnabled(!value);
+        if(previousVideo!=null)previousVideo.setEnabled(!value&&!externalPlayback);if(nextVideo!=null)nextVideo.setEnabled(!value&&!externalPlayback);if(quickFiles!=null)quickFiles.setEnabled(!value&&!externalPlayback);
+        refreshGaze();
     }
     private void stepVideo(int direction){
         if(!requireLibrary("上下部切换"))return;
@@ -1757,12 +1833,12 @@ public final class PlayerActivity extends Activity {
     }
     @Override protected void onStart(){super.onStart();started=true;if(controller!=null)controller.active(true);if(usesGlVideo()&&vrVideo!=null)vrVideo.onResume();if(externalPlayback){if(externalSource!=null)startPlayback();else loadExternalSource();}else if(api!=null){if(file!=null)startPlayback();else load(desiredWork,desiredFile);}}
     @Override protected void onPause(){
-        cinemaForeground=false;refreshCinemaGaze();if(externalPlayback)externalResumed=false;cancelHoldSpeed();
+        playerForeground=false;refreshGaze();if(externalPlayback)externalResumed=false;cancelHoldSpeed();
         if(controller!=null){if(smallWindow())controller.clearHeld();else controller.active(false);}
         if(player!=null){if(!smallWindow())player.pause();tick(false,false);}
         super.onPause();
     }
-    @Override protected void onResume(){super.onResume();cinemaForeground=true;if(externalPlayback){externalResumed=true;if(externalPlayWhenResumed&&player!=null){externalPlayWhenResumed=false;beginDecoderPlayback();}}if(controller!=null)controller.active(true);if(root!=null&&!smallWindow()){setPlayerImmersive(immersive);showControls(true);}}
+    @Override protected void onResume(){super.onResume();playerForeground=true;if(externalPlayback){externalResumed=true;if(externalPlayWhenResumed&&player!=null){externalPlayWhenResumed=false;beginDecoderPlayback();}}if(controller!=null)controller.active(true);if(root!=null&&!smallWindow()){setPlayerImmersive(immersive);showControls(true);}}
     @Override protected void onStop(){if(filePicker!=null)filePicker.dismiss();pictureInPictureRequested=false;if(controller!=null)controller.active(false);flushPreferences();started=false;generation++;cancelFileLoad();if(externalPlayback){externalLoading=false;externalPlayWhenResumed=false;}setNavigationPending(false);stopPlayback(false);if(externalPlayback)closeExternalSource();if(usesGlVideo()&&vrVideo!=null)vrVideo.onPause();super.onStop();}
     @Override protected void onSaveInstanceState(Bundle state){if(externalPlayback)state.putLong("external_position",player==null?resumeMs:positionMs());super.onSaveInstanceState(state);}
     @Override protected void onDestroy(){if(filePicker!=null)filePicker.dismiss();cancelFileLoad();if(externalPlayback){generation++;externalLoading=false;if(player!=null)stopPlayback(false);}if(externalPlayback)closeExternalSource();if(controller!=null)controller.release();if(previewRequests!=null)previewRequests.close();if(backdrop!=null)backdrop.clear();handler.removeCallbacksAndMessages(null);network.shutdown();if(vrVideo!=null)vrVideo.release();super.onDestroy();}

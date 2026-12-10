@@ -25,7 +25,7 @@ import javax.microedition.khronos.opengles.GL10;
 
 /** Displays VLC's OES texture as flat video, VR180, or a flat screen inside VR. */
 public final class VrVideoView extends GLSurfaceView implements GLSurfaceView.Renderer, SensorEventListener {
-    public interface Listener { void ready(); void lost(); void failed(String reason); void tap(); void zoom(float fov); boolean gesture(android.view.View view,MotionEvent event); default void viewChanged(){} default void seekFromCinema(long position){} }
+    public interface Listener { void ready(); void lost(); void failed(String reason); void tap(); void zoom(float fov); boolean gesture(android.view.View view,MotionEvent event); default void viewChanged(){} default void seekFromGaze(long position){} }
     private final Listener listener;
     private final SensorManager sensors;
     private final Sensor rotation;
@@ -46,11 +46,12 @@ public final class VrVideoView extends GLSurfaceView implements GLSurfaceView.Re
     private volatile boolean fish=false, headset=false, swap=false, tracking=true;
     private volatile boolean flatVideo=false;
     private volatile boolean cinema=false;
+    private volatile boolean panoramaWindow;
+    private boolean windowAdjusting;
     private volatile float displayAspect=16f/9f;
     private volatile VrCinemaGaze.Layout cinemaLayout=VrCinemaGaze.Layout.forAspect(displayAspect);
     private final VrCinemaGaze cinemaGaze=new VrCinemaGaze();
     private final VrCinemaOverlay cinemaOverlay=new VrCinemaOverlay();
-    private static final VrCinemaOverlay.Frame CINEMA_AIMING=new VrCinemaOverlay.Frame(true,false,0,-1,0,0);
     private volatile VrCinemaOverlay.Frame cinemaFrame=VrCinemaOverlay.Frame.HIDDEN;
     private boolean cinemaGazeAllowed, cinemaTouch, cinemaPoseReady, cinemaRemoteAim, cinemaTickScheduled;
     private long cinemaPosition, cinemaDuration;
@@ -59,8 +60,25 @@ public final class VrVideoView extends GLSurfaceView implements GLSurfaceView.Re
     private final String beautyCore;
     public void setBeauty(BeautySettings value){beauty=value;requestRender();}
     public void setProjection(boolean flat,boolean theater){
-        if(flatVideo!=flat||cinema!=theater){resetCinemaGaze();cinemaPoseReady=false;cinemaRemoteAim=false;cinemaTouch=false;}
-        flatVideo=flat;cinema=theater;updateSensor();requestRender();
+        setProjection(flat,theater,false);
+    }
+    public void setProjection(boolean flat,boolean theater,boolean window){
+        if(flatVideo!=flat||cinema!=theater||panoramaWindow!=window){
+            resetCinemaGaze();cinemaPoseReady=false;cinemaRemoteAim=false;cinemaTouch=false;
+            windowAdjusting=false;
+        }
+        if(panoramaWindow!=window){
+            // Bake the direction actually on screen into the manual pose. A new tracking
+            // baseline on return makes any phone movement during ordinary viewing irrelevant.
+            yaw=VrProjection.wrap(yaw+sensorYaw);
+            pitch=VrProjection.clampPitch(pitch+sensorPitch);
+            sensorYaw=sensorPitch=0;
+            motion.reset();
+        }
+        flatVideo=flat;cinema=theater;panoramaWindow=window;updateSensor();requestRender();
+    }
+    public void setWindowAdjusting(boolean adjusting){
+        windowAdjusting=panoramaWindow&&adjusting;
     }
     public void setDisplayAspect(float value){
         if(Float.isFinite(value)&&value>0&&displayAspect!=value){
@@ -102,12 +120,12 @@ public final class VrVideoView extends GLSurfaceView implements GLSurfaceView.Re
         fish=fisheye; headset=stereoDisplay; swap=swapEyes; tracking=headTracking;
         updateSensor(); requestRender();
     }
-    void setCinemaGazeAllowed(boolean allowed){
+    void setGazeAllowed(boolean allowed){
         if(cinemaGazeAllowed==allowed)return;
         cinemaGazeAllowed=allowed;
         updateCinemaGaze();
     }
-    void setCinemaPlayback(long position,long duration){
+    void setGazePlayback(long position,long duration){
         boolean newlySeekable=cinemaDuration<=0&&duration>0;
         cinemaPosition=position;cinemaDuration=duration;
         if(duration<=0)resetCinemaGaze();
@@ -116,8 +134,9 @@ public final class VrVideoView extends GLSurfaceView implements GLSurfaceView.Re
     }
     private void updateCinemaFrame(){
         VrCinemaOverlay.Frame next=cinemaGaze.visible()
-            ?new VrCinemaOverlay.Frame(true,true,cinemaGaze.progress(),cinemaGaze.fraction(),cinemaPosition,cinemaDuration)
-            :CINEMA_AIMING;
+            ?new VrCinemaOverlay.Frame(cinemaGaze.reticleVisible(),true,cinemaGaze.progress(),cinemaGaze.fraction(),
+                cinemaPosition,cinemaDuration,cinemaGaze.anchorYaw(),cinemaGaze.anchorPitch())
+            :VrCinemaOverlay.Frame.HIDDEN;
         if(!next.equals(cinemaFrame)){cinemaFrame=next;requestRender();}
     }
     private void resetCinemaGaze(){
@@ -127,14 +146,15 @@ public final class VrVideoView extends GLSurfaceView implements GLSurfaceView.Re
     }
     private void updateCinemaGaze(){
         boolean canAim=cinemaRemoteAim||(tracking&&cinemaPoseReady);
-        if(!cinema||!resumed||!canAim||!cinemaGazeAllowed||cinemaTouch||cinemaDuration<=0){
+        if(flatVideo||panoramaWindow||!resumed||!canAim||!cinemaGazeAllowed||cinemaTouch||cinemaDuration<=0){
             resetCinemaGaze();
             return;
         }
-        long target=cinemaGaze.update(cinemaLayout,VrProjection.wrap(yaw+sensorYaw),VrProjection.clampPitch(pitch+sensorPitch),
+        VrCinemaGaze.Layout layout=cinema?cinemaLayout:VrCinemaGaze.Layout.PANORAMA;
+        long target=cinemaGaze.update(layout,VrProjection.wrap(yaw+sensorYaw),VrProjection.clampPitch(pitch+sensorPitch),
             SystemClock.uptimeMillis(),cinemaDuration);
         if(target>=0){
-            listener.seekFromCinema(target);
+            listener.seekFromGaze(target);
             cinemaPosition=target;
         }
         updateCinemaFrame();
@@ -147,13 +167,13 @@ public final class VrVideoView extends GLSurfaceView implements GLSurfaceView.Re
     public void setViewAngles(float horizontal,float vertical){yaw=VrProjection.wrap(horizontal);pitch=VrProjection.clampPitch(vertical);requestRender();}
     void panBy(float horizontal,float vertical){
         setViewAngles(yaw+horizontal,pitch+vertical);
-        if(cinema){cinemaRemoteAim=true;updateCinemaGaze();}
+        if(!flatVideo&&!panoramaWindow){cinemaRemoteAim=true;updateCinemaGaze();}
     }
     public void setTrackingParameters(float sensitivity,int smoothingMs,boolean invertPitch){motion.configure(sensitivity,smoothingMs,invertPitch);}
     public float getTrackingSensitivity(){return motion.sensitivity();}
     public int getTrackingSmoothing(){return motion.smoothingMs();}
     public boolean getTrackingInvertPitch(){return motion.inverted();}
-    public void recenter() { yaw=pitch=sensorYaw=sensorPitch=0;motion.reset();cinemaPoseReady=false;resetCinemaGaze();requestRender(); }
+    public void recenter() { yaw=pitch=sensorYaw=sensorPitch=0;motion.reset();cinemaPoseReady=cinemaRemoteAim=false;resetCinemaGaze();requestRender(); }
     public int[] setVideoSize(int w,int h) {
         if(w<=0||h<=0)return new int[]{videoWidth,videoHeight};
         double scale=Math.min(1.0,(double)maxTextureSize/Math.max(w,h));
@@ -163,10 +183,10 @@ public final class VrVideoView extends GLSurfaceView implements GLSurfaceView.Re
         return new int[]{targetWidth,targetHeight};
     }
     @Override public void onResume() { super.onResume();resumed=true;sensorYaw=sensorPitch=0;motion.reset();cinemaPoseReady=false;updateSensor(); }
-    @Override public void onPause() { resumed=false;resetCinemaGaze();sensors.unregisterListener(this);super.onPause(); }
+    @Override public void onPause() { resumed=false;cinemaRemoteAim=false;resetCinemaGaze();sensors.unregisterListener(this);super.onPause(); }
     private void updateSensor() {
         sensors.unregisterListener(this);
-        if(resumed && tracking && !flatVideo && rotation!=null)sensors.registerListener(this,rotation,SensorManager.SENSOR_DELAY_GAME);
+        if(resumed && tracking && !flatVideo && !panoramaWindow && rotation!=null)sensors.registerListener(this,rotation,SensorManager.SENSOR_DELAY_GAME);
         if(!tracking)sensorYaw=sensorPitch=0;
     }
     @Override public void surfaceDestroyed(SurfaceHolder holder) {
@@ -217,14 +237,17 @@ public final class VrVideoView extends GLSurfaceView implements GLSurfaceView.Re
         GLES20.glUniform1i(uniform("flatVideo"),flat?1:0);
         GLES20.glUniform1i(uniform("cinema"),theater?1:0);
         GLES20.glUniform1i(uniform("cinemaHud"),1);
-        if(theater){
-            VrCinemaGaze.Layout layout=cinemaLayout;
-            VrCinemaOverlay.Frame hud=cinemaFrame;
+        VrCinemaOverlay.Frame hud=flat||panoramaWindow?VrCinemaOverlay.Frame.HIDDEN:cinemaFrame;
+        GLES20.glUniform1i(uniform("cinemaTimeline"),hud.visible()?1:0);
+        if(theater||hud.visible()){
+            VrCinemaGaze.Layout layout=theater?cinemaLayout:VrCinemaGaze.Layout.PANORAMA;
             GLES20.glUniform4f(uniform("cinemaLayout"),layout.halfWidth(),layout.halfHeight(),layout.trackHalfWidth(),layout.trackY());
-            GLES20.glUniform1i(uniform("cinemaReticle"),hud.active()?1:0);
-            GLES20.glUniform1i(uniform("cinemaTimeline"),hud.visible()?1:0);
+        }
+        if(hud.visible()){
+            GLES20.glUniform2f(uniform("hudAnchor"),(float)Math.toRadians(hud.anchorYaw()),(float)Math.toRadians(hud.anchorPitch()));
+            GLES20.glUniform1i(uniform("cinemaReticle"),hud.reticle()?1:0);
             GLES20.glUniform1f(uniform("cinemaDwell"),hud.dwell());
-            if(hud.visible())cinemaOverlay.bind(hud,layout.trackHalfWidth());
+            cinemaOverlay.bind(hud,theater?cinemaLayout.trackHalfWidth():VrCinemaGaze.Layout.PANORAMA.trackHalfWidth());
         }
         GLES20.glUniform1f(uniform("videoAspect"),displayAspect);
         BeautySettings filter=beauty;
@@ -233,7 +256,7 @@ public final class VrVideoView extends GLSurfaceView implements GLSurfaceView.Re
         GLES20.glUniform2f(uniform("texel"),1f/Math.max(1,videoWidth/2),.5f/Math.max(1,videoHeight));
         int attr=GLES20.glGetAttribLocation(program,"position");GLES20.glEnableVertexAttribArray(attr);vertices.position(0);
         GLES20.glVertexAttribPointer(attr,2,GLES20.GL_FLOAT,false,0,vertices);
-        int eyes=!flat&&headset?2:1;
+        int eyes=viewportCount();
         for(int eye=0;eye<eyes;eye++) {
             int left=eye*width/eyes,right=(eye+1)*width/eyes;
             GLES20.glViewport(left,0,right-left,height);
@@ -245,14 +268,16 @@ public final class VrVideoView extends GLSurfaceView implements GLSurfaceView.Re
         }
         GLES20.glDisableVertexAttribArray(attr);
     }
+    int viewportCount(){return !flatVideo&&!panoramaWindow&&headset?2:1;}
     @Override public boolean onTouchEvent(MotionEvent event) {
-        if(cinema){
+        if(!flatVideo&&!panoramaWindow){
             int action=event.getActionMasked();
             if(action==MotionEvent.ACTION_DOWN){cinemaTouch=true;resetCinemaGaze();}
             else if(action==MotionEvent.ACTION_UP||action==MotionEvent.ACTION_CANCEL)cinemaTouch=false;
         }
+        if(panoramaWindow&&!windowAdjusting)return listener.gesture(this,event);
         scaleGesture.onTouchEvent(event);
-        if(flatVideo||swipeSeeking)return listener.gesture(this,event);
+        if(flatVideo||(!panoramaWindow&&swipeSeeking))return listener.gesture(this,event);
         if(event.getActionMasked()==MotionEvent.ACTION_DOWN){
             downX=touchX=event.getX();downY=touchY=event.getY();moved=false;return true;
         }
@@ -273,10 +298,10 @@ public final class VrVideoView extends GLSurfaceView implements GLSurfaceView.Re
     }
     @Override public boolean performClick(){super.performClick();listener.tap();return true;}
     @Override public void onSensorChanged(SensorEvent event) {
-        if(!tracking||!resumed)return;
+        if(!tracking||!resumed||flatVideo||panoramaWindow)return;
         SensorManager.getRotationMatrixFromVector(rotationMatrix,event.values);
         motion.update(rotationMatrix,event.timestamp);sensorYaw=motion.yaw();sensorPitch=motion.pitch();
-        if(cinema){cinemaPoseReady=true;updateCinemaGaze();}
+        cinemaPoseReady=true;updateCinemaGaze();
         requestRender();
     }
     @Override public void onAccuracyChanged(Sensor sensor,int accuracy) {}

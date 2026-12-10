@@ -111,6 +111,32 @@ public class ExternalPlayerUiTest {
             assertEquals(View.GONE,projection.getVisibility());
         }
     }
+
+    @Test public void externalVideoCanEnterAndExitStereoCinemaFromThePlayerToolbar() throws Exception {
+        Bundle state = new Bundle();
+        state.putLong("external_position", 37000L);
+        try (ActivityController<PlayerActivity> lifecycle = Robolectric.buildActivity(PlayerActivity.class, view()).create(state)) {
+            PlayerActivity activity = lifecycle.get();
+            View root = activity.findViewById(android.R.id.content);
+            VrVideoView video = (VrVideoView) get(activity, "vrVideo");
+            View mode = root.findViewWithTag("playerVrViewingMode");
+            assertNotNull(mode);
+            assertEquals("VR 影院", mode.getContentDescription());
+            assertTrue(mode.performClick());
+            assertEquals("退出影院", mode.getContentDescription());
+            assertEquals(View.VISIBLE, video.getVisibility());
+            assertEquals(2, video.viewportCount());
+            assertEquals(true, get(activity, "vrCinema"));
+
+            video.performClick();
+            assertTrue(mode.performClick());
+            assertEquals("VR 影院", mode.getContentDescription());
+            assertEquals(View.GONE, video.getVisibility());
+            Bundle saved = new Bundle();
+            activity.onSaveInstanceState(saved);
+            assertEquals(37000L, saved.getLong("external_position"));
+        }
+    }
     @Test public void externalChangesStayInMemoryAndNeverPostLibraryRecordsOrConsumeTheQueue()throws Exception{
         try(MockWebServer server=new MockWebServer();ActivityController<PlayerActivity> lifecycle=Robolectric.buildActivity(PlayerActivity.class,view()).create()){
             server.start();PlayerActivity activity=lifecycle.get();waitFor(()->{try{return get(activity,"externalSource")!=null;}catch(Exception ignored){return false;}});

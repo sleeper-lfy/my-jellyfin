@@ -31,10 +31,8 @@ final class ControllerChords {
 
     boolean key(Key key,KeyEvent event,boolean vr,Consumer<KeyEvent> single){
         if(event.getAction()==KeyEvent.ACTION_UP){
-            Press released=pressed.remove(key);
+            Press released=release(key);
             if(released==null)return false;
-            if(released.repeat!=null)released.repeat.stop();
-            for(Press press:pressed.values())if(press.repeat!=null&&press.repeat.first.equals(key))press.repeat.stop();
             if(released.down!=null&&!released.used&&!event.isCanceled()){
                 single.accept(released.down);
                 single.accept(event);
@@ -51,6 +49,26 @@ final class ControllerChords {
         boolean prefix=bindings.isChordPrefix(key.descriptor,key.code,vr);
         if(event.getRepeatCount()>0)return prefix;
 
+        if(matchSecond(key,vr))return true;
+        if(prefix)pressed.put(key,new Press(new KeyEvent(event),null,false));
+        return prefix;
+    }
+
+    boolean direction(Key key,boolean down,boolean vr){
+        if(!down)return release(key)!=null;
+        return pressed.containsKey(key)||matchSecond(key,vr);
+    }
+
+    private Press release(Key key){
+        Press released=pressed.remove(key);
+        if(released!=null){
+            if(released.repeat!=null)released.repeat.stop();
+            for(Press press:pressed.values())if(press.repeat!=null&&press.repeat.first.equals(key))press.repeat.stop();
+        }
+        return released;
+    }
+
+    private boolean matchSecond(Key key,boolean vr){
         Key first=null;
         ControllerBindings.Action action=null;
         // If several modifiers are held, the most recently pressed matching one wins.
@@ -69,8 +87,7 @@ final class ControllerChords {
             if(repeat!=null&&!repeat.stopped)handler.postDelayed(repeat,action.pans()?240:450);
             return true;
         }
-        if(prefix)pressed.put(key,new Press(new KeyEvent(event),null,false));
-        return prefix;
+        return false;
     }
 
     void suppressCaptured(Key first,Key second){

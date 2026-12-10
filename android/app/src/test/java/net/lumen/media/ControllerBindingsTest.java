@@ -28,6 +28,18 @@ public class ControllerBindingsTest {
         assertNull(ControllerBindings.parse("future action"));
         bindings.clear();assertEquals(TOGGLE,bindings.resolve("pad-a",85));
     }
+    @Test public void hatInheritsExistingSingleMappingAndCanBeBoundSeparately(){
+        ControllerBindings bindings=new ControllerBindings();
+        bindings.put("pad",ControllerBindings.STICK_LEFT,PAUSE);
+        assertEquals(PAUSE,bindings.resolve("pad",ControllerBindings.HAT_LEFT));
+        bindings.put("pad",ControllerBindings.HAT_LEFT,RECENTER);
+        assertEquals(RECENTER,bindings.resolve("pad",ControllerBindings.HAT_LEFT));
+        assertEquals(PAUSE,bindings.resolve("pad",ControllerBindings.STICK_LEFT));
+        ControllerBindings.Chord chord=new ControllerBindings.Chord(96,ControllerBindings.HAT_DOWN);
+        assertEquals(chord,ControllerBindings.Chord.parse(chord.preferenceSuffix()));
+        assertNull(ControllerBindings.Chord.parse("96+0"));
+        assertNull(ControllerBindings.Chord.parse("96+-1000"));
+    }
     @Test public void joystickHysteresisReleasesBeforeSwitchingAndIgnoresDrift(){
         assertEquals(0,ControllerBindings.direction(.2f,0));
         assertEquals(1,ControllerBindings.direction(.8f,0));

@@ -29,13 +29,22 @@ public final class ControllerBindings {
             if(separator<0)return null;
             try{
                 int first=Integer.parseInt(value.substring(0,separator)),second=Integer.parseInt(value.substring(separator+1));
-                return first>0&&second>0&&first!=second?new Chord(first,second):null;
+                return first>0&&second!=0&&second>=HAT_DOWN&&first!=second?new Chord(first,second):null;
             }catch(NumberFormatException ignored){return null;}
         }
         String preferenceSuffix(){return first+"+"+second;}
     }
     // Key codes follow android.view.KeyEvent; negative codes represent joystick directions/triggers.
     public static final int STICK_LEFT=-1,STICK_RIGHT=-2,STICK_UP=-3,STICK_DOWN=-4,TRIGGER_LEFT=-5,TRIGGER_RIGHT=-6,RIGHT_LEFT=-7,RIGHT_RIGHT=-8,RIGHT_UP=-9,RIGHT_DOWN=-10;
+    public static final int HAT_LEFT=-11,HAT_RIGHT=-12,HAT_UP=-13,HAT_DOWN=-14;
+    private static int legacyAxis(int code){
+        // Previously the direction hat and the left stick shared their single-input bindings.
+        return switch(code){
+            case HAT_LEFT->STICK_LEFT;case HAT_RIGHT->STICK_RIGHT;
+            case HAT_UP->STICK_UP;case HAT_DOWN->STICK_DOWN;
+            default->code;
+        };
+    }
     private final Map<Integer,Action> defaults=new HashMap<>();
     private final Map<String,Map<Integer,Action>> overrides=new HashMap<>();
     private final Map<String,Map<Chord,Action>> chords=new HashMap<>();
@@ -51,15 +60,20 @@ public final class ControllerBindings {
     public void put(String device,int key,Action action){overrides.computeIfAbsent(device,k->new HashMap<>()).put(key,action);}
     Action custom(String device,int key,boolean vr){
         Map<Integer,Action> own=overrides.get(device),global=overrides.get("");
-        Action action=own==null?null:own.get(key);
+        Action action=singleMapping(own,key);
         if(usable(action,vr))return action;
-        action=global==null?null:global.get(key);
+        action=singleMapping(global,key);
         return usable(action,vr)?action:null;
+    }
+    private static Action singleMapping(Map<Integer,Action> mappings,int code){
+        if(mappings==null)return null;
+        Action action=mappings.get(code);
+        return action!=null?action:mappings.get(legacyAxis(code));
     }
     public Action resolve(String device,int key){return resolve(device,key,true);}
     Action resolve(String device,int key,boolean vr){
         Action action=custom(device,key,vr);
-        return action!=null?action:defaults.get(key);
+        return action!=null?action:defaults.get(legacyAxis(key));
     }
     private static boolean usable(Action action,boolean vr){return action!=null&&(vr||!action.pans());}
     void put(String device,Chord chord,Action action){chords.computeIfAbsent(device,k->new HashMap<>()).put(chord,action);}
@@ -77,7 +91,13 @@ public final class ControllerBindings {
         if(usable(action,vr))return action;
         if(global!=null&&usable(global.get(chord),vr))return global.get(chord);
         if(!vr||!defaultVrPrefix(chord.first))return null;
-        return switch(chord.second){case 21->Action.PAN_LEFT;case 22->Action.PAN_RIGHT;case 19->Action.PAN_UP;case 20->Action.PAN_DOWN;default->null;};
+        return switch(chord.second){
+            case 21,STICK_LEFT,RIGHT_LEFT,HAT_LEFT->Action.PAN_LEFT;
+            case 22,STICK_RIGHT,RIGHT_RIGHT,HAT_RIGHT->Action.PAN_RIGHT;
+            case 19,STICK_UP,RIGHT_UP,HAT_UP->Action.PAN_UP;
+            case 20,STICK_DOWN,RIGHT_DOWN,HAT_DOWN->Action.PAN_DOWN;
+            default->null;
+        };
     }
     private static boolean defaultVrPrefix(int key){return key==23||key==66||key==96;}
     public void clear(){overrides.clear();chords.clear();}

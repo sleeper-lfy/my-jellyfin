@@ -8,6 +8,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
 import android.widget.Button;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import org.json.JSONObject;
@@ -94,6 +95,30 @@ public class PlayerResponsiveLayoutTest {
                 for(int i=0;i<row.getChildCount();i++){View button=row.getChildAt(i);assertEquals(56,button.getHeight());assertTrue(button.getWidth()>=48);assertNotNull(button.getContentDescription());}
                 assertTrue(((View)field(activity,"seek")).getHeight()>=48);assertTrue(((View)field(activity,"volume")).getHeight()>=48);
             }
+        }
+    }
+
+    @Test public void cinemaEntryHasAFullTouchTargetOnThePlayerInBothOrientations() throws Exception {
+        try (ActivityController<PlayerActivity> lifecycle = Robolectric.buildActivity(PlayerActivity.class).create()) {
+            PlayerActivity activity = lifecycle.get();
+            Method build = PlayerActivity.class.getDeclaredMethod("buildPlayerUi", android.content.SharedPreferences.class);
+            build.setAccessible(true);
+            build.invoke(activity, activity.getSharedPreferences("playback", 0));
+            FrameLayout root = (FrameLayout) field(activity, "root");
+            View mode = root.findViewWithTag("playerVrViewingMode");
+            assertNotNull(mode);
+            for (int[] size : new int[][] {{320, 640}, {800, 360}}) {
+                layout(root, size[0], size[1]);
+                assertTrue(visible(mode));
+                assertTrue(mode.isClickable());
+                assertTrue(mode.getWidth() >= 48);
+                assertTrue(mode.getHeight() >= 48);
+                android.graphics.Rect bounds = new android.graphics.Rect(0, 0, mode.getWidth(), mode.getHeight());
+                root.offsetDescendantRectToMyCoords(mode, bounds);
+                assertTrue(new android.graphics.Rect(0, 0, size[0], size[1]).contains(bounds));
+            }
+            root.findViewWithTag("videoGestures").performClick();
+            assertFalse(visible(mode));
         }
     }
 }

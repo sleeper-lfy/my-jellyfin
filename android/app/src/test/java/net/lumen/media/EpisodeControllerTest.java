@@ -125,6 +125,48 @@ public class EpisodeControllerTest {
             call(activity,"performAction",new Class<?>[]{ControllerBindings.Action.class},ControllerBindings.Action.NEXT_EPISODE);waitFile(activity,302);assertTrue((boolean)read(activity,"vrEnabled"));
         }
     }
+    @Test public void libraryVrFilmOpensInPanoramaAndCanSwitchToAdjustableOrdinaryViewing() throws Exception {
+        JSONObject work = vrWork(30, 301);
+        work.getJSONArray("files").getJSONObject(0).put("duration", 120).put("position", 42);
+        try (MockWebServer server = new MockWebServer();
+             ActivityController<PlayerActivity> lifecycle = Robolectric.buildActivity(PlayerActivity.class).create()) {
+            server.enqueue(new MockResponse().setBody(work.toString()));
+            server.enqueue(new MockResponse().setBody("{\"items\":[]}"));
+            server.enqueue(new MockResponse().setBody("{\"vr\":{\"headset\":true,\"fish\":true}}"));
+            server.start();
+            PlayerActivity activity = lifecycle.get();
+            call(activity, "buildPlayerUi", new Class<?>[]{android.content.SharedPreferences.class}, activity.getSharedPreferences("playback", 0));
+            write(activity, "api", new Api(new Connection(server.url("/").toString(), "abcdefghijklmnopqrstuvwxyz123456")));
+            call(activity, "load", new Class<?>[]{long.class, long.class}, 30L, 301L);
+            waitFile(activity, 301);
+
+            android.view.View root = activity.findViewById(android.R.id.content);
+            android.view.View mode = root.findViewWithTag("playerVrViewingMode");
+            android.view.View adjust = root.findViewWithTag("playerVrAdjustView");
+            VrVideoView video = (VrVideoView) read(activity, "vrVideo");
+            assertEquals("普通观看", mode.getContentDescription());
+            assertEquals(2, video.viewportCount());
+            video.setViewAngles(27f, -8f);
+            assertTrue(mode.performClick());
+            assertEquals("VR 观看", mode.getContentDescription());
+            assertEquals(android.view.View.VISIBLE, video.getVisibility());
+            assertEquals(1, video.viewportCount());
+            assertEquals(27f, video.getViewYaw(), .001f);
+            assertEquals(-8f, video.getViewPitch(), .001f);
+            assertEquals(android.view.View.VISIBLE, adjust.getVisibility());
+            assertTrue(adjust.performClick());
+            assertTrue((boolean) read(video, "windowAdjusting"));
+            assertTrue(adjust.performClick());
+            assertFalse((boolean) read(video, "windowAdjusting"));
+
+            assertTrue(mode.performClick());
+            assertEquals("普通观看", mode.getContentDescription());
+            assertEquals(2, video.viewportCount());
+            assertEquals(27f, video.getViewYaw(), .001f);
+            assertEquals(-8f, video.getViewPitch(), .001f);
+            assertEquals(42000L, read(activity, "resumeMs"));
+        }
+    }
     @Test public void randomVrQueueSupportsPreviousAndNextAndDoesNotWrap()throws Exception{
         JSONObject first=vrWork(30,301),second=vrWork(20,201);
         try(MockWebServer server=new MockWebServer();ActivityController<PlayerActivity> lifecycle=Robolectric.buildActivity(PlayerActivity.class).create()){
