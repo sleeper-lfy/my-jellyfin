@@ -21,6 +21,7 @@ final class CompactRemote {
     }
     int mode(){return prefs.getInt("mode",0);}
     int button(int index){return prefs.getInt("button"+index,index==0?KeyEvent.KEYCODE_DPAD_CENTER:KeyEvent.KEYCODE_BUTTON_B);}
+    void stopHold(){handler.removeCallbacks(hold);}
     void reset(){
         handler.removeCallbacks(click);handler.removeCallbacks(hold);
         held=pending=-1;fired=twice=false;

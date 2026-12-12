@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 from collections import Counter
 
 VIDEO_EXTENSIONS = {'.mp4', '.mkv', '.avi', '.mov', '.wmv', '.m4v', '.webm', '.mpg', '.mpeg', '.ts', '.m2ts', '.flv', '.rm', '.rmvb', '.asf', '.vob', '.ogv', '.mts', '.3gp', '.3g2', '.divx', '.f4v', '.m2v', '.m2t'}
-MOVE_STAGING_PREFIXES = ('.lumen-copy-', '.lumen-original-')
+MOVE_STAGING_PREFIXES = ('.lumen-copy-', '.lumen-original-', '.lumen-mobile-4k')
 SIDECARS = {'.srt', '.ass', '.ssa', '.vtt', '.sub', '.idx', '.nfo', '.jpg', '.png'}
 
 

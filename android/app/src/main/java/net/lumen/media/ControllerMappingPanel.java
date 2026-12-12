@@ -71,6 +71,9 @@ final class ControllerMappingPanel {
             chord.setContentDescription(action.label+" · 组合键");
             line.addView(single);
             line.addView(chord);
+            Button twice=button("双击",()->controller.captureDouble(action));
+            twice.setContentDescription(action.label+" · 摇杆双击");
+            line.addView(twice);
             body(page).addView(line);
         }
         preset = button("",controller::presets);

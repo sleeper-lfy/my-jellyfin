@@ -40,6 +40,8 @@ final class PlayerController {
     private final MediaSession session;
     private final MediaSession.Callback transport;
     private final Handler handler=new Handler(Looper.getMainLooper());
+    private final StickDoubleTap doubleTap=new StickDoubleTap(handler);
+    private boolean captureDouble;
     private final ControllerChords chords;
     private final InputManager inputs;
     private final InputManager.InputDeviceListener deviceListener=new InputManager.InputDeviceListener(){
@@ -57,7 +59,7 @@ final class PlayerController {
     private AlertDialog captureDialog;
     private ControllerBindings.Action capture;
     private TextView captureInfo;
-    private boolean captureCombination;
+    private boolean captureCombination, firstReleased;
     private ControllerChords.Key captureFirst;
     private String title="";
     private long metadataDuration=-1;
@@ -94,7 +96,7 @@ final class PlayerController {
         };
         session.setCallback(transport,handler);
     }
-    void clearHeld(){compact.reset();chords.clear();held.clear();directions.clear();repeats.clear();handler.removeCallbacks(repeatMotion);}
+    void clearHeld(){doubleTap.clear();compact.reset();chords.clear();held.clear();directions.clear();repeats.clear();handler.removeCallbacks(repeatMotion);}
     void active(boolean value){
         active=value;session.setActive(value);
         if(!value)clearHeld();
@@ -128,12 +130,25 @@ final class PlayerController {
         if(!active)return shortcut.test(event);
         if(captureDialog!=null)return captureKey(event);
         if(panel!=null)return true;
-        if(host.vrActive()&&compact.handle(event))return true;
-        return chords.key(rawKey(event),event,host.vrActive(),key->singleKey(key,shortcut))||singleKey(event,shortcut);
+        boolean vr=host.vrActive();
+        if(chords.key(rawKey(event),event,vr,key->singleKey(key,shortcut),vr?compact:null))return true;
+        return (vr&&compact.handle(event))||singleKey(event,shortcut);
     }
     private boolean singleKey(KeyEvent event,Predicate<KeyEvent> shortcut){
         int code=event.getKeyCode();String device=device(event);
         boolean vr=host.vrActive();
+        if(StickDoubleTap.supported(code)){
+            ControllerBindings.Action twice=bindings.custom(device,StickDoubleTap.virtual(code),vr);
+            if(twice!=null){
+                ControllerChords.Key key=rawKey(event);
+                if(event.getAction()==KeyEvent.ACTION_UP)doubleTap.up(key,event.isCanceled());
+                else if(event.getAction()==KeyEvent.ACTION_DOWN&&event.getRepeatCount()==0){
+                    ControllerBindings.Action single=bindings.resolve(device,code,vr);
+                    doubleTap.down(key,held->{if(single!=null)host.action(single);},()->host.action(twice));
+                }
+                return true;
+            }
+        }
         ControllerBindings.Action action=bindings.custom(device,code,vr);
         if(action==null){
             if(shortcut.test(event))return true;
@@ -192,8 +207,9 @@ final class PlayerController {
         if(before!=0){
             int previousCode=before<0?negative:positive;
             ControllerChords.Key previous=new ControllerChords.Key(deviceId,device,previousCode);
-            if(learning&&previous.equals(captureFirst))resetCaptureFirst();
+            if(learning&&previous.equals(captureFirst))firstReleased=true;
             chords.direction(previous,false,host.vrActive());
+            doubleTap.up(previous,false);
             held.remove(identity);
         }
         if(after==0)return true;
@@ -203,8 +219,7 @@ final class PlayerController {
         if(learning){
             if(captureDialog!=null){
                 if(captureCombination){
-                    if(captureFirst==null&&ControllerBindings.trigger(code))beginChord(key);
-                    else if(captureFirst==null)captureInfo.setText("已识别「"+keyName(code)+"」。请先松开摇杆，按住按钮或扳机，再推动摇杆。");
+                    if(captureFirst==null)beginChord(key);
                     else captureSecond(key);
                 }
                 else assign(device,code);
@@ -213,7 +228,20 @@ final class PlayerController {
         }
         if(chords.direction(key,true,host.vrActive()))return true;
         ControllerBindings.Action action=bindings.resolve(device,code,host.vrActive());
+        ControllerBindings.Action twice=StickDoubleTap.supported(code)
+            ?bindings.custom(device,StickDoubleTap.virtual(code),host.vrActive()):null;
+        if(twice!=null){
+            doubleTap.down(key,stillHeld->{
+                if(action==null)return;
+                if(stillHeld)startAxis(identity,action);
+                else host.action(action);
+            },()->host.action(twice));
+            return true;
+        }
         if(action==null)return false;
+        return startAxis(identity,action);
+    }
+    private boolean startAxis(String identity,ControllerBindings.Action action){
         host.action(action);held.put(identity,action);
         handler.removeCallbacks(repeatMotion);handler.postDelayed(repeatMotion,450);
         return true;
@@ -221,6 +249,7 @@ final class PlayerController {
     private ControllerMappingPanel panel;
     private void loadMappings(){
         bindings.clear();
+        chords.resetEarlyRelease();
         for(Map.Entry<String,?> entry:preferences.getAll().entrySet()){
             int separator=entry.getKey().lastIndexOf(':');
             if(separator<0)continue;
@@ -228,7 +257,11 @@ final class PlayerController {
             if(action==null)continue;
             String device=entry.getKey().substring(0,separator),key=entry.getKey().substring(separator+1);
             ControllerBindings.Chord chord=ControllerBindings.Chord.parse(key);
-            if(chord!=null)bindings.put(device,chord,action);
+            if(chord!=null){
+                bindings.put(device,chord,action);
+                String prefix=remotePrefs.getString("early:"+entry.getKey(),null);
+                if(prefix!=null)chords.allowEarlyRelease(prefix);
+            }
             else try{bindings.put(device,Integer.parseInt(key),action);}catch(NumberFormatException ignored){}
         }
     }
@@ -251,13 +284,14 @@ final class PlayerController {
     }
     void removeBinding(String key){
         preferences.edit().remove(key).apply();
+        remotePrefs.edit().remove("early:"+key).apply();
         loadMappings();
         refreshPanel();
     }
     void resetMappings(){
         new AlertDialog.Builder(activity).setMessage("清除所有自定义按键，恢复默认映射？")
             .setPositiveButton("恢复",(d,w)->{
-                bindings.clear();preferences.edit().clear().apply();remotePrefs.edit().clear().apply();
+                chords.resetEarlyRelease();bindings.clear();preferences.edit().clear().apply();remotePrefs.edit().clear().apply();
                 reloadTuning();refreshPanel();
             }).setNegativeButton("取消",null).show();
     }
@@ -340,6 +374,12 @@ final class PlayerController {
         dialog.setTitle("手柄输入诊断");dialog.setView(info);
         dialog.setButton(AlertDialog.BUTTON_NEGATIVE,"关闭",(d,w)->{});dialog.show();
     }
+    void captureDouble(ControllerBindings.Action action){
+        capture(action,false);
+        captureDouble=true;
+        captureDialog.setTitle("双击 · "+action.label);
+        captureInfo.setText("推动一次摇杆或按一次 L3 / R3 即可绑定。播放时在 300 毫秒内同向连推两次（中间回中）或连按两次。");
+    }
     void capture(ControllerBindings.Action action){capture(action,false);}
     void capture(ControllerBindings.Action action,boolean combination){
         clearHeld();capture=action;captureCombination=combination;
@@ -353,12 +393,16 @@ final class PlayerController {
         captureDialog.setTitle("绑定 "+action.label);captureDialog.setView(captureInfo);
         captureDialog.setButton(AlertDialog.BUTTON_NEGATIVE,"取消",(d,w)->{});
         captureDialog.setOnDismissListener(d->{if(captureDialog==d){clearCapture();clearHeld();}});
+        if(combination)captureDialog.setButton(AlertDialog.BUTTON_NEUTRAL,"重新录入",(d,w)->{});
         captureDialog.show();
+        if(combination)captureDialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v->{
+            clearHeld();resetCaptureFirst();
+        });
     }
     private void resetCaptureFirst(){
-        captureFirst=null;
+        captureFirst=null;firstReleased=false;
         captureInfo.setText(captureCombination
-            ?"按住按钮或扳机，再按另一键或推动摇杆、方向帽。松开第一个按钮可重新选择。"
+            ?"按键和摇杆方向可按任意顺序录入。第一项松开后仍会保留，也可以录入两个按键。"
             :"按下要绑定的按键，或推动摇杆、按下扳机。HID 按设备保存，耳机媒体键使用通用映射。\n\n返回、主页和电源键由系统保留。");
     }
     private boolean captureKey(KeyEvent event){
@@ -370,7 +414,7 @@ final class PlayerController {
             return true;
         }
         ControllerChords.Key key=rawKey(event);
-        if(event.getAction()==KeyEvent.ACTION_UP&&key.equals(captureFirst))resetCaptureFirst();
+        if(event.getAction()==KeyEvent.ACTION_UP&&key.equals(captureFirst))firstReleased=true;
         if(event.getAction()!=KeyEvent.ACTION_DOWN||event.getRepeatCount()!=0)return true;
         if(captureFirst==null){
             beginChord(key);
@@ -379,11 +423,19 @@ final class PlayerController {
     }
     private void beginChord(ControllerChords.Key key){
         captureFirst=key;
-        captureInfo.setText("已识别「"+keyName(key.code())+"」。继续按住，再按另一个按钮或推动摇杆、方向帽。");
+        firstReleased=false;
+        captureInfo.setText("已记住「"+keyName(key.code())+"」"+(stick(key)
+            ?"。请按下要组合的按钮或扳机。":"。请推动摇杆或按另一个按钮。"));
     }
-    private void captureSecond(ControllerChords.Key key){
-        ControllerChords.Key first=captureFirst;
-        if(first==null||key.code()==first.code())return;
+    private static boolean stick(ControllerChords.Key key){
+        return key.code()<0&&!ControllerBindings.trigger(key.code());
+    }
+    private void captureSecond(ControllerChords.Key incoming){
+        if(captureFirst==null||incoming.code()==captureFirst.code())return;
+        boolean reverse=stick(captureFirst);
+        if(reverse&&stick(incoming))return;
+        ControllerChords.Key first=reverse?incoming:captureFirst;
+        ControllerChords.Key key=reverse?captureFirst:incoming;
         boolean split=!key.sameDevice(first);
         if(split&&(key.code()>0||first.descriptor().isEmpty()||key.descriptor().isEmpty())){
             captureInfo.setText("已识别「"+keyName(first.code())+"」和「"+keyName(key.code())+"」，但无法匹配设备。请检查手柄模式后重试。");
@@ -392,13 +444,23 @@ final class PlayerController {
         ControllerBindings.Chord chord=new ControllerBindings.Chord(first.code(),key.code());
         String device=split?ControllerBindings.pairScope(first.descriptor(),key.descriptor()):key.descriptor();
         ControllerBindings.Action action=capture,previous=split?bindings.pairedChord(device,chord,true):bindings.resolveChord(device,chord,true);
+        boolean earlyRelease=!reverse&&firstReleased&&first.code()>0&&stick(key);
         saveBinding(device,chord.preferenceSuffix(),keyName(first.code())+" + "+keyName(key.code()),previous,()->{
             if(!ControllerBindings.vrShortcut(action))bindings.removeTimeline(device,chord);
             bindings.put(device,chord,action);
+            String scope=ControllerBindings.vrShortcut(action)?ControllerBindings.timelineDevice(device):device;
+            String flag="early:"+scope+":"+chord.preferenceSuffix();
+            if(earlyRelease)remotePrefs.edit().putString(flag,first.descriptor()+":"+first.code()).apply();
+            else remotePrefs.edit().remove(flag).apply();
         });
         chords.suppressCaptured(first,key);
     }
-    private void assign(String device,int code){
+    private void assign(String device,int raw){
+        if(captureDouble&&!StickDoubleTap.supported(raw)){
+            captureInfo.setText("请推动摇杆或按下 L3 / R3。");
+            return;
+        }
+        int code=captureDouble?StickDoubleTap.virtual(raw):raw;
         if(captureDialog==null||capture==null)return;
         ControllerBindings.Action action=capture,previous=bindings.resolve(device,code,true);
         saveBinding(device,Integer.toString(code),keyName(code),previous,()->{
@@ -415,6 +477,7 @@ final class PlayerController {
             SharedPreferences.Editor editor=preferences.edit();
             if(!timeline)editor.remove(timelineKey);
             editor.putString(timeline?timelineKey:baseKey,action.name()).apply();
+            loadMappings();
             refreshPanel();
             Toast.makeText(activity,"已绑定 "+name+" → "+action.label,Toast.LENGTH_SHORT).show();
         };
@@ -426,8 +489,12 @@ final class PlayerController {
                 .setPositiveButton("更改",(d,w)->save.run()).setNegativeButton("取消",null).show();
         }else save.run();
     }
-    private void clearCapture(){capture=null;captureDialog=null;captureFirst=null;captureInfo=null;}
+    private void clearCapture(){captureDouble=false;capture=null;captureDialog=null;captureFirst=null;captureInfo=null;}
     private static String keyName(int code){
+        if(code < -900 && StickDoubleTap.supported(StickDoubleTap.virtual(code)))
+            return "双击 "+keyName(StickDoubleTap.virtual(code));
+        if(code==KeyEvent.KEYCODE_BUTTON_THUMBL)return "L3";
+        if(code==KeyEvent.KEYCODE_BUTTON_THUMBR)return "R3";
         switch(code){
             case -1:return "左摇杆左";case -2:return "左摇杆右";
             case -3:return "左摇杆上";case -4:return "左摇杆下";

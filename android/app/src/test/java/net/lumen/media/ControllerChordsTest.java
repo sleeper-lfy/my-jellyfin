@@ -414,4 +414,119 @@ public class ControllerChordsTest {
             }finally{controller.release();}
         }
     }
+
+    @Test public void captureKeepsReleasedButtonAndPlaybackAcceptsEarlyUp(){
+        try(ActivityController<Activity> lifecycle=Robolectric.buildActivity(Activity.class).setup()){
+            Activity activity=lifecycle.get();Host host=new Host();
+            int a=KeyEvent.KEYCODE_BUTTON_A;
+            var prefs=activity.getSharedPreferences("controller_bindings",0);
+            PlayerController controller=new PlayerController(activity,host);
+            try{
+                controller.active(true);
+                controller.capture(PAN_UP,true);
+                AlertDialog dialog=ShadowAlertDialog.getLatestAlertDialog();
+                dialog.dispatchKeyEvent(down(a));
+                dialog.dispatchKeyEvent(up(a));
+                waitMs(700);
+                dialog.dispatchGenericMotionEvent(motion(REMOTE,MotionEvent.AXIS_X,1));
+                assertEquals("PAN_UP",prefs.getString(":"+a+"+-2",null));
+            }finally{controller.release();}
+            controller=new PlayerController(activity,host);
+            try{
+                controller.active(true);
+                controller.key(down(a));controller.key(up(a));
+                waitMs(40);
+                controller.motion(motion(REMOTE,MotionEvent.AXIS_X,1));
+                controller.motion(motion(REMOTE,MotionEvent.AXIS_X,0));
+                waitMs(400);
+                assertEquals(List.of(PAN_UP),host.actions);
+                controller.key(down(a));controller.key(up(a));waitMs(200);
+                assertEquals(List.of(PAN_UP,TOGGLE),host.actions);
+            }finally{controller.release();}
+        }
+    }
+
+    @Test public void stickFirstSurvivesNeutralAndStoresButtonFirst(){
+        try(ActivityController<Activity> lifecycle=Robolectric.buildActivity(Activity.class).setup()){
+            Activity activity=lifecycle.get();Host host=new Host();
+            int a=KeyEvent.KEYCODE_BUTTON_L1;
+            var prefs=activity.getSharedPreferences("controller_bindings",0);
+            PlayerController controller=new PlayerController(activity,host);
+            try{
+                controller.active(true);
+                controller.capture(PAN_UP,true);
+                AlertDialog dialog=ShadowAlertDialog.getLatestAlertDialog();
+                dialog.dispatchGenericMotionEvent(motion(REMOTE,MotionEvent.AXIS_X,-1));
+                dialog.dispatchGenericMotionEvent(motion(REMOTE,MotionEvent.AXIS_X,0));
+                dialog.dispatchKeyEvent(down(a));
+                assertEquals("PAN_UP",prefs.getString(":"+a+"+-1",null));
+                assertTrue(host.actions.isEmpty());
+            }finally{controller.release();}
+        }
+    }
+
+    @Test public void compactButtonWithStickDoesNotFirePresetClickOrHold(){
+        try(ActivityController<Activity> lifecycle=Robolectric.buildActivity(Activity.class).setup()){
+            Activity activity=lifecycle.get();
+            int a=KeyEvent.KEYCODE_BUTTON_A;
+            activity.getSharedPreferences("vr_remote",0).edit().putInt("mode",2).putInt("button0",a).apply();
+            activity.getSharedPreferences("controller_bindings",0).edit().putString(":"+a+"+-2","VR_MARK").apply();
+            List<CompactRemote.Input> clicks=new ArrayList<>();
+            List<ControllerBindings.Action> actions=new ArrayList<>();
+            PlayerController controller=new PlayerController(activity,new PlayerController.Host(){
+                public void action(ControllerBindings.Action a){actions.add(a);}
+                public void seek(long position){}
+                public boolean vrActive(){return true;}
+                public void compact(CompactRemote.Input input){clicks.add(input);}
+            });
+            try{
+                controller.active(true);
+                controller.key(down(a));controller.motion(motion(REMOTE,MotionEvent.AXIS_X,1));
+                waitMs(1500);
+                controller.motion(motion(REMOTE,MotionEvent.AXIS_X,0));controller.key(up(a));
+                assertEquals(List.of(VR_MARK),actions);
+                assertTrue(clicks.isEmpty());
+                controller.key(down(a));controller.key(up(a));
+                assertEquals(List.of(CompactRemote.Input.PRIMARY),clicks);
+            }finally{controller.release();}
+        }
+    }
+
+    @Test public void directionAndBothStickButtonsSupportSeparateDoubleTaps(){
+        try(ActivityController<Activity> lifecycle=Robolectric.buildActivity(Activity.class).setup()){
+            Activity activity=lifecycle.get();Host host=new Host();
+            PlayerController controller=new PlayerController(activity,host);
+            int x=MotionEvent.AXIS_X;
+            try{
+                controller.active(true);
+                controller.captureDouble(NEXT_EPISODE);
+                ShadowAlertDialog.getLatestAlertDialog().dispatchGenericMotionEvent(motion(REMOTE,x,1));
+                for(int code:new int[]{KeyEvent.KEYCODE_BUTTON_THUMBL,KeyEvent.KEYCODE_BUTTON_THUMBR}){
+                    controller.captureDouble(PAUSE);
+                    ShadowAlertDialog.getLatestAlertDialog().dispatchKeyEvent(down(code));
+                }
+            }finally{controller.release();}
+            controller=new PlayerController(activity,host);
+            try{
+                controller.active(true);
+                for(int i=0;i<2;i++){
+                    controller.motion(motion(REMOTE,x,1));controller.motion(motion(REMOTE,x,0));waitMs(70);
+                }
+                waitMs(400);
+                assertEquals(List.of(NEXT_EPISODE),host.actions);
+                controller.motion(motion(REMOTE,x,1));controller.motion(motion(REMOTE,x,0));waitMs(350);
+                assertEquals(List.of(NEXT_EPISODE,FORWARD),host.actions);
+                for(int code:new int[]{KeyEvent.KEYCODE_BUTTON_THUMBL,KeyEvent.KEYCODE_BUTTON_THUMBR}){
+                    controller.key(down(code));controller.key(up(code));waitMs(100);
+                    controller.key(down(code));controller.key(up(code));waitMs(350);
+                }
+                assertEquals(List.of(NEXT_EPISODE,FORWARD,PAUSE,PAUSE),host.actions);
+                controller.motion(motion(REMOTE,x,1));controller.motion(motion(REMOTE,x,.9f));
+                waitMs(350);controller.motion(motion(REMOTE,x,0));
+                assertEquals(FORWARD,host.actions.get(4));
+                controller.motion(motion(REMOTE,x,1));controller.clearHeld();waitMs(350);
+                assertEquals(5,host.actions.size());
+            }finally{controller.release();}
+        }
+    }
 }

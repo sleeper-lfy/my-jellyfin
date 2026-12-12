@@ -192,4 +192,16 @@ public class PlaybackBridgeTest {
         String url=bridge.url("/api/files/7/stream");bridge.close();
         try{open(url).getResponseCode();fail("listener must be closed");}catch(java.io.IOException expected){}
     }
+
+    @Test public void mobileCopyUsesAuthenticatedSeekableVideoPath() throws Exception {
+        HttpURLConnection connection=open(bridge.url("/api/files/7/mobile4k"));
+        connection.setRequestProperty("Range","bytes=2-5");
+        try{
+            assertEquals(206,connection.getResponseCode());
+            assertArrayEquals(java.util.Arrays.copyOfRange(movie,2,6),connection.getInputStream().readAllBytes());
+            assertEquals("Bearer test-server-secret",authorization.get());
+            assertEquals("/api/files/7/mobile4k",upstream.takeRequest().getPath());
+            assertEquals(4,bridge.snapshot().videoBytesRead);
+        }finally{connection.disconnect();}
+    }
 }

@@ -79,7 +79,7 @@ final class PlaybackBridge implements AutoCloseable {
             upstreamVideoRequests.get(),cacheHits.get(),cachedVideoBytes.get());
     }
     private boolean allowed(String path) {
-        return path.equals(filePath+"stream") || path.matches(java.util.regex.Pattern.quote(filePath)+"subtitles/[0-9]+");
+        return (path.equals(filePath+"stream") || path.equals(filePath+"mobile4k")) || path.matches(java.util.regex.Pattern.quote(filePath)+"subtitles/[0-9]+");
     }
     private static String line(InputStream input) throws IOException {
         ByteArrayOutputStream out=new ByteArrayOutputStream();int b;
@@ -103,7 +103,7 @@ final class PlaybackBridge implements AutoCloseable {
                 size+=header.length();if(size>32768){reject(output,431);return;}
                 if(header.regionMatches(true,0,"Range:",0,6))range=header.substring(6).trim();
             }
-            videoRequest=request[0].equals("GET")&&path.equals(filePath+"stream");
+            videoRequest=request[0].equals("GET")&&(path.equals(filePath+"stream") || path.equals(filePath+"mobile4k"));
             if(videoRequest){activeVideoRequests.incrementAndGet();if(range!=null)rangeRequests.incrementAndGet();}
             peer.setSoTimeout(0);
             Source known=source;long start=0,end=known==null?-1:known.length-1;

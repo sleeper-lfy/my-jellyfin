@@ -1460,7 +1460,7 @@ public final class PlayerActivity extends Activity {
                     if(!sameWork&&(!vrCinema||nativeVr))setVrEnabled(nativeVr);
                     vrVideo.recenter();file=selectedFile;refreshPersonal();filePreferences=savedPreferences;applyFilePreferences();applyOrientation();showControls(true);subtitles=captions;resumeMs=file.optInt("completed")==1?0:(long)(file.optDouble("position")*1000);
                     if(getIntent().hasExtra("start_position")){resumeMs=Math.max(0,Math.min((long)(getIntent().getDoubleExtra("start_position",0)*1000),durationFromFile()));getIntent().removeExtra("start_position");}
-                    title.setText(work.optString("title")+(work.optString("kind").equals("series")?" · S"+file.optInt("season")+" E"+file.optInt("episode"):work.optString("kind").equals("fans")&&!file.optString("name").isEmpty()?" · "+file.optString("name"):""));
+                    title.setText(work.optString("title")+(file.has("mobile_stream")?" · 4K 副本":"")+(work.optString("kind").equals("series")?" · S"+file.optInt("season")+" E"+file.optInt("episode"):work.optString("kind").equals("fans")&&!file.optString("name").isEmpty()?" · "+file.optString("name"):""));
                     if(started)startPlayback();
                 });
             }catch(Exception exception){runOnUiThread(()->{if(!isDestroyed()&&ticket==generation&&!current.cancelled()){
@@ -1515,7 +1515,7 @@ public final class PlayerActivity extends Activity {
                 player.getVLCVout().attachViews();
             }else {playerGlRendering=false;player.attachViews(video,null,true,false);player.setVideoScale(MediaPlayer.ScaleType.SURFACE_BEST_FIT);}
             if(externalPlayback){openExternalMedia(player,vlc);return;}
-            finishStartPlayback(new Media(vlc,Uri.parse(bridge.url(file.optString("stream")))),false);
+            finishStartPlayback(new Media(vlc,Uri.parse(bridge.url(file.optString("mobile_stream",file.optString("stream"))))),false);
         }catch(Exception exception){stopPlayback(false);error(exception);}
     }
     private void openExternalMedia(MediaPlayer decoder,LibVLC decoderVlc){

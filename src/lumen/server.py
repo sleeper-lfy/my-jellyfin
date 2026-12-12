@@ -147,6 +147,11 @@ def public_work(work, detail=False, *, library=None):
                               'preview':f"/api/files/{f['id']}/preview",'part_number':f.get('part_number'),
                               'overview':f.get('overview',''),'stills':[f"/api/files/{f['id']}/stills/{index}" for index,_ in enumerate(f.get('stills',[])[:40])],
                               'name':f.get('title') or Path(f['path']).name,'stream':f"/api/files/{f['id']}/stream"} for f in work['files']])
+        if library:
+            from .mobile_video import phone_copy
+            for record, file in zip(result['files'], work['files']):
+                if phone_copy(library, file):
+                    record['mobile_stream'] = f"/api/files/{file['id']}/mobile4k"
         if work['kind'] == 'fans':
             from .fans import FansDirectories
             directories = FansDirectories(work)
@@ -602,9 +607,14 @@ class LanServer:
                             from .fans import file_modified_day
                             date = file_modified_day(file['path']) if fans_file else ''
                             return self.send_file(target, 'image/jpeg', modified_date=date)
-                        match = re.fullmatch(r'/api/files/(\d+)/(stream|subtitles)(?:/(\d+))?',path)
+                        match = re.fullmatch(r'/api/files/(\d+)/(stream|mobile4k|subtitles)(?:/(\d+))?',path)
                         if match:
                             file=self.file(library,int(match[1])); target=Path(file['path']).resolve()
+                            if match[2]=='mobile4k' and match[3] is None:
+                                from .mobile_video import phone_copy
+                                copy = phone_copy(library,file)
+                                if not copy:raise ApiError(404,'4K 副本不可用，请刷新影片')
+                                return self.send_media(file['id'],copy,'video/mp4')
                             if match[2]=='stream' and match[3] is None:
                                 return self.send_media(file['id'],target,mimetypes.guess_type(target.name)[0] or 'application/octet-stream')
                             subtitles=sorted(p for p in target.parent.iterdir() if p.is_file() and not p.is_symlink() and p.suffix.lower() in {'.srt','.vtt','.ass','.ssa'} and (p.stem==target.stem or p.name.startswith(target.stem+'.')))

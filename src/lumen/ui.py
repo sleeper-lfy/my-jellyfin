@@ -115,15 +115,16 @@ class Job(QThread):
         self.ui_progress = None
         self.waiting_for_slot = True
         self.individual_pause = threading.Event()
+        self.yield_to_user = threading.Event()
         self.parked = False
         self.heartbeat = time.monotonic()
 
     def cancelled(self):
         self.heartbeat=time.monotonic()
-        if self.budget and self.individual_pause.is_set():
+        if self.budget and (self.individual_pause.is_set() or self.yield_to_user.is_set()):
             self.budget.release()
             self.parked=True
-            while self.individual_pause.is_set() and not self.isInterruptionRequested():time.sleep(.1)
+            while (self.individual_pause.is_set() or self.yield_to_user.is_set()) and not self.isInterruptionRequested():time.sleep(.1)
             self.budget.acquire(self.isInterruptionRequested,resource=self.resource,background=self.background)
             self.parked=False
             self.heartbeat=time.monotonic()
@@ -158,6 +159,11 @@ class Job(QThread):
             # its CPU/disk lease; pausing its polling loop would leave it running.
             def cancellable():return self.cancelled()
             cancellable.process_cancelled=self.isInterruptionRequested
+            def yield_requested():
+                self.heartbeat=time.monotonic()
+                return self.individual_pause.is_set() or self.yield_to_user.is_set() or self.paused.is_set() or (
+                    self.budget and (self.budget.paused or self.background and self.budget.playback))
+            cancellable.yield_requested=yield_requested
             report.cancelled=cancellable
             library.cancelled=cancellable
             if self.cancelled():raise ImportCancelled('任务已停止')
@@ -2169,6 +2175,7 @@ class MainWindow(QMainWindow):
         self.list_menu = QMenu(self.list_more)
         self.list_more.setMenu(self.list_menu)
         self.organize_actresses = self.list_menu.addAction('整理文件 · 女演员 / 番号…', self.organize_by_actress)
+        self.mobile_video_action = self.list_menu.addAction('8K 转手机 4K 副本…', self.mobile_video_dialog)
         self.list_menu.addAction('打开智能片单…', self.load_list)
         self.list_menu.addAction('保存当前筛选为片单…', self.save_list)
         self.list_menu.addSeparator()
@@ -2404,6 +2411,13 @@ class MainWindow(QMainWindow):
         if self.lan_server:
             now=self.lan_server.clock()
             playing=playing or any(state.get('playing') and now-state['time']<5 for state in tuple(self.lan_server.sessions.values()))
+        # A long encode must not occupy the only available slot ahead of a manual job.
+        foreground = any(not automatic and lane != 'interactive'
+                         for lane, automatic in self._job_resources.values())
+        for job in self.jobs:
+            if getattr(job.function,'dedupe',None)=='mobile-4k':
+                if foreground:job.yield_to_user.set()
+                else:job.yield_to_user.clear()
         changed=self.task_budget.playback!=bool(playing)
         self.task_budget.set_playback(playing)
         if changed or self.job_queue:self.start_queued_jobs()
@@ -2824,6 +2838,7 @@ class MainWindow(QMainWindow):
         self.view_mode.setVisible(catalog and not actresses)
         self.catalog_size_control.setVisible(catalog and not actresses)
         self.artwork_size_action.setVisible(not actresses and not other)
+        self.mobile_video_action.setVisible(self.section in KINDS and not actresses)
         self.organize_actresses.setVisible(self.section in {'movie','vr'} and not actresses)
         self.list_more.setVisible(other_all or catalog and not actresses)
         self.discover_refresh.setVisible(discover)
@@ -3886,6 +3901,58 @@ class MainWindow(QMainWindow):
         except Exception as error:
             QMessageBox.warning(self, '无法播放', str(error))
 
+    def mobile_video_dialog(self):
+        from .mobile_video import batch, STORE
+        from .dialogs import existing_directory
+        if self._browse_job is not None or self._browse_pending is not None:
+            self.status.setText('请等待列表加载完成')
+            return
+        records = self.current_items
+        if any(getattr(job.function,'dedupe',None)=='mobile-4k' for job in self.jobs) or any(
+                getattr(q[1],'dedupe',None)=='mobile-4k' for q in self.job_queue):
+            self.status.setText('已有 4K 转码队列，请在任务中心暂停或继续')
+            return
+        if self.batch_select.isChecked():
+            records = [item.data(Qt.ItemDataRole.UserRole) for item in self.cards.selectedItems()]
+        ids = list(dict.fromkeys(f['id'] for work in records for f in work.get('files', [])))
+        previous = self.library.setting('mobile_4k_queue', [])
+        box = QMessageBox(self)
+        box.setWindowTitle('8K 转手机 4K 副本')
+        box.setText(f'检查{"选中影片" if self.batch_select.isChecked() else "当前列表"}的 {len(ids)} 个视频，自动跳过非 8K 和已完成的视频。')
+        previous_dir = self.library.setting('mobile_4k_directory',str(self.library.directory))
+        directory = previous_dir
+        info = (
+            '保留原片，手机优先播放 H.264 最高 3840×2160、30 帧副本，保留首条音轨，不嵌入字幕。\n'
+            '低优先级逐个处理，播放时让行。任务中心可暂停或停止，重启后可继续上次队列。\n'
+            '合并时需额外预留一份副本空间。保存到\n')
+        start = box.addButton('开始或续转', QMessageBox.ButtonRole.AcceptRole)
+        start.setEnabled(bool(ids))
+        resume = box.addButton(f'继续上次队列（{len(previous)}）', QMessageBox.ButtonRole.ActionRole)
+        resume.setEnabled(bool(previous))
+        choose = box.addButton('选择磁盘目录…', QMessageBox.ButtonRole.ActionRole)
+        box.addButton(QMessageBox.StandardButton.Cancel)
+        while True:
+            box.setInformativeText(info+str(Path(directory)/STORE))
+            box.exec()
+            if box.clickedButton() != choose:
+                break
+            directory = existing_directory(self,'选择 4K 副本保存位置',directory) or directory
+        if box.clickedButton() == resume:
+            ids = previous
+            directory = previous_dir
+        elif box.clickedButton() != start:
+            return
+        if not ids:
+            return
+        self.library.set_setting('mobile_4k_directory',directory)
+        self.library.set_setting('mobile_4k_queue', ids)
+        def convert(lib, progress):
+            return batch(lib, ids, progress, directory)
+        convert.dedupe = 'mobile-4k'
+        def done(result):
+            self.status.setText(f"手机 4K · 新增 {result['created']} · 已有 {result['existing']} · 跳过 {result['skipped']} · 失败 {len(result['errors'])}（详情见任务中心）")
+        self.run_job('8K 转手机 4K 副本', convert, done, resource='cpu', background=True)
+
     def organize_by_actress(self):
         from .organize_ui import show_collection_organizer
         if self._browse_job is not None or self._browse_pending is not None:
@@ -4064,6 +4131,8 @@ class MainWindow(QMainWindow):
                         state='paused'
                     elif live and live.individual_pause.is_set():
                         state,detail='paused','已让出名额' if live.parked else '正在等待安全暂停点'
+                    elif live and live.yield_to_user.is_set():
+                        state,detail='paused','等待手动任务完成后继续'
                     elif live and live.waiting_for_slot:
                         state,detail='queued','等待后台处理名额'
                     elif live and live.background and self.task_budget.playback:
@@ -4206,7 +4275,7 @@ class MainWindow(QMainWindow):
                 if isinstance(function, DropBatch):
                     function.review(self)
                 else:
-                    self.run_job(title,function,callback,quiet=quiet,resource=payload.get('resource','disk'))
+                    self.run_job(title,function,callback,quiet=quiet,resource=payload.get('resource','disk'),background=getattr(function,'dedupe',None)=='mobile-4k')
             elif task['kind'] == 'move':
                 if task['status']=='done':
                     inspect_task()

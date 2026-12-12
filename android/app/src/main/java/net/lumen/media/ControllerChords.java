@@ -20,6 +20,7 @@ final class ControllerChords {
         final Repeat repeat;
         final boolean captured;
         boolean used, soloTimeline, triggerPrefix;
+        CompactRemote preset;
         Press(KeyEvent down,Repeat repeat,boolean captured){this.down=down;this.repeat=repeat;this.captured=captured;}
     }
 
@@ -28,6 +29,11 @@ final class ControllerChords {
     private final Consumer<ControllerBindings.Action> dispatch;
     private final Map<Key,Press> pressed=new LinkedHashMap<>();
     // Unmapped buttons and axes still disqualify a solitary long press on the same remote.
+    // Some remotes emit KEY_UP just before the first axis event.
+    private final Set<String> earlyRelease=new HashSet<>();
+    private final Map<Key,Runnable> pendingUps=new LinkedHashMap<>();
+    void allowEarlyRelease(String prefix){earlyRelease.add(prefix);}
+    void resetEarlyRelease(){earlyRelease.clear();}
     private final Set<Key> physicalInputs=new HashSet<>();
 
     ControllerChords(ControllerBindings bindings,Handler handler,Consumer<ControllerBindings.Action> dispatch){
@@ -35,21 +41,33 @@ final class ControllerChords {
     }
 
     boolean key(Key key,KeyEvent event,boolean vr,Consumer<KeyEvent> single){
+        return key(key,event,vr,single,null);
+    }
+
+    boolean key(Key key,KeyEvent event,boolean vr,Consumer<KeyEvent> single,CompactRemote preset){
         if(event.getAction()==KeyEvent.ACTION_UP){
-            Press released=release(key);
-            if(released==null)return false;
-            if(released.down!=null&&!released.used&&!event.isCanceled()){
-                if(vr&&released.soloTimeline
-                    &&event.getEventTime()-released.down.getEventTime()>=ViewConfiguration.getLongPressTimeout()){
-                    dispatch.accept(ControllerBindings.Action.VR_TIMELINE);
-                }else{
-                    single.accept(released.down);
-                    single.accept(event);
+            Press current=pressed.get(key);
+            if(current!=null&&current.preset!=null)current.preset.stopHold();
+            if(current!=null&&current.down!=null&&!current.used&&!event.isCanceled()
+                    &&earlyRelease.contains(key.descriptor+":"+key.code)){
+                if(!pendingUps.containsKey(key)){
+                    KeyEvent up=new KeyEvent(event);
+                    Runnable finish=()->{
+                        pendingUps.remove(key);
+                        finishKey(key,up,vr,single);
+                    };
+                    pendingUps.put(key,finish);
+                    handler.postDelayed(finish,160);
                 }
+                return true;
             }
-            return true;
+            return finishKey(key,event,vr,single);
         }
         if(event.getAction()!=KeyEvent.ACTION_DOWN)return false;
+        for(Runnable pending:new java.util.ArrayList<>(pendingUps.values())){
+            handler.removeCallbacks(pending);
+            pending.run();
+        }
         Press existing=pressed.get(key);
         if(existing!=null){
             if(!existing.captured||event.getRepeatCount()>0)return true;
@@ -63,11 +81,31 @@ final class ControllerChords {
         if(matchSecond(key,vr))return true;
         if(prefix){
             Press press=new Press(new KeyEvent(event),null,false);
+            if(preset!=null&&preset.handle(event))press.preset=preset;
             press.soloTimeline=alone&&key.code()==KeyEvent.KEYCODE_DPAD_CENTER
                 &&bindings.custom(key.descriptor(),key.code(),true)==null;
             pressed.put(key,press);
         }
         return prefix;
+    }
+
+    private boolean finishKey(Key key,KeyEvent event,boolean vr,Consumer<KeyEvent> single){
+        Press released=release(key);
+        if(released==null)return false;
+        if(released.preset!=null){
+            if(!released.used)released.preset.handle(event);
+            return true;
+        }
+        if(released.down!=null&&!released.used&&!event.isCanceled()){
+            if(vr&&released.soloTimeline
+                &&event.getEventTime()-released.down.getEventTime()>=ViewConfiguration.getLongPressTimeout()){
+                dispatch.accept(ControllerBindings.Action.VR_TIMELINE);
+            }else{
+                single.accept(released.down);
+                single.accept(event);
+            }
+        }
+        return true;
     }
 
     boolean direction(Key key,boolean down,boolean vr){
@@ -128,7 +166,14 @@ final class ControllerChords {
             }
         }
         if(first!=null){
-            pressed.get(first).used=true;
+            Press modifier=pressed.get(first);
+            modifier.used=true;
+            if(modifier.preset!=null)modifier.preset.reset();
+            Runnable pending=pendingUps.remove(first);
+            if(pending!=null){
+                handler.removeCallbacks(pending);
+                release(first);
+            }
             Repeat repeat=action.repeatable?new Repeat(first,action):null;
             pressed.put(key,new Press(null,repeat,false));
             dispatch.accept(action);
@@ -144,6 +189,8 @@ final class ControllerChords {
     }
 
     void clear(){
+        for(Runnable pending:pendingUps.values())handler.removeCallbacks(pending);
+        pendingUps.clear();
         for(Press press:pressed.values())if(press.repeat!=null)press.repeat.stop();
         pressed.clear();
         physicalInputs.clear();
