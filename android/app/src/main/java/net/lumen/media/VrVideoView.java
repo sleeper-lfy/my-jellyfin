@@ -135,6 +135,10 @@ public final class VrVideoView extends GLSurfaceView implements GLSurfaceView.Re
         requestRender();
     }
     float headPitch(){return VrProjection.clampPitch(pitch+sensorPitch);}
+    void bookmarkWheel(BookmarkWheel wheel){
+        cinemaFrame=new VrCinemaOverlay.Frame(false,true,0,-1,0,1,0,0,wheel.title(),wheel);
+        requestRender();
+    }
     void bookmarkPanel(String label){
         resetCinemaGaze();
         if(label==null)return;
@@ -258,6 +262,7 @@ public final class VrVideoView extends GLSurfaceView implements GLSurfaceView.Re
             GLES20.glUniform2f(uniform("cinemaScreen"),screen.halfWidth(),screen.halfHeight());
         }
         if(hud.visible()){
+            GLES20.glUniform1i(uniform("bookmarkWheel"),hud.wheel()!=null?1:0);
             GLES20.glUniform2f(uniform("hudAnchor"),(float)Math.toRadians(hud.anchorYaw()),(float)Math.toRadians(hud.anchorPitch()));
             GLES20.glUniform1i(uniform("cinemaReticle"),hud.reticle()?1:0);
             GLES20.glUniform1f(uniform("cinemaDwell"),hud.dwell());

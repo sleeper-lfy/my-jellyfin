@@ -72,7 +72,7 @@ final class ControllerMappingPanel {
             line.addView(single);
             line.addView(chord);
             Button twice=button("双击",()->controller.captureDouble(action));
-            twice.setContentDescription(action.label+" · 摇杆双击");
+            twice.setContentDescription(action.label+" · 按键或摇杆双击");
             line.addView(twice);
             body(page).addView(line);
         }
@@ -82,7 +82,7 @@ final class ControllerMappingPanel {
         body(2).addView(button("默认按键说明与已保存的映射",controller::showSaved));
         body(2).addView(button("恢复默认映射",controller::resetMappings));
         TextView hint = new TextView(activity);
-        hint.setText("单键也可录入摇杆方向。绑定后自动保存，点已绑定的功能可移除按键。");
+        hint.setText("双击支持按键、扳机和摇杆。录入一次即可，点已绑定的功能可移除按键。");
         hint.setTextSize(13);
         root.addView(hint);
         dialog = new AlertDialog.Builder(activity).setView(root).create();

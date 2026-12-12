@@ -108,10 +108,12 @@ final class ControllerChords {
         return true;
     }
 
+    Consumer<Key> triggerTap;
     boolean direction(Key key,boolean down,boolean vr){
         if(!down){
             Press press=release(key);
             if(press!=null&&press.triggerPrefix&&!press.used){
+                if(triggerTap!=null){triggerTap.accept(key);return true;}
                 ControllerBindings.Action single=bindings.resolve(key.descriptor,key.code,vr);
                 if(single!=null)dispatch.accept(single);
             }

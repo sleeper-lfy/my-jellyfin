@@ -11,6 +11,8 @@ final class CompactRemote {
     private final Handler handler;
     private final SharedPreferences prefs;
     private final Consumer<Input> sink;
+    java.util.function.Function<KeyEvent,Runnable> doubleBinding=e->null;
+    private Runnable customDouble;
     private int held=-1, device, pending=-1, pendingDevice;
     private boolean fired, twice;
     private final Runnable click=this::flush;
@@ -45,14 +47,16 @@ final class CompactRemote {
             if(event.getRepeatCount()!=0||held>=0)return true;
             twice=pending==index&&pendingDevice==id;
             if(twice){handler.removeCallbacks(click);pending=-1;}else flush();
+            customDouble=doubleBinding.apply(event);
             held=index;device=id;fired=false;
             handler.postDelayed(hold,prefs.getInt("hold",1200));
         }else if(event.getAction()==KeyEvent.ACTION_UP&&held==index&&device==id){
             handler.removeCallbacks(hold);held=-1;
             if(!event.isCanceled()&&!fired){
-                if(twice)sink.accept(index==0?Input.DOUBLE:Input.MARK);
-                else if(mode==2&&index==0)sink.accept(Input.PRIMARY);
-                else{pending=index;pendingDevice=id;handler.postDelayed(click,280);}
+                if(twice&&customDouble!=null)customDouble.run();
+                else if(twice)sink.accept(index==0?Input.DOUBLE:Input.MARK);
+                else if(mode==2&&index==0&&customDouble==null)sink.accept(Input.PRIMARY);
+                else{pending=index;pendingDevice=id;handler.postDelayed(click,customDouble==null?280:StickDoubleTap.WINDOW_MS);}
             }
         }
         return true;

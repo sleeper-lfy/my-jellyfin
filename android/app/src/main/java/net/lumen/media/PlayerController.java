@@ -73,8 +73,19 @@ final class PlayerController {
         this.activity=activity;this.host=host;preferences=activity.getSharedPreferences("controller_bindings",0);
         remotePrefs=activity.getSharedPreferences("vr_remote",0);
         compact=new CompactRemote(handler,remotePrefs,host::compact);
+        compact.doubleBinding=event->{
+            ControllerBindings.Action twice=bindings.custom(device(event),StickDoubleTap.virtual(event.getKeyCode()),true);
+            return twice==null?null:()->host.action(twice);
+        };
         reloadTuning();
         chords=new ControllerChords(bindings,handler,host::action);
+        chords.triggerTap=key->{
+            ControllerBindings.Action single=bindings.resolve(key.descriptor(),key.code(),host.vrActive());
+            ControllerBindings.Action twice=bindings.custom(key.descriptor(),StickDoubleTap.virtual(key.code()),host.vrActive());
+            if(twice==null){if(single!=null)host.action(single);return;}
+            doubleTap.down(key,held->{if(single!=null)host.action(single);},()->host.action(twice));
+            doubleTap.up(key,false);
+        };
         inputs=activity.getSystemService(InputManager.class);
         if(inputs!=null)inputs.registerInputDeviceListener(deviceListener,handler);
         loadMappings();
@@ -117,7 +128,8 @@ final class PlayerController {
         if(!active)return;
         if(captureDialog!=null){if(!captureCombination)assign("",key);return;}
         if(panel!=null)return;
-        ControllerBindings.Action action=bindings.resolve("",key,host.vrActive());if(action!=null)host.action(action);
+        singleKey(new KeyEvent(KeyEvent.ACTION_DOWN,key),event->false);
+        singleKey(new KeyEvent(KeyEvent.ACTION_UP,key),event->false);
     }
     private static boolean media(int code){
         return code==79||code>=85&&code<=91||code==126||code==127||code==130;
@@ -378,7 +390,7 @@ final class PlayerController {
         capture(action,false);
         captureDouble=true;
         captureDialog.setTitle("双击 · "+action.label);
-        captureInfo.setText("推动一次摇杆或按一次 L3 / R3 即可绑定。播放时在 300 毫秒内同向连推两次（中间回中）或连按两次。");
+        captureInfo.setText("按一次手柄按钮、扳机或推动摇杆即可绑定。播放时 300 毫秒内连按两次，摇杆同向连推两次（中间回中）。");
     }
     void capture(ControllerBindings.Action action){capture(action,false);}
     void capture(ControllerBindings.Action action,boolean combination){
@@ -457,7 +469,7 @@ final class PlayerController {
     }
     private void assign(String device,int raw){
         if(captureDouble&&!StickDoubleTap.supported(raw)){
-            captureInfo.setText("请推动摇杆或按下 L3 / R3。");
+            captureInfo.setText("请使用非系统保留的手柄按键或摇杆。");
             return;
         }
         int code=captureDouble?StickDoubleTap.virtual(raw):raw;

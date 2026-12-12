@@ -9,8 +9,8 @@ import java.util.Map;
 final class StickDoubleTap {
     static final int WINDOW_MS=300;
     static boolean supported(int code){
-        return code==KeyEvent.KEYCODE_BUTTON_THUMBL||code==KeyEvent.KEYCODE_BUTTON_THUMBR
-            ||(code<=-1&&code>=-14&&!ControllerBindings.trigger(code));
+        return code>=-14&&code!=KeyEvent.KEYCODE_UNKNOWN&&code!=KeyEvent.KEYCODE_BACK
+            &&code!=KeyEvent.KEYCODE_HOME&&code!=KeyEvent.KEYCODE_POWER;
     }
     static int virtual(int code){return -1000-code;}
     private final Handler handler;

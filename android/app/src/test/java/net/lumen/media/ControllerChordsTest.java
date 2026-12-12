@@ -529,4 +529,37 @@ public class ControllerChordsTest {
             }finally{controller.release();}
         }
     }
+
+    @Test public void doubleTapPhysicalButtonsAndTriggerOnlyRunOnce(){
+        try(ActivityController<Activity> lifecycle=Robolectric.buildActivity(Activity.class).setup()){
+            Activity activity=lifecycle.get();
+            Host host=new Host();
+            PlayerController controller=new PlayerController(activity,host);
+            try{
+                controller.active(true);
+                for(int code:new int[]{KeyEvent.KEYCODE_BUTTON_A,KeyEvent.KEYCODE_BUTTON_B,
+                        KeyEvent.KEYCODE_BUTTON_L1,KeyEvent.KEYCODE_DPAD_RIGHT,KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE}){
+                    host.actions.clear();
+                    controller.captureDouble(NEXT_EPISODE);
+                    ShadowAlertDialog.getLatestAlertDialog().dispatchKeyEvent(down(code));
+                    for(int i=0;i<2;i++){
+                        controller.key(down(code));controller.key(up(code));waitMs(70);
+                    }
+                    waitMs(350);
+                    assertEquals(List.of(NEXT_EPISODE),host.actions);
+                }
+                host.actions.clear();
+                controller.captureDouble(PAUSE);
+                ShadowAlertDialog.getLatestAlertDialog().dispatchGenericMotionEvent(motion(REMOTE,MotionEvent.AXIS_X,0,1));
+                controller.motion(motion(REMOTE,MotionEvent.AXIS_X,0,0));
+                for(int i=0;i<2;i++){
+                    controller.motion(motion(REMOTE,MotionEvent.AXIS_X,0,1));
+                    controller.motion(motion(REMOTE,MotionEvent.AXIS_X,0,0));
+                    waitMs(70);
+                }
+                waitMs(350);
+                assertEquals(List.of(PAUSE),host.actions);
+            }finally{controller.release();}
+        }
+    }
 }

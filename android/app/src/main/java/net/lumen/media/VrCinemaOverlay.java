@@ -13,7 +13,11 @@ import java.util.Locale;
 final class VrCinemaOverlay {
     static final float SIDE_PADDING = .055f;
     record Frame(boolean reticle, boolean visible, float dwell, float fraction, long position, long duration,
-                 float anchorYaw, float anchorPitch, String bookmark) {
+                 float anchorYaw, float anchorPitch, String bookmark, BookmarkWheel wheel) {
+        Frame(boolean reticle,boolean visible,float dwell,float fraction,long position,long duration,
+              float yaw,float pitch,String bookmark){
+            this(reticle,visible,dwell,fraction,position,duration,yaw,pitch,bookmark,null);
+        }
         static final Frame HIDDEN = new Frame(false, false, 0, -1, 0, 0, 0, 0, null);
     }
 
@@ -25,6 +29,7 @@ final class VrCinemaOverlay {
     private Bitmap bitmap;
     private Canvas canvas;
     private String bookmark;
+    private BookmarkWheel wheel;
     private int texture;
     private long positionSecond = -1, durationSecond, targetSecond;
     private int playedPixel, countdown;
@@ -52,8 +57,11 @@ final class VrCinemaOverlay {
         } else {
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texture);
         }
-        if (create || !java.util.Objects.equals(bookmark,frame.bookmark) || position != positionSecond || duration != durationSecond || played != playedPixel
+        boolean resize=(wheel==null)!=(frame.wheel==null);
+        if (create || !java.util.Objects.equals(wheel,frame.wheel) || !java.util.Objects.equals(bookmark,frame.bookmark) || position != positionSecond || duration != durationSecond || played != playedPixel
                 || target != targetSecond || frame.fraction != targetFraction || remaining != countdown) {
+            if(resize)bitmap=null;
+            wheel=frame.wheel;
             bookmark=frame.bookmark;
             positionSecond = position;
             durationSecond = duration;
@@ -62,7 +70,7 @@ final class VrCinemaOverlay {
             targetFraction = frame.fraction;
             countdown = remaining;
             draw();
-            if (create) GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bitmap, 0);
+            if (create || resize) GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bitmap, 0);
             else GLUtils.texSubImage2D(GLES20.GL_TEXTURE_2D, 0, 0, 0, bitmap);
         }
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
@@ -70,7 +78,7 @@ final class VrCinemaOverlay {
 
     private void draw() {
         if (bitmap == null) {
-            bitmap = Bitmap.createBitmap(WIDTH, HEIGHT, Bitmap.Config.ARGB_8888);
+            bitmap = Bitmap.createBitmap(WIDTH, wheel==null?HEIGHT:BookmarkWheel.SIZE, Bitmap.Config.ARGB_8888);
             canvas = new Canvas(bitmap);
             paint.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         }
@@ -78,6 +86,7 @@ final class VrCinemaOverlay {
         float right = WIDTH - left;
         float played = left + (right - left) * playedPixel / WIDTH;
         canvas.drawColor(0, PorterDuff.Mode.CLEAR);
+        if(wheel!=null){wheel.draw(canvas);return;}
         paint.setColor(0xe5121e2b);
         canvas.drawRoundRect(1, 1, WIDTH - 1, HEIGHT - 1, 21, 21, paint);
         if(bookmark!=null){
@@ -124,7 +133,7 @@ final class VrCinemaOverlay {
         }
     }
 
-    private static String clock(long seconds) {
+    static String clock(long seconds) {
         return seconds >= 3600 ? String.format(Locale.ROOT, "%d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60)
             : String.format(Locale.ROOT, "%d:%02d", seconds / 60, seconds % 60);
     }

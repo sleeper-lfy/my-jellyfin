@@ -36,7 +36,7 @@ public final class VrProjection {
         "uniform float eye; uniform int fish; uniform vec2 texel; uniform bool flatVideo; uniform float videoAspect;" +
         "uniform vec2 pixelStep; uniform vec4 sampleBounds; uniform vec2 beautyAmount;" +
         "uniform bool cinema, cinemaReticle, cinemaTimeline; uniform vec2 cinemaScreen;" +
-        "uniform float cinemaDwell; uniform sampler2D cinemaHud; uniform vec2 hudAnchor;" +
+        "uniform float cinemaDwell; uniform sampler2D cinemaHud; uniform vec2 hudAnchor; uniform bool bookmarkWheel;" +
         "vec4 samplePixel(vec2 t){return texture2D(video,(texMatrix*vec4(clamp(t,sampleBounds.xy,sampleBounds.zw),0,1)).xy);}" +
         "BEAUTY_CORE\n" +
         "vec3 cinemaPixel(vec3 ray){" +
@@ -47,6 +47,9 @@ public final class VrProjection {
         "else if(all(lessThanEqual(abs(plane),cinemaScreen+vec2(0.005)))){color=vec3(0.17,0.23,0.30);}}" +
         "return color;}" +
         "vec3 timelinePixel(vec3 color,vec3 ray){" +
+        "if(bookmarkWheel){vec2 p=vec2(.5)+(uv-.5)*vec2(aspect,-1.0)/(.88*min(aspect,1.0));" +
+        "if(length(p-.5)>.5)return color;vec4 ringColor=texture2D(cinemaHud,p);" +
+        "return ringColor.rgb+color*(1.0-ringColor.a);}" +
         "float cy=cos(hudAnchor.x),sy=sin(hudAnchor.x);" +
         "vec3 local=vec3(cy*ray.x-sy*ray.z,ray.y,sy*ray.x+cy*ray.z);" +
         "float cp=cos(hudAnchor.y),sp=sin(hudAnchor.y);" +

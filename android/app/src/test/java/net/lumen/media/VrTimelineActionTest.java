@@ -37,6 +37,15 @@ public class VrTimelineActionTest {
         @Implementation protected long setTime(long value){seeks++;return value;}
     }
 
+    private static void stick(PlayerActivity activity,int axis,float value){
+        android.view.MotionEvent.PointerProperties p=new android.view.MotionEvent.PointerProperties();
+        android.view.MotionEvent.PointerCoords c=new android.view.MotionEvent.PointerCoords();
+        c.setAxisValue(axis,value);
+        android.view.MotionEvent e=android.view.MotionEvent.obtain(0,0,2,1,
+            new android.view.MotionEvent.PointerProperties[]{p},new android.view.MotionEvent.PointerCoords[]{c},
+            0,0,1,1,7,0,InputDevice.SOURCE_JOYSTICK,0);
+        try{assertTrue(activity.dispatchGenericMotionEvent(e));}finally{e.recycle();}
+    }
     private static void pressSelect(PlayerActivity activity) {press(activity,KeyEvent.KEYCODE_BUTTON_SELECT);}
     private static void press(PlayerActivity activity,int code) {
         long now=SystemClock.uptimeMillis();
@@ -168,8 +177,14 @@ public class VrTimelineActionTest {
                 press(activity,KeyEvent.KEYCODE_DPAD_RIGHT);
                 assertTrue(frame(video).bookmark().contains("First"));
                 assertFalse(frame(video).reticle());
+                assertNotNull(frame(video).wheel());
+                stick(activity,android.view.MotionEvent.AXIS_X,-1);
+                assertEquals("Later",frame(video).wheel().title());
+                stick(activity,android.view.MotionEvent.AXIS_RX,1);
+                stick(activity,android.view.MotionEvent.AXIS_RX,0);
+                assertEquals("First",frame(video).wheel().title());
                 assertEquals(0,decoder.seeks);
-                press(activity,KeyEvent.KEYCODE_DPAD_CENTER);
+                press(activity,KeyEvent.KEYCODE_BUTTON_A);
                 assertEquals(1,decoder.seeks);
                 assertFalse(frame(video).visible());
             }finally{

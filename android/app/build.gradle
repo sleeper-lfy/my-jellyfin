@@ -49,8 +49,8 @@ android {
         applicationId 'net.lumen.media'
         minSdk 26
         targetSdk 35
-        versionCode 61
-        versionName '0.4.41'
+        versionCode 62
+        versionName '0.4.42'
         sharedColors.each { role, token ->
             def color = desktopPalette[token]
             if (color == null) throw new GradleException("Missing Lumen product color: ${token}")

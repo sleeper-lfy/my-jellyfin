@@ -1208,7 +1208,8 @@ public final class PlayerActivity extends Activity {
         String label;
         if(quickMarks){
             if(vrMarks==null||!vrMarks.ready)return;
-            label=vrMarks.index==0?"＋ 保存当前位置":vrMarks.index+"/"+vrMarks.items.size()+"   "+clock(vrMarks.position())+"   "+vrMarks.title();
+            drawVrMarks();
+            return;
         }else{
             ControllerBindings.Action selected=QUICK[quickIndex];
             label=(quickIndex+1)+"/"+QUICK.length+"   "+(selected==ControllerBindings.Action.NONE?"关闭":selected==ControllerBindings.Action.VR_TIMELINE?"选择进度":selected.label);
@@ -1233,6 +1234,7 @@ public final class PlayerActivity extends Activity {
         if(!quickOpen)return;
         long now=android.os.SystemClock.uptimeMillis();
         if(!vrInputAvailable()||controlsVisible||now-quickLast>=8000||quickMarks&&vrMarks==null){stopQuick();return;}
+        if(quickMarks&&vrMarks.manual){handler.postDelayed(quickTick,60);return;}
         float delta=VrProjection.wrap(vrVideo.headYaw()-quickYaw);
         if(!vrTracking||!vrVideo.hasTracking()){
             if(now-quickOpened>1700L*(quickMarks&&vrMarks!=null?vrMarks.items.size()+2:QUICK.length+1)){stopQuick();return;}
@@ -1250,6 +1252,7 @@ public final class PlayerActivity extends Activity {
             if(input!=CompactRemote.Input.PRIMARY){stopQuick();return;}
             if(quickMarks){
                 if(vrMarks==null||!vrMarks.ready)return;
+                if(turnBookmarkPage())return;
                 long target=vrMarks.index==0?-1:vrMarks.position();
                 stopQuick();
                 if(target<0)openVrMarks(true);else seekTo(target);
@@ -1263,7 +1266,11 @@ public final class PlayerActivity extends Activity {
             if(selected!=ControllerBindings.Action.NONE)performAction(selected);
             return;
         }
-        if(vrMarks!=null){closeVrMarks();return;}
+        if(vrMarks!=null){
+            if(input==CompactRemote.Input.PRIMARY)performAction(ControllerBindings.Action.TOGGLE);
+            else closeVrMarks();
+            return;
+        }
         if(vrVideo.timelineVisible()){vrVideo.toggleTimeline();return;}
         if(input==CompactRemote.Input.LONG)performAction(ControllerBindings.Action.RECENTER);
         else if(input==CompactRemote.Input.MARK)openVrMarks(true);
@@ -1280,6 +1287,7 @@ public final class PlayerActivity extends Activity {
         cancelHoldSpeed();
         showControls(false);
         VrBookmarks menu=vrMarks=new VrBookmarks();
+        if(controller!=null)handler.post(()->{if(vrMarks==menu&&controller!=null)controller.clearHeld();});
         long id=file.optLong("id"),moment=positionMs();
         vrVideo.bookmarkPanel(save?"正在保存 "+clock(moment):"正在读取书签…");
         network.execute(()->{
@@ -1306,10 +1314,13 @@ public final class PlayerActivity extends Activity {
         handler.postDelayed(()->{if(vrMarks==menu)closeVrMarks();},1500);
     }
     private void drawVrMarks(){
-        if(quickOpen&&quickMarks){drawQuick();return;}
-        VrBookmarks menu=vrMarks;
-        vrVideo.bookmarkPanel(menu.index==0?"＋ 保存当前时间点   ·   "+menu.items.size()+" 个书签":
-            menu.index+" / "+menu.items.size()+"    "+clock(menu.position())+"    "+menu.title());
+        if(quickMarks)quickLast=android.os.SystemClock.uptimeMillis();
+        vrVideo.bookmarkWheel(vrMarks.wheel());
+    }
+    private boolean turnBookmarkPage(){
+        if(!vrMarks.turnPage())return false;
+        drawVrMarks();
+        return true;
     }
     private void performAction(ControllerBindings.Action action){
         if(action==ControllerBindings.Action.VR_SPEED&&vrEnabled&&player!=null){
@@ -1344,6 +1355,7 @@ public final class PlayerActivity extends Activity {
                 case FORWARD:case ZOOM_OUT:vrMarks.move(1);drawVrMarks();break;
                 case BACKWARD:case ZOOM_IN:vrMarks.move(-1);drawVrMarks();break;
                 case TOGGLE:
+                    if(turnBookmarkPage())return;
                     if(vrMarks.index==0)openVrMarks(true);
                     else{long target=vrMarks.position();closeVrMarks();seekTo(target);}
                     break;
@@ -1392,6 +1404,17 @@ public final class PlayerActivity extends Activity {
         if(!vrEnabled||!vrHeadset)showControls(true);
     }
     @Override public boolean dispatchKeyEvent(KeyEvent event){
+        if(vrMarks!=null){
+            int code=event.getKeyCode();
+            boolean confirm=code==KeyEvent.KEYCODE_BUTTON_A||code==KeyEvent.KEYCODE_DPAD_CENTER||code==KeyEvent.KEYCODE_ENTER;
+            if(confirm||code==KeyEvent.KEYCODE_BUTTON_B){
+                if(event.getAction()==KeyEvent.ACTION_UP&&!event.isCanceled()){
+                    if(confirm&&vrMarks.ready)performAction(ControllerBindings.Action.TOGGLE);
+                    else if(!confirm){if(quickOpen)stopQuick();else closeVrMarks();}
+                }
+                return true;
+            }
+        }
         if(quickOpen&&event.getKeyCode()==KeyEvent.KEYCODE_BACK){
             if(event.getAction()==KeyEvent.ACTION_UP)stopQuick();
             return true;
@@ -1404,7 +1427,17 @@ public final class PlayerActivity extends Activity {
             :root!=null&&keyboardShortcut(event);
         return handled||super.dispatchKeyEvent(event);
     }
+    private boolean wheelStickHeld;
     @Override public boolean dispatchGenericMotionEvent(MotionEvent event){
+        if((vrMarks!=null||wheelStickHeld)&&event.getActionMasked()==MotionEvent.ACTION_MOVE&&
+                (event.isFromSource(android.view.InputDevice.SOURCE_JOYSTICK)||
+                 event.isFromSource(android.view.InputDevice.SOURCE_GAMEPAD)||
+                 event.isFromSource(android.view.InputDevice.SOURCE_DPAD))){
+            int sector=BookmarkWheel.direction(event,vrMarks==null?1:vrMarks.sectors());
+            wheelStickHeld=sector>=0;
+            if(vrMarks!=null&&vrMarks.ready&&vrMarks.select(sector))drawVrMarks();
+            return true;
+        }
         int action=event.getActionMasked();
         if(root!=null&&event.isFromSource(android.view.InputDevice.SOURCE_MOUSE)
                 &&(action==MotionEvent.ACTION_HOVER_MOVE||action==MotionEvent.ACTION_HOVER_ENTER))
