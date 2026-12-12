@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import time
+from .transcode_policy import DEFAULTS, ENCODERS, SPEEDS, encoding_options, profiles
 from .core import check_cancelled, tool
 
 SECONDS = 10
@@ -91,7 +92,7 @@ def probe(path, cancelled):
     return int(stream['width']), int(stream['height']), duration
 
 
-def convert(directory, file, cancelled=None, report=None):
+def convert(directory, file, cancelled=None, report=None, settings=None):
     if not tool('ffprobe') or not tool('ffmpeg'):
         raise ValueError('请安装 FFmpeg 和 FFprobe')
     source = Path(file['path'])
@@ -104,8 +105,14 @@ def convert(directory, file, cancelled=None, report=None):
         return 'skipped'
     folder.mkdir(parents=True, exist_ok=True)
     count = max(1, math.ceil((duration-.015)/SECONDS))
-    base = [tool('ffmpeg'),'-nostdin','-v','error','-xerror','-y','-filter_threads','1']
+    base = [tool('ffmpeg'),'-nostdin','-v','error','-xerror','-y']
+    # Keep the same encoder across resumed segments (including pre-GPU jobs).
+    profile = folder / 'profile.json'
+    choices = profiles(settings or DEFAULTS)
+    if (folder / '0000000.mp4').is_file():
+        choices = [json.loads(profile.read_text()) if profile.exists() else ('libx264', 'quiet')]
     parts = []
+    try_hw_decode = True
     def validate():
         check_cancelled(cancelled)
         if location(directory, file) != folder:
@@ -118,19 +125,39 @@ def convert(directory, file, cancelled=None, report=None):
         parts.append(part)
         if part.is_file() and not part.is_symlink():
             continue
-        if report:
-            report(i,count+1,f'第 {i+1}/{count} 段')
-        validate()
         temp = folder / 'encoding.tmp.mp4'
-        temp.unlink(missing_ok=True)
         scale = f'scale={MAX_WIDTH}:{MAX_HEIGHT}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=fast_bilinear'
-        run([*base,'-threads','2','-ss',str(i*SECONDS),'-i',str(source),
-             '-t',str(min(SECONDS,duration-i*SECONDS)),'-map','0:V:0','-an','-sn',
-             '-vf','fps=30:start_time=0,'+scale,'-c:v','libx264','-threads','2','-preset','veryfast',
-             '-pix_fmt','yuv420p','-crf','22','-maxrate','18M','-bufsize','36M',str(temp)],cancelled)
-        if abs(probe(temp,cancelled)[2]-min(SECONDS,duration-i*SECONDS)) > .1:
-            raise ValueError('片段时长异常')
+        length = min(SECONDS, duration-i*SECONDS)
+        for codec, speed in choices:
+            validate()
+            if report:
+                report(i,count+1,f'第 {i+1}/{count} 段 · {ENCODERS[codec]} · {SPEEDS[speed]}')
+            temp.unlink(missing_ok=True)
+            decode, encode = encoding_options(codec, speed)
+            # A GPU may encode 4K even when its decoder cannot accept the 8K source.
+            modes = [True, False] if try_hw_decode and codec != 'libx264' else [False]
+            for hardware in modes:
+                accel = ['-hwaccel','auto'] if hardware else []
+                try:
+                    run([*base,*decode,*accel,'-ss',str(i*SECONDS),'-i',str(source),
+                         '-t',str(length),'-map','0:V:0','-an','-sn',
+                         '-vf','fps=30:start_time=0,'+scale,*encode,str(temp)],cancelled)
+                    if abs(probe(temp,cancelled)[2]-length) > .1:
+                        raise ValueError('片段时长异常')
+                except ValueError:
+                    if not hardware and codec == choices[-1][0]:
+                        raise
+                    continue
+                break
+            else:
+                continue
+            try_hw_decode = hardware
+            choices = [(codec, speed)]
+            break
         validate()
+        if i == 0:
+            profile.unlink(missing_ok=True)
+            profile.write_text(json.dumps(choices[0]))
         os.replace(temp,part)
     if report:
         report(count,count+1,'合并视频与音频')
@@ -153,10 +180,11 @@ def convert(directory, file, cancelled=None, report=None):
     for part in parts:
         part.unlink(missing_ok=True)
     manifest.unlink(missing_ok=True)
+    profile.unlink(missing_ok=True)
     return 'created'
 
 
-def batch(library, ids, progress, directory=None):
+def batch(library, ids, progress, directory=None, settings=None):
     directory = Path(directory or library.directory)
     stats = dict(created=0, existing=0, skipped=0, errors=[])
     for index, identifier in enumerate(ids):
@@ -173,7 +201,7 @@ def batch(library, ids, progress, directory=None):
             if phone_copy(library, row):
                 stats['existing'] += 1
                 continue
-            outcome = convert(directory,row,progress.cancelled,report)
+            outcome = convert(directory,row,progress.cancelled,report,settings)
             if outcome != 'skipped':
                 library.set_setting(f'mobile4k:{identifier}', str(directory))
             stats[outcome] += 1

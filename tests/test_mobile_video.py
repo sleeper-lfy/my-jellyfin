@@ -120,3 +120,94 @@ def test_mobile_copy_folder_is_not_imported(library,tmp_path):
     assert in_move_staging(tmp_path/mobile.STORE/'key'/'mobile.mp4')
     assert in_move_staging(tmp_path/mobile.STORE/'key'/'0000001.mp4')
     assert not in_move_staging(tmp_path/'ordinary'/'video.mp4')
+
+
+def test_gpu_fallback_and_resume_profile(tmp_path, monkeypatch):
+    from lumen.transcode_policy import DEFAULTS
+    source = tmp_path / 'video.mp4'
+    source.touch()
+    file = dict(id=1, path=str(source), root=str(tmp_path), digest='test')
+    folder = mobile.location(tmp_path, file)
+    attempts = []
+    monkeypatch.setattr(mobile, 'tool', lambda name: name)
+    def probe(path, cancelled):
+        if path == source:
+            return 7680, 4320, 20
+        return 3840, 2160, 20 if path.name.startswith('joining') else 10
+    def encode(args, cancelled, *rest):
+        from pathlib import Path
+        codec = args[args.index('-c:v') + 1]
+        attempts.append((codec, '-hwaccel' in args))
+        if codec == 'h264_nvenc':
+            raise ValueError('no device')
+        if codec == 'h264_qsv' and '-hwaccel' in args:
+            raise ValueError('unsupported decoder')
+        Path(args[-1]).touch()
+    monkeypatch.setattr(mobile, 'probe', probe)
+    monkeypatch.setattr(mobile, 'run', encode)
+    with pytest.raises(ImportCancelled):
+        mobile.convert(tmp_path, file, (folder/'0000000.mp4').exists)
+    assert mobile.convert(tmp_path, file, settings={**DEFAULTS, 'encoder':'libx264'}) == 'created'
+    assert attempts == [('h264_nvenc', True), ('h264_nvenc', False),
+                        ('h264_qsv', True), ('h264_qsv', False),
+                        ('h264_qsv', True), ('h264_qsv', False), ('copy', False)]
+
+
+def test_game_monitor_delayed_resume(monkeypatch):
+    from lumen import transcode_policy as policy
+    now = [100]
+    monkeypatch.setattr(policy.time, 'monotonic', lambda: now[0])
+    monkeypatch.setattr(policy, 'game_active', lambda fullscreen, names:
+                        not fullscreen and 'game.exe' in names and now[0] == 100)
+    monitor = policy.GameMonitor(dict(fullscreen=False, games=' Example.exe， GAME.exe '))
+    assert monitor()
+    now[0] += 8
+    assert monitor()
+    now[0] += 2
+    assert not monitor()
+
+
+def test_game_releases_slot_and_manual_pause_still_applies(qapp, tmp_path):
+    import threading
+    from lumen.ui import MainWindow
+    from test_pc_stability import until
+    window = MainWindow(tmp_path/'data')
+    playing = threading.Event()
+    playing.set()
+    finished = threading.Event()
+    def convert(lib, progress):
+        finished.set()
+        return {}
+    convert.game_monitor = playing.is_set
+    convert.dedupe = 'mobile-4k'
+    try:
+        window.run_job('转码', convert, resource='cpu', background=True)
+        until(qapp, lambda: any(job.parked for job in window.jobs))
+        job = next(job for job in window.jobs if job.parked)
+        job.individual_pause.set()
+        playing.clear()
+        assert not finished.wait(.3)
+        job.individual_pause.clear()
+        until(qapp, lambda: finished.is_set() and not window.jobs)
+    finally:
+        playing.clear()
+        window.close()
+
+
+def test_transcode_settings_persist(qapp, tmp_path, monkeypatch):
+    from lumen.ui import MainWindow, QDialog, QComboBox, QLineEdit
+    from lumen.transcode_policy import DEFAULTS
+    window = MainWindow(tmp_path/'data')
+    def edit(dialog):
+        encoder, speed = dialog.findChildren(QComboBox)
+        encoder.setCurrentIndex(encoder.findData('libx264'))
+        speed.setCurrentIndex(speed.findData('balanced'))
+        dialog.findChild(QLineEdit).setText('game.exe')
+        return 1
+    try:
+        monkeypatch.setattr(QDialog, 'exec', edit)
+        window.mobile_video_settings(DEFAULTS.copy())
+        assert window.library.setting('mobile_4k_settings') == dict(
+            fullscreen=True, games='game.exe', encoder='libx264', speed='balanced')
+    finally:
+        window.close()

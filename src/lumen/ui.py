@@ -116,15 +116,20 @@ class Job(QThread):
         self.waiting_for_slot = True
         self.individual_pause = threading.Event()
         self.yield_to_user = threading.Event()
+        self.game_monitor = getattr(function, 'game_monitor', None)
         self.parked = False
         self.heartbeat = time.monotonic()
 
+    def should_park(self):
+        return (self.individual_pause.is_set() or self.yield_to_user.is_set() or
+                (self.game_monitor is not None and self.game_monitor()))
+
     def cancelled(self):
         self.heartbeat=time.monotonic()
-        if self.budget and (self.individual_pause.is_set() or self.yield_to_user.is_set()):
+        if self.budget and self.should_park():
             self.budget.release()
             self.parked=True
-            while (self.individual_pause.is_set() or self.yield_to_user.is_set()) and not self.isInterruptionRequested():time.sleep(.1)
+            while self.should_park() and not self.isInterruptionRequested():time.sleep(.1)
             self.budget.acquire(self.isInterruptionRequested,resource=self.resource,background=self.background)
             self.parked=False
             self.heartbeat=time.monotonic()
@@ -161,7 +166,7 @@ class Job(QThread):
             cancellable.process_cancelled=self.isInterruptionRequested
             def yield_requested():
                 self.heartbeat=time.monotonic()
-                return self.individual_pause.is_set() or self.yield_to_user.is_set() or self.paused.is_set() or (
+                return self.should_park() or self.paused.is_set() or (
                     self.budget and (self.budget.paused or self.background and self.budget.playback))
             cancellable.yield_requested=yield_requested
             report.cancelled=cancellable
@@ -3901,8 +3906,39 @@ class MainWindow(QMainWindow):
         except Exception as error:
             QMessageBox.warning(self, '无法播放', str(error))
 
+    def mobile_video_settings(self, settings):
+        from .transcode_policy import ENCODERS, SPEEDS
+        dialog = QDialog(self)
+        dialog.setWindowTitle('手机 4K · 转码设置')
+        form = QFormLayout(dialog)
+        encoder, speed = QComboBox(), QComboBox()
+        for field, widget, items in [('encoder', encoder, ENCODERS), ('speed', speed, SPEEDS)]:
+            for key, label in items.items():
+                widget.addItem(label, key)
+            widget.setCurrentIndex(widget.findData(settings[field]))
+        form.addRow('编码器', encoder)
+        form.addRow('速度', speed)
+        form.addRow(QLabel('低占用限制为实时速度。快速模式最多用 8 个 CPU 编码线程。'))
+        fullscreen = QCheckBox('Windows 检测到全屏游戏或演示时暂停')
+        fullscreen.setChecked(settings['fullscreen'])
+        form.addRow(fullscreen)
+        games = QLineEdit(settings['games'])
+        games.setPlaceholderText('例如 game.exe, other.exe')
+        form.addRow('额外游戏进程', games)
+        form.addRow(QLabel('窗口化游戏可填写进程名，用逗号分隔。进程运行期间始终暂停。\n退出约 10 秒后继续。已分段的视频续用原编码器和速度。'))
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        form.addRow(buttons)
+        if dialog.exec():
+            settings.update(encoder=encoder.currentData(), speed=speed.currentData(),
+                            fullscreen=fullscreen.isChecked(), games=games.text().strip())
+            self.library.set_setting('mobile_4k_settings', settings.copy())
+
     def mobile_video_dialog(self):
         from .mobile_video import batch, STORE
+        from .transcode_policy import DEFAULTS, ENCODERS, SPEEDS, GameMonitor
+        settings = {**DEFAULTS, **self.library.setting('mobile_4k_settings', {})}
         from .dialogs import existing_directory
         if self._browse_job is not None or self._browse_pending is not None:
             self.status.setText('请等待列表加载完成')
@@ -3929,11 +3965,17 @@ class MainWindow(QMainWindow):
         start.setEnabled(bool(ids))
         resume = box.addButton(f'继续上次队列（{len(previous)}）', QMessageBox.ButtonRole.ActionRole)
         resume.setEnabled(bool(previous))
+        configure = box.addButton('转码设置…', QMessageBox.ButtonRole.ActionRole)
         choose = box.addButton('选择磁盘目录…', QMessageBox.ButtonRole.ActionRole)
         box.addButton(QMessageBox.StandardButton.Cancel)
         while True:
-            box.setInformativeText(info+str(Path(directory)/STORE))
+            policy = '全屏暂停' if settings['fullscreen'] else '全屏不暂停'
+            box.setInformativeText(f"{ENCODERS[settings['encoder']]} · {SPEEDS[settings['speed']]} · {policy}\n"
+                                   + info + str(Path(directory)/STORE))
             box.exec()
+            if box.clickedButton() == configure:
+                self.mobile_video_settings(settings)
+                continue
             if box.clickedButton() != choose:
                 break
             directory = existing_directory(self,'选择 4K 副本保存位置',directory) or directory
@@ -3947,7 +3989,8 @@ class MainWindow(QMainWindow):
         self.library.set_setting('mobile_4k_directory',directory)
         self.library.set_setting('mobile_4k_queue', ids)
         def convert(lib, progress):
-            return batch(lib, ids, progress, directory)
+            return batch(lib, ids, progress, directory, settings)
+        convert.game_monitor = GameMonitor(settings)
         convert.dedupe = 'mobile-4k'
         def done(result):
             self.status.setText(f"手机 4K · 新增 {result['created']} · 已有 {result['existing']} · 跳过 {result['skipped']} · 失败 {len(result['errors'])}（详情见任务中心）")
@@ -4133,6 +4176,8 @@ class MainWindow(QMainWindow):
                         state,detail='paused','已让出名额' if live.parked else '正在等待安全暂停点'
                     elif live and live.yield_to_user.is_set():
                         state,detail='paused','等待手动任务完成后继续'
+                    elif live and live.game_monitor and live.game_monitor.active:
+                        state,detail='paused','游戏或全屏演示期间暂停，结束后自动继续'
                     elif live and live.waiting_for_slot:
                         state,detail='queued','等待后台处理名额'
                     elif live and live.background and self.task_budget.playback:
