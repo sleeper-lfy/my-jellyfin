@@ -47,16 +47,17 @@ def test_batch_skips_missing_ambiguous_and_conflicting(library,tmp_path):
     assert not (tmp_path/'A_B').exists()
 
 
-def test_changed_destination_stops_before_first_move(library,tmp_path):
+def test_changed_destination_skips_only_conflicting_movie(library,tmp_path):
     first, source = add_video(library,tmp_path,'ABC-123.mp4')
     second, other = add_video(library,tmp_path,'XYZ-222.mp4')
     plan = plan_collection(library,'movie',[first,second])['plan']
     target = Path(plan[-1]['target'])
     target.parent.mkdir(parents=True)
     target.write_bytes(b'existing')
-    with pytest.raises(FileExistsError):
-        execute_collection(library,plan)
-    assert target.read_bytes()==b'existing' and source.exists() and other.exists()
+    result = execute_collection(library,plan)
+    assert result['completed'] == 1 and result['skipped'][0]['work_id'] == second
+    assert target.read_bytes()==b'existing' and not source.exists() and other.exists()
+    assert Path(plan[0]['target']).is_file()
 
 
 def test_catalog_menu_preview_and_cancel(qapp,tmp_path,monkeypatch):
@@ -187,8 +188,8 @@ def test_preview_does_not_wait_for_disk_or_read_video(qapp,tmp_path,monkeypatch)
         until(qapp,lambda:dialog.table.rowCount()==1)
         assert not window.jobs and not window.job_queue
         source.write_bytes(b'changed since preview')
-        with pytest.raises(ValueError,match='已改变'):
-            execute_collection(window.library,dialog.plan)
+        result = execute_collection(window.library,dialog.plan)
+        assert result['completed'] == 0 and '已改变' in result['skipped'][0]['reason']
         assert source.exists()
         dialog.reject()
         until(qapp,lambda:not window._auxiliary_jobs)
@@ -267,7 +268,7 @@ def test_imported_code_directory_is_not_a_library_root(library, tmp_path, kind, 
     preview = plan_collection(library, kind, [identifier], preview_only=True)
     target = root / '小林' / code.upper() / video.name
     assert preview['plan'][0]['target'] == str(target)
-    task = execute_collection(library, preview['plan'])
+    task, = execute_collection(library, preview['plan'])['move_tasks']
     assert not video.parent.exists()
     assert target.with_suffix('.zh.srt').read_text() == 'subtitle'
     assert plan_collection(library, kind, [identifier], preview_only=True)['unchanged'] == 1
@@ -313,3 +314,76 @@ def test_split_movie_copies_common_metadata_once(library, tmp_path):
     assert (target / 'movie.nfo').read_text() == '<movie/>'
     assert (target / 'poster.jpg').read_bytes() == b'poster'
     assert (folder / 'poster.jpg').exists()
+
+
+def test_playing_movie_skips_all_parts_and_continues(library, tmp_path):
+    root = tmp_path / 'AV'
+    first, source = add_video(library, root, 'PFES-103-CD1.mp4')
+    second = root / 'PFES-103-CD2.mp4'
+    second.write_bytes(b'part2')
+    subtitle = source.with_suffix('.srt')
+    subtitle.write_text('captions')
+    with library.db:
+        part = library.db.execute(
+            "INSERT INTO files(work_id,path,root,digest,duration) VALUES (?,?,?,'part2',60)",
+            (first, str(second), str(root))).lastrowid
+    other, video = add_video(library, root, 'ABC-123.mp4')
+    plan = plan_collection(library, 'movie', [first, other], preview_only=True)['plan']
+    with library.db:
+        library.db.execute("INSERT INTO sessions VALUES('playing',?,'now',NULL,0)", (part,))
+    result = execute_collection(library, plan)
+    assert result['completed'] == 1 and len(result['skipped']) == 1
+    assert str(second) in result['skipped'][0]['reason']
+    assert source.exists() and second.exists() and subtitle.exists()
+    assert not video.exists() and (root/'小林/ABC-123'/video.name).is_file()
+
+
+def test_missing_video_does_not_stop_others_or_swallow_cancel(library,tmp_path):
+    from lumen.core import ImportCancelled
+    missing, source = add_video(library,tmp_path,'XYZ-222.mp4')
+    valid, other = add_video(library,tmp_path,'ABC-123.mp4')
+    plan = plan_collection(library,'movie',[missing,valid],preview_only=True)['plan']
+    with pytest.raises(ImportCancelled):
+        execute_collection(library,plan,cancelled=lambda:True)
+    assert source.exists() and other.exists()
+    source.unlink()
+    result = execute_collection(library,plan)
+    assert result['completed'] == 1 and result['skipped'][0]['work_id'] == missing
+    assert not other.exists()
+
+
+def test_same_volume_move_and_undo_do_not_read_video(library,tmp_path,monkeypatch):
+    from lumen.files import undo_move
+    work, source = add_video(library,tmp_path,'ABC-123.mp4')
+    sub = source.with_suffix('.srt')
+    sub.write_text('caption')
+    identity = source.stat().st_ino
+    def forbidden(*args,**kwargs):
+        raise AssertionError('same-volume video should never be copied or hashed')
+    with monkeypatch.context() as patch:
+        patch.setattr('lumen.files.fingerprint',forbidden)
+        patch.setattr(Path,'open',forbidden)
+        plan = plan_collection(library,'movie',[work],preview_only=True)['plan']
+        result = execute_collection(library,plan)
+        assert result['completed'] == 1
+        assert Path(plan[0]['target']).stat().st_ino == identity
+        undo_move(library,result['move_tasks'][0])
+    assert source.stat().st_ino == identity and sub.read_text() == 'caption'
+
+
+def test_rename_resume_after_interruption(library,tmp_path,monkeypatch):
+    from lumen.files import plan_move, execute_move
+    from lumen import drop_moves
+    work, source = add_video(library,tmp_path,'ABC-123.mp4')
+    plan = plan_move(library,work,tmp_path/'out')
+    rename = drop_moves._rename
+    def interrupt(old,new):
+        rename(old,new)
+        raise RuntimeError('interrupted')
+    with monkeypatch.context() as patch:
+        patch.setattr(drop_moves,'_rename',interrupt)
+        with pytest.raises(RuntimeError,match='interrupted'):
+            execute_move(library,plan,task_id='rename-interrupt')
+    assert not source.exists()
+    execute_move(library,task_id='rename-interrupt')
+    assert library.work(work)['files'][0]['path'] == plan[0]['target']

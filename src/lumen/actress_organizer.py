@@ -2,7 +2,7 @@
 from collections import defaultdict
 from pathlib import Path
 
-from .core import check_cancelled, fingerprint
+from .core import check_cancelled
 from .files import execute_move, file_snapshot, plan_move
 
 ACTRESS_RULE = {'folder': '{actress}/{code}', 'filename': ''}
@@ -120,7 +120,34 @@ def expand_preview(library, pairs, cancelled, progress):
 
 
 def execute_collection(library, pairs, cancelled=None, progress=None):
-    if pairs and "work_id" in pairs[0]:
+    """Isolate file errors per movie, retaining a recovery journal for each move."""
+    groups = defaultdict(list)
+    for pair in pairs:
+        groups[pair['work_id']].append(pair)
+    skipped, moves = [], []
+    total = len(groups)
+    for index, (identifier, group) in enumerate(groups.items()):
+        check_cancelled(cancelled)
+        def report(done, count, message):
+            if progress:
+                progress(index + done / max(count, 1), total, message)
+        try:
+            playing = library.db.execute("""
+                SELECT f.path FROM files f JOIN sessions s ON s.file_id=f.id
+                WHERE f.work_id=? AND s.ended IS NULL LIMIT 1
+            """, (identifier,)).fetchone()
+            if playing:
+                raise ValueError('正在播放：' + playing[0])
+            moves.append(_move_movie(library, group, cancelled, report))
+        except (OSError, ValueError) as error:
+            skipped.append({'work_id': identifier, 'source': group[0]['source'], 'reason': str(error)})
+        if progress:
+            progress(index + 1, total, f'已整理 {len(moves)} 部 · 跳过 {len(skipped)} 部')
+    return {'completed': len(moves), 'skipped': skipped, 'move_tasks': moves}
+
+
+def _move_movie(library, pairs, cancelled, progress):
+    if 'scope' in pairs[0]:
         pairs = expand_preview(library, pairs, cancelled, progress)
     check_paths(library, pairs)
     verified = []
@@ -129,15 +156,9 @@ def execute_collection(library, pairs, cancelled=None, progress=None):
         item = pair.copy()
         if 'snapshot' in item:
             source = Path(item['source'])
-            snapshot = item.pop('snapshot')
+            snapshot = tuple(item['snapshot'])
             if source.is_symlink() or file_snapshot(source) != snapshot:
                 raise ValueError(f'预览后文件已改变，请重新预览：{source}')
-            def report(done, total):
-                if progress:
-                    progress(index + done / max(total, 1), len(pairs), f'校验 {source.name} · {done*100//max(total,1)}%')
-            item['digest'] = fingerprint(source, progress=report, cancelled=cancelled)
-            if file_snapshot(source) != snapshot:
-                raise ValueError(f'校验期间文件已改变：{source}')
         verified.append(item)
     check_paths(library, verified)
     return execute_move(library, verified, cancelled=cancelled)
@@ -171,6 +192,7 @@ def plan_collection(library, kind, work_ids, scope=None, cancelled=None, progres
             if not preview_only:check_paths(library, pairs)
             candidates[identifier] = title, pairs
             for pair in pairs:
+                pair['work_id'] = identifier
                 targets[pair['target'].casefold()].add(identifier)
                 sources[pair['source'].casefold()].add(identifier)
         except (OSError, ValueError, TypeError, AttributeError) as error:

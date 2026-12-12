@@ -282,7 +282,11 @@ def test_httpx_plugin_request_can_cancel_while_waiting_for_headers(library,monke
     finally:release.set();server.shutdown();server.server_close();thread.join(2)
 
 
-def test_cancelled_move_preserves_source_and_can_resume(library,tmp_path):
+def test_cancelled_move_preserves_source_and_can_resume(library,tmp_path,monkeypatch):
+    import errno
+    def cross_volume(*args):
+        raise OSError(errno.EXDEV, 'different volumes')
+    monkeypatch.setattr('lumen.drop_moves._rename',cross_volume)
     from lumen.files import plan_move,execute_move
     work=add_work(library,'Move cancellation');source=tmp_path/'input.mp4';source.write_bytes(b'media'*2_000_000)
     with library.db:library.db.execute('UPDATE files SET path=?,root=? WHERE work_id=?',(str(source),str(tmp_path),work))

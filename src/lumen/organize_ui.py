@@ -277,11 +277,18 @@ def show_collection_organizer(window, kind, ids, scope):
         issues.setVisible(bool(skipped))
         execute.setEnabled(bool(dialog.plan))
 
+    def finished(result):
+        count = len(result['skipped'])
+        summary = f"整理完成 · 成功 {result['completed']} 部 · 跳过 {count} 部"
+        if count:
+            summary += ' · 跳过原因请查看任务中心的批量整理任务详情'
+        window.status.setText(summary)
+
     def apply():
         plan = dialog.plan
         if plan:
             window.run_job('按女演员和番号整理文件',
-                           lambda lib, p: execute_collection(lib, plan, cancelled=getattr(p, 'cancelled', None), progress=p))
+                           lambda lib, p: execute_collection(lib, plan, cancelled=getattr(p, 'cancelled', None), progress=p), finished)
 
     dialog.accepted.connect(apply)
     dialog.closed = False

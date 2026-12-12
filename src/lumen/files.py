@@ -1,4 +1,5 @@
 """Journaled, no-overwrite file moves with verified cross-volume copies."""
+import errno
 import json
 import os
 from pathlib import Path
@@ -9,8 +10,8 @@ from .core import fingerprint, SIDECARS, check_cancelled, ImportCancelled
 
 def related_files(source):
     """Sidecars that belong to one video: same stem in the same directory."""
-    return [p for p in source.parent.iterdir() if p.is_file() and p.suffix.lower() in SIDECARS and
-            (p.stem == source.stem or p.name.startswith(source.stem + '.'))]
+    return [p for p in source.parent.iterdir() if p.suffix.lower() in SIDECARS and
+            (p.stem == source.stem or p.name.startswith(source.stem + '.')) and p.is_file()]
 
 
 def plan_delete(library, work_id, file_ids=None):
@@ -156,8 +157,7 @@ def plan_move(library, work_id, destination, rule=None, cancelled=None, media_li
                 continue
             if target.exists():
                 raise FileExistsError(f'目标已存在：{target}')
-            verification = ({'snapshot': file_snapshot(p)} if preview_only and p == source
-                            else {'digest': hash_file(p)})
+            verification = {'snapshot': file_snapshot(p)}
             if f['id'] in cleanup:
                 verification['cleanup_root'] = cleanup[f['id']]
             pairs.append({'source': str(p), 'target': str(target), **verification,
@@ -196,6 +196,40 @@ def plan_move(library, work_id, destination, rule=None, cancelled=None, media_li
     return pairs
 
 
+def _try_rename(item, source, target, save, cancelled):
+    """Persist intent first, so a crash after rename can be reconciled by file ID."""
+    from .drop_moves import _rename
+    expected = tuple(item['snapshot'])
+    if source.is_symlink() or target.is_symlink():
+        raise ValueError('不移动符号链接')
+    if source.exists():
+        if not source.is_file() or file_snapshot(source) != expected:
+            raise ValueError(f'源文件已改变：{source}')
+        if target.exists():
+            raise FileExistsError(f'目标已存在：{target}')
+        if not expected[1] or expected[0] != target.parent.stat().st_dev:
+            return False
+        if item['state'] == 'pending':
+            item['state'] = 'renaming'
+            save('running')
+        check_cancelled(cancelled)
+        if file_snapshot(source) != expected:
+            raise ValueError(f'源文件已改变：{source}')
+        try:
+            _rename(source, target)
+        except OSError as error:
+            if error.errno in (errno.EXDEV, errno.ENOTSUP, errno.ENOSYS) or getattr(error, 'winerror', None) == 17:
+                return False
+            raise
+    elif item['state'] != 'renaming':
+        raise FileNotFoundError(f'源文件不存在：{source}')
+    # POSIX rename changes ctime. Store the new value for subsequent undo checks.
+    if not target.is_file() or target.is_symlink() or file_snapshot(target)[:4] != expected[:4]:
+        raise ValueError(f'移动后文件身份不匹配，请检查：{target}')
+    item['snapshot'] = file_snapshot(target)
+    return True
+
+
 def execute_move(library, pairs=None, task_id=None, cancelled=None):
     def hash_file(path):return fingerprint(path,cancelled=cancelled) if cancelled else fingerprint(path)
     task_id = task_id or uuid.uuid4().hex
@@ -216,6 +250,14 @@ def execute_move(library, pairs=None, task_id=None, cancelled=None):
                 continue
             source, target = Path(p['source']), Path(p['target'])
             target.parent.mkdir(parents=True, exist_ok=True)
+            if 'snapshot' in p and p['state'] in {'pending', 'renaming'}:
+                if p.get('keep_source') or not _try_rename(p, source, target, save, cancelled):
+                    expected = tuple(p['snapshot'])
+                    p['digest'] = hash_file(source)
+                    if file_snapshot(source) != expected:
+                        raise ValueError(f'源文件已改变：{source}')
+                    del p['snapshot']
+                    p['state'] = 'pending'
             if p['state'] in {'pending', 'copying'}:
                 if not source.is_file() or hash_file(source) != p['digest']:
                     raise ValueError(f'源文件已改变：{source}')
@@ -270,6 +312,7 @@ def execute_move(library, pairs=None, task_id=None, cancelled=None):
                     if hash_file(source) != p['digest']:
                         raise IOError('源文件在整理期间发生改变，保留两份文件')
                     source.unlink()
+            if p['state'] in {'published', 'renaming'}:
                 if p['file_id']:
                     with library.db:
                         library.db.execute('UPDATE files SET path=?,root=? WHERE id=?', (str(target), p['root'], p['file_id']))
@@ -323,7 +366,8 @@ def undo_move(library, identifier, cancelled=None, progress=None):
                 or library.db.execute('SELECT 1 FROM files WHERE path=?',(str(target),)).fetchone()):
             raise ValueError('原目录不可用或位置已被占用：'+str(target))
         if (source.is_symlink() or not source.is_file() or not source.resolve().is_relative_to(Path(item['root']).resolve())
-                or fingerprint(source,cancelled=cancelled)!=item['digest']):
+                or (file_snapshot(source) != tuple(item['snapshot']) if 'snapshot' in item
+                    else fingerprint(source,cancelled=cancelled)!=item['digest'])):
             raise ValueError('整理后的文件缺失或已改变：'+str(source))
         if item['file_id'] is not None:
             file=library.db.execute('SELECT path,root FROM files WHERE id=?',(item['file_id'],)).fetchone()
@@ -332,6 +376,7 @@ def undo_move(library, identifier, cancelled=None, progress=None):
             if library.db.execute('SELECT 1 FROM sessions WHERE file_id=? AND ended IS NULL',(item['file_id'],)).fetchone():
                 raise ValueError('视频仍在播放，请停止后再撤销')
         reverse.append(dict(source=str(source),target=str(target),root=str(root),file_id=item['file_id'],
-                            digest=item['digest'],state='pending'))
+                            state='pending', **({'snapshot':item['snapshot']} if 'snapshot' in item
+                                                else {'digest':item['digest']})))
     if not reverse:raise ValueError('没有可撤销的移动文件')
     return execute_move(library,reverse,task_id=undo_id,cancelled=cancelled)

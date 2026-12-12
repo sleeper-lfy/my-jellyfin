@@ -233,6 +233,9 @@ def test_recovery_after_publication_before_source_delete(library,video_factory,t
     plan=plan_move(library,w['id'],tmp_path/'target2')
     target=Path(plan[0]['target']);target.parent.mkdir(parents=True)
     shutil.copy2(source,target)
+    # Legacy verified-copy journal, before same-volume rename support.
+    plan[0].pop('snapshot')
+    plan[0]['digest']=fingerprint(source)
     plan[0]['state']='published'
     library.task('crash','move','running',plan)
     execute_move(library,task_id='crash')

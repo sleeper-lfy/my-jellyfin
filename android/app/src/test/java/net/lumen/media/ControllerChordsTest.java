@@ -364,4 +364,54 @@ public class ControllerChordsTest {
             }finally{controller.release();prefs.edit().clear().apply();}
         }
     }
+
+    @Test public void mappingPanelStaysOnSamePageAcrossCapturesAndCancel() throws Exception {
+        try(ActivityController<Activity> lifecycle=Robolectric.buildActivity(Activity.class).setup()){
+            Activity activity=lifecycle.get();
+            Host host=new Host();
+            PlayerController controller=new PlayerController(activity,host);
+            try{
+                controller.active(true);
+                controller.settings();
+                AlertDialog panel=ShadowAlertDialog.getLatestAlertDialog();
+                Object editor=field(controller,"panel");
+                android.widget.Button[] tabs=(android.widget.Button[])field(editor,"tabs");
+                android.widget.ScrollView page=((android.widget.ScrollView[])field(editor,"pages"))[1];
+                tabs[1].performClick();
+                java.util.Map<?,?> rows=(java.util.Map<?,?>)field(editor,"rows");
+                android.widget.TextView label=(android.widget.TextView)rows.get(PAN_LEFT);
+                android.view.ViewGroup line=(android.view.ViewGroup)label.getParent();
+                int a=KeyEvent.KEYCODE_BUTTON_L1,b=KeyEvent.KEYCODE_BUTTON_X;
+                line.getChildAt(2).performClick();
+                AlertDialog capture=ShadowAlertDialog.getLatestAlertDialog();
+                capture.dispatchKeyEvent(down(a));
+                capture.dispatchKeyEvent(down(b));
+                waitMs(10);
+                assertTrue(panel.isShowing());
+                assertTrue(label.getText().toString().contains(" + "));
+                assertEquals(android.view.View.VISIBLE,page.getVisibility());
+                android.widget.TextView other=(android.widget.TextView)rows.get(PAN_RIGHT);
+                android.view.ViewGroup right=(android.view.ViewGroup)other.getParent();
+                right.getChildAt(1).performClick();
+                ShadowAlertDialog.getLatestAlertDialog().dispatchKeyEvent(down(KeyEvent.KEYCODE_BUTTON_R1));
+                waitMs(10);
+                assertFalse(other.getText().toString().contains("未自定义"));
+                right.getChildAt(2).performClick();
+                ShadowAlertDialog.getLatestAlertDialog().cancel();
+                waitMs(10);
+                assertSame(editor,field(controller,"panel"));
+                assertTrue(panel.isShowing());
+                label.performClick();
+                AlertDialog remove=ShadowAlertDialog.getLatestAlertDialog();
+                remove.getListView().performItemClick(null,0,0);
+                waitMs(10);
+                assertTrue(label.getText().toString().contains("未自定义"));
+                assertFalse(other.getText().toString().contains("未自定义"));
+                assertTrue(host.actions.isEmpty());
+                panel.dismiss();
+                waitMs(10);
+                assertNull(field(controller,"panel"));
+            }finally{controller.release();}
+        }
+    }
 }
