@@ -127,6 +127,16 @@ def plan_move(library, work_id, destination, rule=None, cancelled=None, media_li
     selected = load_rule(library, work['kind'], root) if rule is None else validate_rule(rule)
     pairs = []
     items = destinations(work, root, selected)
+    cleanup = {}
+    if work['kind'] in ('movie', 'vr') and selected['folder'] == '{actress}/{code}':
+        from .actress_organizer import scan_roots, source_root
+        configured = scan_roots(library, work['kind'], media_library_id)
+        for item in items:
+            file = item['file']
+            boundary = source_root(file, item['folder'], configured)
+            if not Path(file['path']).resolve().is_relative_to(boundary.resolve()):
+                raise ValueError('源文件超出整理范围')
+            cleanup[file['id']] = str(boundary)
     for item in items:
         check_cancelled(cancelled)
         f, folder, stem = item['file'], item['folder'], item['stem']
@@ -148,6 +158,8 @@ def plan_move(library, work_id, destination, rule=None, cancelled=None, media_li
                 raise FileExistsError(f'目标已存在：{target}')
             verification = ({'snapshot': file_snapshot(p)} if preview_only and p == source
                             else {'digest': hash_file(p)})
+            if f['id'] in cleanup:
+                verification['cleanup_root'] = cleanup[f['id']]
             pairs.append({'source': str(p), 'target': str(target), **verification,
                           'file_id': f['id'] if p == source else None, 'original_root': f['root'], 'root': str(root), 'state': 'pending'})
     copies = companion_copies(work, items, pairs, root)
@@ -165,7 +177,9 @@ def plan_move(library, work_id, destination, rule=None, cancelled=None, media_li
             if not target.is_symlink() and target.is_file() and hash_file(target) == digest:
                 continue
             raise FileExistsError('配套资料目标已存在：' + str(target))
+        original = next((f['root'] for f in work['files'] if source.is_relative_to(f['root'])), str(root))
         pairs.append({'source':str(source),'target':str(target),'digest':digest,'file_id':None,
+                      'original_root':original,
                       'root':str(root),'state':'pending','keep_source':True})
     # Shared assets may be copied to multiple seasons; moving a source twice is forbidden.
     sources = {}; unique = {}
@@ -262,6 +276,20 @@ def execute_move(library, pairs=None, task_id=None, cancelled=None):
                 p['state'] = 'done'
                 save('running')
         save('done')
+        # Only prune ancestors of moved files. rmdir never removes remaining content.
+        for item in pairs:
+            if not item.get('cleanup_root') or item.get('keep_source'):
+                continue
+            boundary = Path(item['cleanup_root'])
+            folder = Path(item['source']).parent
+            while folder != boundary and folder.is_relative_to(boundary):
+                try:
+                    if folder.is_symlink() or folder.resolve() != folder:
+                        break
+                    folder.rmdir()
+                except OSError:
+                    break
+                folder = folder.parent
     except ImportCancelled:
         save('cancelled','整理已停止，原文件保留，可恢复任务');raise
     except Exception as exc:
@@ -288,7 +316,9 @@ def undo_move(library, identifier, cancelled=None, progress=None):
         if not item.get('original_root'):
             raise ValueError('旧记录缺少原媒体根目录，不能安全撤销')
         root=Path(item['original_root'])
-        if (not root.is_dir() or target.is_symlink() or target.exists()
+        boundary = Path(item.get('cleanup_root', root))
+        if (not boundary.is_dir() or not target.resolve().is_relative_to(boundary.resolve())
+                or target.is_symlink() or target.exists()
                 or not target.resolve().is_relative_to(root.resolve())
                 or library.db.execute('SELECT 1 FROM files WHERE path=?',(str(target),)).fetchone()):
             raise ValueError('原目录不可用或位置已被占用：'+str(target))

@@ -59,7 +59,7 @@ def test_changed_destination_stops_before_first_move(library,tmp_path):
     assert target.read_bytes()==b'existing' and source.exists() and other.exists()
 
 
-def test_catalog_menu_preview_and_cancel(qapp,tmp_path):
+def test_catalog_menu_preview_and_cancel(qapp,tmp_path,monkeypatch):
     from lumen.ui import MainWindow
     from lumen.organize_ui import MovePreview
     from test_pc_stability import until
@@ -73,6 +73,16 @@ def test_catalog_menu_preview_and_cancel(qapp,tmp_path):
         window.organize_actresses.trigger()
         dialog=window.findChild(MovePreview)
         until(qapp,lambda: dialog.table.rowCount()==1)
+        assert dialog.table.item(0,1).text()==str(source.parent/'小林/ABC-123/ABC-123.mp4')
+        from PySide6.QtWidgets import QPushButton
+        manual = tmp_path / 'manual'
+        monkeypatch.setattr('lumen.dialogs.existing_directory', lambda *args: str(manual))
+        buttons = {b.text():b for b in dialog.findChildren(QPushButton)}
+        buttons['指定根目录…'].click()
+        until(qapp,lambda:dialog.table.rowCount()==1)
+        assert dialog.table.item(0,1).text()==str(manual/'小林/ABC-123/ABC-123.mp4')
+        buttons['恢复自动'].click()
+        until(qapp,lambda:dialog.table.rowCount()==1)
         assert dialog.table.item(0,1).text()==str(source.parent/'小林/ABC-123/ABC-123.mp4')
         dialog.reject()
         assert source.exists() and not (source.parent/'小林').exists()
@@ -245,3 +255,61 @@ def test_legacy_empty_list_in_place_of_mapping(library,tmp_path):
     with library.db:
         library.db.execute('UPDATE works SET metadata=? WHERE id=?',(json.dumps(metadata),identifier))
     assert plan_collection(library,'movie',[identifier],preview_only=True)['count']==1
+
+
+@pytest.mark.parametrize('kind,code', [('movie', 'ABP-159'), ('vr', 'sone-855')])
+def test_imported_code_directory_is_not_a_library_root(library, tmp_path, kind, code):
+    from lumen.files import undo_move
+    root = tmp_path / 'AV'
+    identifier, video = add_video(library, root / code, code + '.mp4', kind)
+    subtitle = video.with_suffix('.zh.srt')
+    subtitle.write_text('subtitle')
+    preview = plan_collection(library, kind, [identifier], preview_only=True)
+    target = root / '小林' / code.upper() / video.name
+    assert preview['plan'][0]['target'] == str(target)
+    task = execute_collection(library, preview['plan'])
+    assert not video.parent.exists()
+    assert target.with_suffix('.zh.srt').read_text() == 'subtitle'
+    assert plan_collection(library, kind, [identifier], preview_only=True)['unchanged'] == 1
+    undo_move(library, task)
+    assert video.is_file() and subtitle.read_text() == 'subtitle'
+
+
+def test_configured_scan_root_and_manual_destination(library, tmp_path):
+    from lumen.media_libraries import save
+    root = tmp_path / 'movies'
+    save(library, '电影库', 'movie', {'roots':[{'path':str(root)}], 'watch':False})
+    identifier, source = add_video(library, root / 'inbox' / 'ABC-123', 'ABC-123.mp4')
+    keep = source.parent / 'notes.txt'
+    keep.write_text('keep')
+    automatic = plan_collection(library, 'movie', [identifier], preview_only=True)
+    assert Path(automatic['plan'][0]['root']) == root
+    destination = tmp_path / 'organized'
+    manual = plan_collection(library, 'movie', [identifier], destination=destination, preview_only=True)
+    execute_collection(library, manual['plan'])
+    assert (destination / '小林/ABC-123/ABC-123.mp4').is_file()
+    assert keep.read_text() == 'keep' and root.is_dir()
+
+
+def test_already_organized_imported_from_leaf(library, tmp_path):
+    identifier, _ = add_video(library, tmp_path / '小林' / 'ABC-123', 'ABC-123.mp4')
+    result = plan_collection(library, 'movie', [identifier], preview_only=True)
+    assert result['unchanged'] == 1 and not result['plan']
+
+
+def test_split_movie_copies_common_metadata_once(library, tmp_path):
+    folder = tmp_path / 'AV' / 'ABC-123'
+    folder.mkdir(parents=True)
+    for part in (1, 2):
+        (folder / f'ABC-123-CD{part}.mp4').write_bytes(bytes([part]))
+    library.import_folder(folder, 'movie', fast=True)
+    work, = library.query()
+    library.edit_metadata(work['id'], {'actors':[{'name':'小林','gender':'female'}]}, [])
+    (folder / 'movie.nfo').write_text('<movie/>')
+    (folder / 'poster.jpg').write_bytes(b'poster')
+    preview = plan_collection(library, 'movie', [work['id']], preview_only=True)
+    execute_collection(library, preview['plan'])
+    target = folder.parent / '小林' / folder.name
+    assert (target / 'movie.nfo').read_text() == '<movie/>'
+    assert (target / 'poster.jpg').read_bytes() == b'poster'
+    assert (folder / 'poster.jpg').exists()

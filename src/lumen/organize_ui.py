@@ -132,10 +132,14 @@ class Organizer(MovePreview):
         self.generation += 1; self.plan = None; self.execute.setEnabled(False); self.table.setRowCount(0)
         self.page_label.setText('尚未生成预览'); self.previous.setEnabled(False); self.next.setEnabled(False)
     def actress_preset(self):
-        from .actress_organizer import ACTRESS_RULE
-        roots = {file['root'] for file in self.work['files']}
-        if not self.target.text().strip() and len(roots) == 1:
-            self.target.setText(next(iter(roots)))
+        from .actress_organizer import ACTRESS_RULE, movie_root, scan_roots
+        if not self.target.text().strip():
+            roots = scan_roots(self.window.library, self.work['kind'], self.media_library_id)
+            try:
+                self.target.setText(str(movie_root(self.work, roots)))
+            except ValueError as error:
+                self.status.setText(str(error))
+                return
         self.fields.folder.setText(ACTRESS_RULE['folder'])
         self.fields.filename.clear()
         self.status.setText('按资料顺序取第一位女演员。请核对目标根目录后生成预览。')
@@ -211,6 +215,18 @@ def show_collection_organizer(window, kind, ids, scope):
                   '预览仅列出数据库中的视频。确认后检查磁盘冲突、字幕及配套文件，校验成功后再移除原文件。')
     hint.setWordWrap(True)
     layout.addWidget(hint)
+    row = QHBoxLayout()
+    target = QLineEdit()
+    target.setObjectName('collectionRoot')
+    target.setReadOnly(True)
+    target.setPlaceholderText('自动匹配各影片的媒体库扫描根目录')
+    choose = QPushButton('指定根目录…')
+    reset = QPushButton('恢复自动')
+    row.addWidget(QLabel('整理到'))
+    row.addWidget(target, 1)
+    row.addWidget(choose)
+    row.addWidget(reset)
+    layout.addLayout(row)
     status = QLabel('正在从数据库生成视频路径，确认后再检查磁盘和配套文件…')
     layout.addWidget(status)
     dialog.add_preview(layout)
@@ -231,14 +247,14 @@ def show_collection_organizer(window, kind, ids, scope):
 
     directory = window.library.directory
 
-    def prepare(job):
+    def prepare(job, destination):
         lib = Library(directory, initialize=False, timeout=2)
         try:
             def report(index, total, title):
                 if index % 10 == 0:
                     job.progress.emit(index+1, total)
             return plan_collection(lib, kind, ids, scope, job.isInterruptionRequested, report,
-                                   preview_only=True)
+                                   preview_only=True, destination=destination)
         finally:
             lib.close()
 
@@ -278,6 +294,31 @@ def show_collection_organizer(window, kind, ids, scope):
     dialog.finished.connect(close_preview)
     dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
     dialog.open()
-    worker = run_background(window, prepare, ready, failed)
-    worker.progress.connect(update)
+    worker = None
+    def refresh(destination):
+        nonlocal worker
+        if worker in window._auxiliary_jobs:
+            worker.requestInterruption()
+        target.setText(destination)
+        execute.setEnabled(False)
+        dialog.plan = []
+        dialog.page = 0
+        dialog.render()
+        issues.hide()
+        status.setText('正在重新生成预览…')
+        current = run_background(window, lambda job: prepare(job, destination),
+                                 lambda result: ready(result) if current is worker else None,
+                                 lambda message: failed(message) if current is worker else None)
+        worker = current
+        current.progress.connect(lambda i, n: update(i, n) if current is worker else None)
+
+    def browse():
+        from .dialogs import existing_directory
+        path = existing_directory(dialog, '选择所有影片的整理根目录', target.text())
+        if path:
+            refresh(str(path))
+
+    choose.clicked.connect(browse)
+    reset.clicked.connect(lambda: refresh(''))
+    refresh('')
     return dialog

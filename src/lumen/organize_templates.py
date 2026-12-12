@@ -190,6 +190,8 @@ def companion_copies(work, items, pairs, root):
     from .core import VIDEO_EXTENSIONS
     nfos=[(Path(pair['source']),Path(pair['target'])) for pair in pairs if Path(pair['source']).suffix.lower()=='.nfo']
     copies=[]
+    owned={Path(entry['path']).resolve() for entry in work['files']}
+    visited=set()
     for item in items:
         file=item['file'];source=Path(file['path']);folder=item['folder']
         if work['kind']=='series':
@@ -202,15 +204,16 @@ def companion_copies(work, items, pairs, root):
                     nfos.append((show,target_folder/'tvshow.nfo'));copies.append((show,target_folder/'tvshow.nfo'));break
                 if current==current.parent:break
                 current=current.parent
-        elif work['kind'] in {'movie','vr'}:
-            siblings=[p for p in source.parent.iterdir() if p.is_file() and p.suffix.lower() in VIDEO_EXTENSIONS]
-            if len(siblings)==1:
+        key = (source.parent, folder)
+        if key in visited:
+            continue
+        visited.add(key)
+        # Shared artwork and movie.nfo belong to this film only if all parts are ours.
+        if all(path.resolve() in owned for path in source.parent.iterdir() if path.suffix.lower() in VIDEO_EXTENSIONS and path.is_file()):
+            if work['kind'] in {'movie','vr'}:
                 generic=source.parent/'movie.nfo'
                 if generic.is_file() and not generic.is_symlink():
                     nfos.append((generic,folder/'movie.nfo'));copies.append((generic,folder/'movie.nfo'))
-        # Conventional artwork is copied only when this work owns every video in its folder.
-        owned={Path(entry['path']).resolve() for entry in work['files']}
-        if all(path.resolve() in owned for path in source.parent.iterdir() if path.suffix.lower() in VIDEO_EXTENSIONS and path.is_file()):
             for name in ('poster.jpg','poster.png','folder.jpg','fanart.jpg','fanart.png','backdrop.jpg','backdrop.png'):
                 image=source.parent/name
                 if image.is_file() and not image.is_symlink():copies.append((image,folder/name))
