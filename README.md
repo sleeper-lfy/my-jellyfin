@@ -2,7 +2,7 @@
 
 Windows 本地影音管理软件，配套 Android 局域网客户端：真实文件扫描与播放、电影/整部电视剧/VR 电影/其他目录、插件刮削、安全整理、完整候选随机队列、个人评分与统计、女演员墙、可解释推荐和新片发现。无需云账号。
 
-最新测试预发布 Lumen 0.4.41 Preview 1 支持后台生成手机 4K 副本与断点续转，改进手柄组合键录入，新增摇杆方向双击和 L3、R3 双击。[版本说明](docs/releases/0.4.41.md) · [Windows 安装包](https://github.com/sleeper-lfy/my-jellyfin/releases/download/v0.4.41-preview.1/Lumen-Setup-x64.exe) · [Android APK](https://github.com/sleeper-lfy/my-jellyfin/releases/download/v0.4.41-preview.1/Lumen-android-debug.apk)。
+最新测试预发布 Lumen 0.4.42 Preview 1 新增 VR 书签圆环，支持左右摇杆选书签和手柄按键双击绑定。[版本说明](docs/releases/0.4.42.md) · [Windows 安装包](https://github.com/sleeper-lfy/my-jellyfin/releases/download/v0.4.42-preview.1/Lumen-Setup-x64.exe) · [Android APK](https://github.com/sleeper-lfy/my-jellyfin/releases/download/v0.4.42-preview.1/Lumen-android-debug.apk)。
 
 采用 PySide6 + libmpv GPU 播放内核 + SQLite，提供 Qt Multimedia 兼容播放模式。所有页面读取本地真实数据，空库不伪造影片、评分或观影记录。优先站点插件为用户指定的 TVmaze。
 
@@ -60,13 +60,13 @@ PC 和手机播放器直接评分、喜欢／收藏、确认不喜欢；喜欢�
 
 ## 下载
 
-当前测试预发布为 [Lumen 0.4.41 Preview 1 · Windows + Android](https://github.com/sleeper-lfy/my-jellyfin/releases/tag/v0.4.41-preview.1)。
+当前测试预发布为 [Lumen 0.4.42 Preview 1 · Windows + Android](https://github.com/sleeper-lfy/my-jellyfin/releases/tag/v0.4.42-preview.1)。
 
-- Windows 10/11 x64 使用 [Lumen-Setup-x64.exe](https://github.com/sleeper-lfy/my-jellyfin/releases/download/v0.4.41-preview.1/Lumen-Setup-x64.exe)。
-- Android 安装包沿用原签名，支持 Android 8.0+ 的 ARM 与 ARM64 设备，versionCode 为 61。[Lumen-android-debug.apk](https://github.com/sleeper-lfy/my-jellyfin/releases/download/v0.4.41-preview.1/Lumen-android-debug.apk)
+- Windows 10/11 x64 使用 [Lumen-Setup-x64.exe](https://github.com/sleeper-lfy/my-jellyfin/releases/download/v0.4.42-preview.1/Lumen-Setup-x64.exe)。
+- Android 安装包沿用原签名，支持 Android 8.0+ 的 ARM 与 ARM64 设备，versionCode 为 62。[Lumen-android-debug.apk](https://github.com/sleeper-lfy/my-jellyfin/releases/download/v0.4.42-preview.1/Lumen-android-debug.apk)
 - 发布页附带 SHA-256、Windows 安装验收和 Android 签名验证记录。
 
-Windows 1262 项自动测试及安装、启动和卸载验收通过。Android 358 项自动测试、lint、签名和对齐检查通过。两个公开安装包均已重新下载并核对 SHA-256。[发布验证](https://github.com/sleeper-lfy/my-jellyfin/actions/runs/48967159062)
+Windows 1262 项自动测试及安装、启动和卸载验收通过。Android 360 项自动测试、lint、签名和对齐检查通过。两个公开安装包均已重新下载并核对 SHA-256。[发布验证](https://github.com/sleeper-lfy/my-jellyfin/actions/runs/48972213859)
 
 两端可从 GitHub 检查更新，并可在更新页单独配置 HTTP 或 SOCKS5 代理。使用旧版更新器的用户可从上述发布页手动安装一次。
 
@@ -119,7 +119,7 @@ Windows 0.4.23 安装版可在 **设置 → 启动与后台** 启用开机自启
 
 - 支持长边至少 7000 像素的视频。使用 FFmpeg 生成最高 3840×2160 的 H.264 30 fps 副本，保持比例，第一条音轨转 AAC 双声道，不保留内嵌字幕。PC 继续播放原片，手机更新后重新打开影片会优先使用副本。
 - 任务中心可暂停、继续或停止。每 10 秒视频保存一个断点，暂停或退出时未完成的片段需重做。重新启动 PC 客户端后，在同一菜单点「继续上次队列」。播放和手动任务会让转码暂时让出资源。
-- 手柄映射中点「双击」，推动一次摇杆或按一次 L3 / R3 录入。播放时在 300 毫秒内同向推两次，中间回中，或连按两次同一个摇杆按钮。只有已绑定双击的输入需要等待判断单击。
+- 手柄映射中点「双击」，按一次按钮、扳机或推动一次摇杆录入。播放时在 300 毫秒内同向推两次，中间回中，或连按两次同一按钮。只有已绑定双击的输入需要等待判断单击。
 
 ## PC 文件整理与后台任务
 
