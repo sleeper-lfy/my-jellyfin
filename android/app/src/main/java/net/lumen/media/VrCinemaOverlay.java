@@ -13,8 +13,8 @@ import java.util.Locale;
 final class VrCinemaOverlay {
     static final float SIDE_PADDING = .055f;
     record Frame(boolean reticle, boolean visible, float dwell, float fraction, long position, long duration,
-                 float anchorYaw, float anchorPitch) {
-        static final Frame HIDDEN = new Frame(false, false, 0, -1, 0, 0, 0, 0);
+                 float anchorYaw, float anchorPitch, String bookmark) {
+        static final Frame HIDDEN = new Frame(false, false, 0, -1, 0, 0, 0, 0, null);
     }
 
     private static final int WIDTH = 768, HEIGHT = 144;
@@ -24,14 +24,15 @@ final class VrCinemaOverlay {
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private Bitmap bitmap;
     private Canvas canvas;
+    private String bookmark;
     private int texture;
     private long positionSecond = -1, durationSecond, targetSecond;
     private int playedPixel, countdown;
-    private float targetFraction, halfWidth;
+    private float targetFraction;
 
     void newGlContext() { texture = 0; }
 
-    void bind(Frame frame, float trackHalfWidth) {
+    void bind(Frame frame) {
         long position = Math.max(0, frame.position) / 1000;
         long duration = frame.duration / 1000;
         long target = frame.fraction >= 0 ? Math.round((double)frame.fraction * frame.duration) / 1000 : -1;
@@ -51,15 +52,15 @@ final class VrCinemaOverlay {
         } else {
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texture);
         }
-        if (create || position != positionSecond || duration != durationSecond || played != playedPixel
-                || target != targetSecond || frame.fraction != targetFraction || remaining != countdown || halfWidth != trackHalfWidth) {
+        if (create || !java.util.Objects.equals(bookmark,frame.bookmark) || position != positionSecond || duration != durationSecond || played != playedPixel
+                || target != targetSecond || frame.fraction != targetFraction || remaining != countdown) {
+            bookmark=frame.bookmark;
             positionSecond = position;
             durationSecond = duration;
             playedPixel = played;
             targetSecond = target;
             targetFraction = frame.fraction;
             countdown = remaining;
-            halfWidth = trackHalfWidth;
             draw();
             if (create) GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bitmap, 0);
             else GLUtils.texSubImage2D(GLES20.GL_TEXTURE_2D, 0, 0, 0, bitmap);
@@ -73,12 +74,23 @@ final class VrCinemaOverlay {
             canvas = new Canvas(bitmap);
             paint.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         }
-        float left = WIDTH * SIDE_PADDING / (2 * (halfWidth + SIDE_PADDING));
+        float left = WIDTH * SIDE_PADDING / (2 * (VrCinemaGaze.TRACK_HALF_WIDTH + SIDE_PADDING));
         float right = WIDTH - left;
         float played = left + (right - left) * playedPixel / WIDTH;
         canvas.drawColor(0, PorterDuff.Mode.CLEAR);
         paint.setColor(0xe5121e2b);
         canvas.drawRoundRect(1, 1, WIDTH - 1, HEIGHT - 1, 21, 21, paint);
+        if(bookmark!=null){
+            paint.setTextAlign(Paint.Align.CENTER);
+            paint.setTextSize(38);
+            paint.setColor(ACCENT);
+            String label=android.text.TextUtils.ellipsize(bookmark,new android.text.TextPaint(paint),WIDTH-52,android.text.TextUtils.TruncateAt.END).toString();
+            canvas.drawText(label,WIDTH/2f,60,paint);
+            paint.setTextSize(27);
+            paint.setColor(TEXT);
+            canvas.drawText("← → 选择     中键确认     返回或 Select 关闭",WIDTH/2f,114,paint);
+            return;
+        }
         paint.setColor(0xff506276);
         canvas.drawRoundRect(left, TRACK_Y - 4, right, TRACK_Y + 4, 4, 4, paint);
         paint.setColor(ACCENT);
@@ -88,6 +100,10 @@ final class VrCinemaOverlay {
         paint.setColor(TEXT);
         paint.setTextAlign(Paint.Align.LEFT);
         canvas.drawText(clock(positionSecond), left, 105, paint);
+        if(targetSecond<0){
+            paint.setTextAlign(Paint.Align.CENTER);
+            canvas.drawText("↓ 书签",WIDTH/2f,105,paint);
+        }
         paint.setTextAlign(Paint.Align.RIGHT);
         canvas.drawText(clock(durationSecond), right, 105, paint);
 

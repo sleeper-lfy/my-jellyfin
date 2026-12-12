@@ -2,8 +2,11 @@ package net.lumen.media;
 
 import android.os.Handler;
 import android.view.KeyEvent;
+import android.view.ViewConfiguration;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Consumer;
 
 /** Holds a potential modifier until release, so playing a chord cannot also run its single-key actions. */
@@ -16,7 +19,7 @@ final class ControllerChords {
         final KeyEvent down;
         final Repeat repeat;
         final boolean captured;
-        boolean used;
+        boolean used, soloTimeline;
         Press(KeyEvent down,Repeat repeat,boolean captured){this.down=down;this.repeat=repeat;this.captured=captured;}
     }
 
@@ -24,6 +27,8 @@ final class ControllerChords {
     private final Handler handler;
     private final Consumer<ControllerBindings.Action> dispatch;
     private final Map<Key,Press> pressed=new LinkedHashMap<>();
+    // Unmapped buttons and axes still disqualify a solitary long press on the same remote.
+    private final Set<Key> physicalInputs=new HashSet<>();
 
     ControllerChords(ControllerBindings bindings,Handler handler,Consumer<ControllerBindings.Action> dispatch){
         this.bindings=bindings;this.handler=handler;this.dispatch=dispatch;
@@ -34,8 +39,13 @@ final class ControllerChords {
             Press released=release(key);
             if(released==null)return false;
             if(released.down!=null&&!released.used&&!event.isCanceled()){
-                single.accept(released.down);
-                single.accept(event);
+                if(vr&&released.soloTimeline
+                    &&event.getEventTime()-released.down.getEventTime()>=ViewConfiguration.getLongPressTimeout()){
+                    dispatch.accept(ControllerBindings.Action.VR_TIMELINE);
+                }else{
+                    single.accept(released.down);
+                    single.accept(event);
+                }
             }
             return true;
         }
@@ -49,17 +59,38 @@ final class ControllerChords {
         boolean prefix=bindings.isChordPrefix(key.descriptor,key.code,vr);
         if(event.getRepeatCount()>0)return prefix;
 
+        boolean alone=vr&&noteInput(key);
         if(matchSecond(key,vr))return true;
-        if(prefix)pressed.put(key,new Press(new KeyEvent(event),null,false));
+        if(prefix){
+            Press press=new Press(new KeyEvent(event),null,false);
+            press.soloTimeline=alone&&key.code()==KeyEvent.KEYCODE_DPAD_CENTER
+                &&bindings.custom(key.descriptor(),key.code(),true)==null;
+            pressed.put(key,press);
+        }
         return prefix;
     }
 
     boolean direction(Key key,boolean down,boolean vr){
         if(!down)return release(key)!=null;
+        if(vr)noteInput(key);
         return pressed.containsKey(key)||matchSecond(key,vr);
     }
 
+    private boolean noteInput(Key key){
+        boolean alone=true;
+        for(Key other:physicalInputs){
+            if(!other.equals(key)&&other.sameDevice(key)){
+                alone=false;
+                Press press=pressed.get(other);
+                if(press!=null)press.soloTimeline=false;
+            }
+        }
+        physicalInputs.add(key);
+        return alone;
+    }
+
     private Press release(Key key){
+        physicalInputs.remove(key);
         Press released=pressed.remove(key);
         if(released!=null){
             if(released.repeat!=null)released.repeat.stop();
@@ -98,6 +129,7 @@ final class ControllerChords {
     void clear(){
         for(Press press:pressed.values())if(press.repeat!=null)press.repeat.stop();
         pressed.clear();
+        physicalInputs.clear();
     }
 
     private final class Repeat implements Runnable {

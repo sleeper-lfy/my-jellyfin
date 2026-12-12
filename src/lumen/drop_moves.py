@@ -38,6 +38,14 @@ def _ordinary(path):
     return info
 
 
+def entry_identity(info):
+    # Enumerating the full tree verifies membership. Directory metadata alone
+    # can change on Windows during a rename or a thumbnail cache refresh.
+    directory = stat.S_ISDIR(info.st_mode)
+    return (directory, info.st_dev, info.st_ino, 0 if directory else info.st_size,
+            0 if directory else info.st_mtime_ns)
+
+
 def _tree(root, cancelled=None):
     """Include hidden files and empty directories. Never follow links or junctions."""
     entries = {}
@@ -47,7 +55,7 @@ def _tree(root, cancelled=None):
         path = pending.pop()
         info = _ordinary(path)
         directory = stat.S_ISDIR(info.st_mode)
-        entries[path.relative_to(root)] = (directory, info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
+        entries[path.relative_to(root)] = entry_identity(info)
         if directory:
             pending.extend(path.iterdir())
     return entries

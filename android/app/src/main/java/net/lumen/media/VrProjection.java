@@ -4,6 +4,12 @@ package net.lumen.media;
 public final class VrProjection {
     public static final float DEFAULT_FOV = 90f;
     private VrProjection() {}
+    record CinemaScreen(float halfWidth, float halfHeight) {
+        static CinemaScreen forAspect(float aspect) {
+            float width = Math.min(.73f, .43f * aspect);
+            return new CinemaScreen(width, width / aspect);
+        }
+    }
     public static boolean autoEnable(String kind) { return "vr".equals(kind); }
     public static float clampPitch(float value) { return Math.max(-85f, Math.min(85f, value)); }
     public static float wrap(float degrees) { return (degrees % 360 + 540) % 360 - 180; }
@@ -29,26 +35,25 @@ public final class VrProjection {
         "uniform mat4 texMatrix; uniform vec2 angles; uniform float aspect; uniform float tanHalfFov;" +
         "uniform float eye; uniform int fish; uniform vec2 texel; uniform bool flatVideo; uniform float videoAspect;" +
         "uniform vec2 pixelStep; uniform vec4 sampleBounds; uniform vec2 beautyAmount;" +
-        "uniform bool cinema, cinemaReticle, cinemaTimeline; uniform vec4 cinemaLayout;" +
+        "uniform bool cinema, cinemaReticle, cinemaTimeline; uniform vec2 cinemaScreen;" +
         "uniform float cinemaDwell; uniform sampler2D cinemaHud; uniform vec2 hudAnchor;" +
         "vec4 samplePixel(vec2 t){return texture2D(video,(texMatrix*vec4(clamp(t,sampleBounds.xy,sampleBounds.zw),0,1)).xy);}" +
         "BEAUTY_CORE\n" +
         "vec3 cinemaPixel(vec3 ray){" +
         "vec3 color=vec3(0.014,0.021,0.033);" +
-        "if(ray.z>0.0001){vec2 plane=ray.xy/ray.z;vec2 screen=plane/cinemaLayout.xy;" +
+        "if(ray.z>0.0001){vec2 plane=ray.xy/ray.z;vec2 screen=plane/cinemaScreen;" +
         "color+=vec3(0.018,0.027,0.038)*(1.0-smoothstep(0.4,1.25,length(plane)));" +
         "if(all(lessThanEqual(abs(screen),vec2(1.0)))){color=beauty(screen*.5+.5,beautyAmount.x,beautyAmount.y);}" +
-        "else if(all(lessThanEqual(abs(plane),cinemaLayout.xy+vec2(0.005)))){color=vec3(0.17,0.23,0.30);}}" +
+        "else if(all(lessThanEqual(abs(plane),cinemaScreen+vec2(0.005)))){color=vec3(0.17,0.23,0.30);}}" +
         "return color;}" +
         "vec3 timelinePixel(vec3 color,vec3 ray){" +
         "float cy=cos(hudAnchor.x),sy=sin(hudAnchor.x);" +
         "vec3 local=vec3(cy*ray.x-sy*ray.z,ray.y,sy*ray.x+cy*ray.z);" +
-        "float pitch=asin(clamp(ray.y,-1.0,1.0))-hudAnchor.y;" +
-        "if(local.z>0.0001&&abs(pitch)<1.5707){" +
-        "vec2 plane=vec2(local.x/local.z,cinema?local.y/local.z:tan(pitch));" +
-        "float panelWidth=cinemaLayout.z+"+VrCinemaOverlay.SIDE_PADDING+";" +
-        "float top=cinemaLayout.w+"+VrCinemaGaze.HUD_ABOVE_TRACK+";" +
-        "vec2 hud=vec2(.5+.5*plane.x/panelWidth,(top-plane.y)/"+(VrCinemaGaze.HUD_ABOVE_TRACK+VrCinemaGaze.HUD_BELOW_TRACK)+");" +
+        "float cp=cos(hudAnchor.y),sp=sin(hudAnchor.y);" +
+        "local=vec3(local.x,cp*local.y-sp*local.z,sp*local.y+cp*local.z);" +
+        "if(local.z>0.0001){vec2 plane=local.xy/local.z;" +
+        "vec2 hud=vec2(.5+.5*plane.x/"+(VrCinemaGaze.TRACK_HALF_WIDTH+VrCinemaOverlay.SIDE_PADDING)+
+            ",("+VrCinemaGaze.HUD_ABOVE_TRACK+"-plane.y)/"+(VrCinemaGaze.HUD_ABOVE_TRACK+VrCinemaGaze.HUD_BELOW_TRACK)+");" +
         "if(all(greaterThanEqual(hud,vec2(0.0)))&&all(lessThanEqual(hud,vec2(1.0)))){" +
         "vec4 overlay=texture2D(cinemaHud,hud);color=overlay.rgb+color*(1.0-overlay.a);}}" +
         "if(cinemaReticle){vec2 aim=(uv-.5)*vec2(aspect,1.0);float radius=length(aim);" +

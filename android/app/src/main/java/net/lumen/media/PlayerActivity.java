@@ -48,6 +48,8 @@ public final class PlayerActivity extends Activity {
     private ExternalVideoSource.OpenedMedia externalMedia;
     private MediaPlayer player;
     private boolean playerGlRendering=false;
+    private PlaybackInput playbackInput=PlaybackInput.STANDARD;
+    private PlaybackInput inputOverride;
     private LibVLC vlc;
     private PlaybackBridge bridge;
     private VLCVideoLayout video;
@@ -90,22 +92,34 @@ public final class PlayerActivity extends Activity {
     private View quickSpacer;
     private TextView portraitTitle,portraitMeta,portraitHoldHint;
     private Button topBookmark,railBookmark,railMore,rotate;
-    private final HoldSpeed holdSpeed=new HoldSpeed();
+    private final HoldSpeed holdSpeed=new HoldSpeed((task, delayMs)->{
+        handler.postDelayed(task,delayMs);
+        return ()->handler.removeCallbacks(task);
+    });
     private final Runnable beginHoldSpeed=this::beginTemporarySpeed;
     private void beginTemporarySpeed(){
-        if(player==null||!player.isPlaying()||this.buffering||vrEnabled||this.swipeCancelled||this.swipeSeeking||this.dragging||this.playbackDialogs>0)return;
+        if(player==null||!player.isPlaying()||this.buffering||vrEnabled||smallWindow()||this.swipeCancelled||this.swipeSeeking||this.dragging||this.playbackDialogs>0)return;
         final MediaPlayer decoder=player;
+        final PlaybackMeasurements observation=measurements;
+        holdActivated=true;
         if(holdSpeed.begin(new HoldSpeed.Decoder(){
             public float rate(){return decoder.getRate();}
             public boolean rate(float value,boolean restoring){
-                long requestedAt=android.os.SystemClock.elapsedRealtime();
+                if(player!=decoder)return false;
                 decoder.setRate(value);
-                boolean accepted=Math.abs(decoder.getRate()-value)<.05f;
-                measurements.speedChanged(value,restoring,accepted,requestedAt);
-                return accepted;
+                return true;
+            }
+            public void starting(float target,boolean restoring){
+                observation.speedChanging(target,restoring,android.os.SystemClock.elapsedRealtime());
+            }
+            public void finished(boolean restoring,HoldSpeed.Outcome outcome){
+                observation.speedResult(restoring,outcome,android.os.SystemClock.elapsedRealtime());
+                if(outcome==HoldSpeed.Outcome.FAILED&&player==decoder){
+                    showChromeAfterHold();
+                    setPlaybackNotice(restoring?"恢复原速失败，请重新选择播放速度":"未能切换长按倍速",Notice.WARNING);
+                }
             }
         })){
-            holdActivated=true;
             // Preserve control layout and suspend backdrop readback during the rate switch.
             overlay.setVisibility(View.INVISIBLE);
             handler.removeCallbacks(sampleBackdrop);
@@ -516,7 +530,11 @@ public final class PlayerActivity extends Activity {
     }
     private void queueBackdropSample(long delayMs){
         handler.removeCallbacks(sampleBackdrop);
-        if(started&&controlsVisible&&!portraitControls&&!holdSpeed.active())handler.postDelayed(sampleBackdrop,delayMs);
+        if(started&&controlsVisible&&!portraitControls&&!holdSpeed.active()){
+            // A layout pass may ask for an immediate readback while the release ramp is running.
+            long delay=holdSpeed.ownsDecoder()?Math.max(BACKDROP_SAMPLE_INTERVAL_MS,delayMs):delayMs;
+            handler.postDelayed(sampleBackdrop,delay);
+        }
     }
     private void updateBackdrop(){
         if(!started||!controlsVisible||portraitControls||holdSpeed.active()||player==null)return;
@@ -592,6 +610,7 @@ public final class PlayerActivity extends Activity {
         if(!event.isFromSource(android.view.InputDevice.SOURCE_KEYBOARD)
             ||event.isFromSource(android.view.InputDevice.SOURCE_GAMEPAD)||event.isFromSource(android.view.InputDevice.SOURCE_DPAD))return false;
         int key=event.getKeyCode();
+        if(vrMarks!=null||vrEnabled&&vrVideo!=null&&vrVideo.timelineVisible()&&key==KeyEvent.KEYCODE_DPAD_DOWN)return false;
         boolean supported=key==KeyEvent.KEYCODE_SPACE||key==KeyEvent.KEYCODE_DPAD_LEFT||key==KeyEvent.KEYCODE_DPAD_RIGHT
             ||key==KeyEvent.KEYCODE_DPAD_UP||key==KeyEvent.KEYCODE_DPAD_DOWN||key==KeyEvent.KEYCODE_F
             ||key==KeyEvent.KEYCODE_M||key==KeyEvent.KEYCODE_ESCAPE;
@@ -615,12 +634,15 @@ public final class PlayerActivity extends Activity {
     private void videoTap(){showControls(!controlsVisible);}
     private void cancelHoldSpeed(){
         handler.removeCallbacks(beginHoldSpeed);
-        if(!holdSpeed.active())return;
-        boolean restored=holdSpeed.end();
+        if(!holdSpeed.ownsDecoder())return;
+        holdSpeed.end();
+        showChromeAfterHold();
+    }
+    private void showChromeAfterHold(){
+        if(overlay==null||smallWindow())return;
         overlay.setVisibility(View.VISIBLE);
         scheduleHide();
         queueBackdropSample(BACKDROP_SAMPLE_INTERVAL_MS);
-        if(!restored&&status!=null)setPlaybackNotice("恢复原速失败，请重新选择播放速度",Notice.WARNING);
     }
     private void arrangePlayerControls(int width,int height){
         if(overlay==null||bottomBar==null||personalRow==null||timelineRow==null)return;
@@ -832,7 +854,11 @@ public final class PlayerActivity extends Activity {
                 }
                 return true;
             case MotionEvent.ACTION_UP:
-                cancelHoldSpeed();if(holdActivated){holdActivated=false;swipeSeeking=false;scheduleHide();return true;}
+                handler.removeCallbacks(beginHoldSpeed);
+                if(holdActivated){
+                    holdActivated=false;swipeSeeking=false;
+                    holdSpeed.release();showChromeAfterHold();return true;
+                }
                 if(swipeSeeking&&!swipeCancelled){seekTo(swipeTarget);handler.postDelayed(hideGesture,700);showControls(true);}
                 else if(!swipeCancelled&&Math.hypot(event.getX()-swipeX,event.getY()-swipeY)<android.view.ViewConfiguration.get(this).getScaledTouchSlop())handleVideoTap(view,event);
                 swipeSeeking=false;scheduleHide();return true;
@@ -852,6 +878,7 @@ public final class PlayerActivity extends Activity {
     }
     private void showControls(boolean visible){showControls(visible,false);}
     private void showControls(boolean visible,boolean fade){
+        if(visible)closeVrMarks();
         if(smallWindow())visible=false;
         boolean changed=controlsVisible!=visible;
         controlsVisible=visible;
@@ -1107,6 +1134,7 @@ public final class PlayerActivity extends Activity {
 
     @Override public void onPictureInPictureModeChanged(boolean active,Configuration configuration){
         super.onPictureInPictureModeChanged(active,configuration);
+        if(active)cancelHoldSpeed();
         pictureInPicture=active;pictureInPictureRequested=false;
         setPictureLayout(active);
         if(controller!=null&&active)controller.active(true);
@@ -1117,12 +1145,79 @@ public final class PlayerActivity extends Activity {
         long origin=positionMs();seekGuard=2;lastPosition=PlaybackPolicy.seek(position,durationMs(),0);measurements.seek(lastPosition,origin,android.os.SystemClock.elapsedRealtime());player.setTime(lastPosition);tick(false,false);updateProgress();
     }
     private void saveFov(float value){getSharedPreferences("playback",0).edit().putInt("vr_fov",Math.round(value)).apply();saveVrPreferences();}
+    private VrBookmarks vrMarks;
+    private void closeVrMarks(){
+        if(vrMarks!=null){vrMarks=null;vrVideo.bookmarkPanel(null);}
+    }
+    private void openVrMarks(boolean save){
+        if(!vrInputAvailable()||!ready||file==null||externalPlayback||player==null||!player.isSeekable())return;
+        cancelHoldSpeed();
+        showControls(false);
+        VrBookmarks menu=vrMarks=new VrBookmarks();
+        long id=file.optLong("id"),moment=positionMs();
+        vrVideo.bookmarkPanel(save?"正在保存 "+clock(moment):"正在读取书签…");
+        network.execute(()->{
+            try{
+                String path="/api/files/"+id+"/bookmarks";
+                if(save){
+                    api.post(path,new JSONObject().put("position",moment/1000.0).put("title","VR "+clock(moment)).put("note",""));
+                    runOnUiThread(()->{if(vrMarks==menu&&!isDestroyed())markNotice(menu,"已保存  "+clock(moment));});
+                    return;
+                }
+                JSONArray items=api.get(path).getJSONArray("items");
+                runOnUiThread(()->{
+                    if(vrMarks!=menu||isDestroyed())return;
+                    menu.load(items);drawVrMarks();
+                });
+            }catch(Exception error){
+                String message=save?"保存失败，请检查连接":"读取失败，请检查连接";
+                runOnUiThread(()->{if(vrMarks==menu&&!isDestroyed())markNotice(menu,message);});
+            }
+        });
+    }
+    private void markNotice(VrBookmarks menu,String text){
+        vrVideo.bookmarkPanel(text);
+        handler.postDelayed(()->{if(vrMarks==menu)closeVrMarks();},1500);
+    }
+    private void drawVrMarks(){
+        VrBookmarks menu=vrMarks;
+        vrVideo.bookmarkPanel(menu.index==0?"＋ 保存当前时间点   ·   "+menu.items.size()+" 个书签":
+            menu.index+" / "+menu.items.size()+"    "+clock(menu.position())+"    "+menu.title());
+    }
     private void performAction(ControllerBindings.Action action){
+        if(vrMarks!=null){
+            if(action==ControllerBindings.Action.VR_TIMELINE||action==ControllerBindings.Action.VR_BOOKMARKS||action==ControllerBindings.Action.CONTROLS){closeVrMarks();return;}
+            if(!vrMarks.ready)return;
+            switch(action){
+                case FORWARD:case ZOOM_OUT:vrMarks.move(1);drawVrMarks();break;
+                case BACKWARD:case ZOOM_IN:vrMarks.move(-1);drawVrMarks();break;
+                case TOGGLE:
+                    if(vrMarks.index==0)openVrMarks(true);
+                    else{long target=vrMarks.position();closeVrMarks();seekTo(target);}
+                    break;
+                default:break;
+            }
+            return;
+        }
+        if(action==ControllerBindings.Action.VR_MARK||action==ControllerBindings.Action.VR_BOOKMARKS||
+            (action==ControllerBindings.Action.ZOOM_OUT&&vrEnabled&&vrVideo.timelineVisible()&&!externalPlayback)){
+            openVrMarks(action==ControllerBindings.Action.VR_MARK);return;
+        }
         if(action.pans()){
             if(vrEnabled){
                 vrVideo.panBy(action.yawStep,action.pitchStep);
                 if(file!=null){remoteViewPending=true;handler.removeCallbacks(persistRemoteView);handler.postDelayed(persistRemoteView,240);}
             }
+            return;
+        }
+        if(action==ControllerBindings.Action.VR_TIMELINE){
+            if(!vrInputAvailable()||!ready||player==null||!player.isSeekable())return;
+            long duration=durationMs();
+            if(duration<=0)return;
+            vrVideo.setGazePlayback(positionMs(),duration);
+            if(controlsVisible)showControls(false);
+            else refreshGaze();
+            vrVideo.toggleTimeline();
             return;
         }
         cancelHoldSpeed();
@@ -1145,6 +1240,10 @@ public final class PlayerActivity extends Activity {
         if(!vrEnabled||!vrHeadset)showControls(true);
     }
     @Override public boolean dispatchKeyEvent(KeyEvent event){
+        if(vrMarks!=null&&event.getKeyCode()==KeyEvent.KEYCODE_BACK){
+            if(event.getAction()==KeyEvent.ACTION_UP)closeVrMarks();
+            return true;
+        }
         boolean handled=controller!=null?controller.key(event,key->root!=null&&keyboardShortcut(key))
             :root!=null&&keyboardShortcut(event);
         return handled||super.dispatchKeyEvent(event);
@@ -1184,6 +1283,7 @@ public final class PlayerActivity extends Activity {
         // episode. A surviving MediaPlayer prevents startPlayback from switching.
         stopPlayback(false);
         pauseAfterStyleChange=false;
+        inputOverride=null;
         desiredWork=workId;desiredFile=fileId;videoOrientation=PlaybackPolicy.UNKNOWN;file=null;refreshPersonal();decoderMode=PlaybackDecoderPolicy.load(getSharedPreferences("playback",0));software=decoderMode==PlaybackDecoderPolicy.SOFTWARE;
         final int ticket=++generation;final Api.Cancellation current=new Api.Cancellation();loadCancellation=current;setNavigationPending(true);
         setPlaybackNotice(getString(R.string.episode_loading),Notice.LOADING);showControls(true);
@@ -1199,7 +1299,10 @@ public final class PlayerActivity extends Activity {
                 JSONObject savedPreferences=readPreferences(selected,current);
                 runOnUiThread(()->{
                     if(isDestroyed()||ticket!=generation||current.cancelled())return;loadCancellation=null;
-                    boolean sameWork=work!=null&&work.optLong("id")==data.optLong("id");setNavigationPending(false);work=data;if(!sameWork)setVrEnabled(VrProjection.autoEnable(data.optString("kind")));vrVideo.recenter();file=selectedFile;refreshPersonal();filePreferences=savedPreferences;applyFilePreferences();applyOrientation();showControls(true);subtitles=captions;resumeMs=file.optInt("completed")==1?0:(long)(file.optDouble("position")*1000);
+                    boolean sameWork=work!=null&&work.optLong("id")==data.optLong("id");setNavigationPending(false);work=data;
+                    boolean nativeVr=VrProjection.autoEnable(data.optString("kind"));
+                    if(!sameWork&&(!vrCinema||nativeVr))setVrEnabled(nativeVr);
+                    vrVideo.recenter();file=selectedFile;refreshPersonal();filePreferences=savedPreferences;applyFilePreferences();applyOrientation();showControls(true);subtitles=captions;resumeMs=file.optInt("completed")==1?0:(long)(file.optDouble("position")*1000);
                     if(getIntent().hasExtra("start_position")){resumeMs=Math.max(0,Math.min((long)(getIntent().getDoubleExtra("start_position",0)*1000),durationFromFile()));getIntent().removeExtra("start_position");}
                     title.setText(work.optString("title")+(work.optString("kind").equals("series")?" · S"+file.optInt("season")+" E"+file.optInt("episode"):work.optString("kind").equals("fans")&&!file.optString("name").isEmpty()?" · "+file.optString("name"):""));
                     if(started)startPlayback();
@@ -1211,6 +1314,31 @@ public final class PlayerActivity extends Activity {
         });
     }
     private void cancelFileLoad(){Api.Cancellation pending=loadCancellation;loadCancellation=null;if(pending!=null)pending.cancel();}
+    private PlaybackInput selectPlaybackInput(){
+        if(inputOverride!=null)return inputOverride;
+        PlaybackInput source=externalPlayback
+            ?PlaybackInput.forSource(externalSource.title(),externalSource.mimeType(),!externalSource.isNetwork())
+            :PlaybackInput.forSource(file.optString("filename",file.optString("name")),"",true);
+        return source.withPatchedClock(BuildConfig.PATCHED_LIBVLC);
+    }
+    private void retryInput(MediaPlayer current,PlaybackInput next){
+        inputOverride=next;
+        handler.post(()->{
+            if(player!=current||!started)return;
+            restartDecoder(software);
+            setPlaybackNotice("正在使用兼容读取方式重试…",Notice.LOADING);
+        });
+    }
+    private boolean hasEmbeddedSubtitle(MediaPlayer current,MediaPlayer.Event event){
+        // Check live ES choices before adding our own subtitle files. Media.getTrack() caches a
+        // potentially partial list and avformat can advertise MP4 timed text without decoding it.
+        if(event.type==MediaPlayer.Event.ESAdded)
+            return event.getEsChangedType()==Media.Track.Type.Text&&event.getEsChangedID()>=0;
+        if(event.type!=MediaPlayer.Event.Playing)return false;
+        MediaPlayer.TrackDescription[] tracks=current.getSpuTracks();
+        if(tracks!=null)for(MediaPlayer.TrackDescription track:tracks)if(track.id>=0)return true;
+        return false;
+    }
     private void startPlayback() {
         if(player!=null||(!externalPlayback&&file==null)||(externalPlayback&&externalSource==null)||!started||(usesGlVideo()&&vrVideo.videoTexture()==null))return;
         ending=false;sequence=0;seekGuard=2;session=null;progressRecovery=null;
@@ -1218,7 +1346,8 @@ public final class PlayerActivity extends Activity {
         ready=false;buffering=true;lastPosition=resumeMs;setPlaybackNotice("正在连接视频…",Notice.LOADING);measurements=new PlaybackMeasurements();measurements.buffering(true,android.os.SystemClock.elapsedRealtime());
         try {
             if(!externalPlayback)bridge=new PlaybackBridge(api.connection.base,api.connection.token,file.optLong("id"));
-            ArrayList<String> options=new ArrayList<>();options.add("--network-caching=1500");
+            playbackInput=selectPlaybackInput();
+            ArrayList<String> options=playbackInput.vlcOptions();
             options.addAll(SubtitleAppearance.options(dp(filePreferences.optInt("subtitle_size",22)),
                 (root.getHeight()>0?root.getHeight():getResources().getDisplayMetrics().heightPixels)*(100-filePreferences.optInt("subtitle_position",90))/100));
             vlc=new LibVLC(this,options);player=new MediaPlayer(vlc);
@@ -1246,11 +1375,11 @@ public final class PlayerActivity extends Activity {
     }
     private void finishStartPlayback(Media media,boolean sourceOwnsMedia){
         try{
+            playbackInput.configureMedia(media);
             if(software)media.setHWDecoderEnabled(false,false);
             else if(decoderMode==PlaybackDecoderPolicy.MEDIACODEC_JNI){
                 // Alternate Android MediaCodec API; retain software fallback for unsupported streams.
                 media.addOption(":codec=mediacodec_jni,all");
-                media.addOption(":network-caching=1500");
             }else media.setHWDecoderEnabled(true,false);
             media.addOption(":start-time="+(resumeMs/1000.0));
             player.setMedia(media);if(!sourceOwnsMedia)media.release();
@@ -1259,12 +1388,19 @@ public final class PlayerActivity extends Activity {
             float initialRate=getSharedPreferences("player",0).getFloat("speed",1f);
             if(current.getRate()!=initialRate)current.setRate(initialRate);
             player.setEventListener(event->{
-                if(player!=current||!started)return;
+                if(player!=current||!started||(inputOverride!=null&&inputOverride!=playbackInput))return;
                 // Native clock events can arrive much more often than the one-second UI heartbeat.
                 // They must not rebuild text/layout and publish a MediaSession state each time.
                 if(handleClockEvent(event))return;
+                if(!ready&&playbackInput.demuxOption!=null&&hasEmbeddedSubtitle(current,event)){
+                    retryInput(current,PlaybackInput.NATIVE_FILE);
+                    return;
+                }
                 if(event.type==MediaPlayer.Event.Buffering){boolean active=event.getBuffering()<100;measurements.buffering(active,android.os.SystemClock.elapsedRealtime());if(buffering==active)return;buffering=active;}
-                if(event.type==MediaPlayer.Event.Paused)measurements.playbackPaused(android.os.SystemClock.elapsedRealtime());
+                if(event.type==MediaPlayer.Event.Paused){
+                    cancelHoldSpeed();
+                    measurements.playbackPaused(android.os.SystemClock.elapsedRealtime());
+                }
                 if(event.type==MediaPlayer.Event.Playing){
                     buffering=false;measurements.buffering(false,android.os.SystemClock.elapsedRealtime());
                     if(!ready){
@@ -1282,13 +1418,15 @@ public final class PlayerActivity extends Activity {
                 }
                 if(event.type==MediaPlayer.Event.EncounteredError){
                     cancelHoldSpeed();
-                    if(!software){
+                    if(playbackInput!=PlaybackInput.STANDARD){
+                        retryInput(current,PlaybackInput.STANDARD);
+                    }else if(!software){
                         handler.post(()->{if(player==current && started){restartDecoder(true);setPlaybackNotice("正在改用软件解码重试…",Notice.LOADING);}});
                     }else {buffering=true;tick(false,false);showFinalPlaybackError();}
                 }
                 if(event.type==MediaPlayer.Event.Vout||event.type==MediaPlayer.Event.ESSelected)updateVideoGeometry();
                 if(event.type==MediaPlayer.Event.EndReached&&!ending){
-                    ending=true;refreshGaze();handler.post(()->{if(player==current)onPlaybackEnded();});
+                    ending=true;cancelHoldSpeed();refreshGaze();handler.post(()->{if(player==current)onPlaybackEnded();});
                 }
                 updateProgress();
             });
@@ -1333,6 +1471,7 @@ public final class PlayerActivity extends Activity {
         });
     }
     private void stopPlayback(boolean completed) {
+        closeVrMarks();
         chromePlaying=null;
         if(vrVideo!=null)vrVideo.setGazePlayback(0,0);
         cancelHoldSpeed();
@@ -1395,9 +1534,12 @@ public final class PlayerActivity extends Activity {
         generation++;setNavigationPending(false);stopPlayback(false);software=useSoftware;startPlayback();
     }
     private void setVrImmersive(boolean enabled){applyOrientation();showControls(!enabled);}
+    private boolean vrInputAvailable(){
+        return vrEnabled&&playerForeground&&hasWindowFocus()&&!smallWindow()&&!navigationPending&&!ending;
+    }
     private void refreshGaze(){
-        if(vrVideo!=null)vrVideo.setGazeAllowed(vrEnabled&&playerForeground&&hasWindowFocus()
-            &&!controlsVisible&&!navigationPending&&!ending);
+        if(!vrInputAvailable())closeVrMarks();
+        if(vrVideo!=null)vrVideo.setGazeAllowed(vrInputAvailable()&&!controlsVisible);
     }
     private ViewingMode viewingMode(){
         if(panoramaWindow)return ViewingMode.PANORAMA_WINDOW;
@@ -1495,9 +1637,9 @@ public final class PlayerActivity extends Activity {
             boolean vr180=panorama.isChecked()||window.isChecked();
             fish.setEnabled(vr180);swap.setEnabled(vr180);
             headset.setEnabled(!window.isChecked());tracking.setEnabled(!window.isChecked()&&vrVideo.hasTracking());
-            info.setText(cinema.isChecked()?"隐藏播放控件后，看向银幕下边缘唤出进度条，在目标时间停留 1.5 秒跳转。遥控器可按住确认键再按方向键转向。"
+            info.setText(cinema.isChecked()?"按 Select／View 或单独长按方向中键后松开，显示或隐藏影院进度条。看向目标时间并停留 1.5 秒即可跳转。进度条显示时按方向下打开书签，左右选择，中键确认。"
                 :window.isChecked()?"以固定视角观看，点播放器上的「调整视角」可拖动取景。"
-                :vr180?"180° 全景 · 左右 3D。隐藏控件后，低头约 25° 唤出进度条，在目标时间停留 1.5 秒跳转。":"戴手机 VR 眼镜观看普通视频时，可选择 VR 影院。");
+                :vr180?"180° 全景 · 左右 3D。按 Select／View 或单独长按方向中键后松开，显示或隐藏 VR 进度条。看向目标时间并停留 1.5 秒即可跳转。进度条显示时按方向下打开书签，左右选择，中键确认。":"戴手机 VR 眼镜观看普通视频时，可选择 VR 影院。");
         };
         modes.setOnCheckedChangeListener((group,id)->updateModeSettings.run());updateModeSettings.run();
         CheckBox invertPitch=new CheckBox(this);invertPitch.setText("反转陀螺仪上下方向");invertPitch.setChecked(vrVideo.getTrackingInvertPitch());choices.addView(invertPitch);
@@ -1600,7 +1742,7 @@ public final class PlayerActivity extends Activity {
     private void applyFilePreferences(){
         beauty=new BeautySettings(filePreferences.optJSONObject("beauty"));vrVideo.setBeauty(beauty);updateRenderMode();
         JSONObject vr=filePreferences.optJSONObject("vr");if(vr==null)vr=new JSONObject();android.content.SharedPreferences defaults=getSharedPreferences("playback",0);
-        vrFish=vr.optBoolean("fish",defaults.getBoolean("vr_fish",false));vrHeadset=vr.optBoolean("headset",defaults.getBoolean("vr_headset",false));vrSwap=vr.optBoolean("swap",defaults.getBoolean("vr_swap",false));
+        vrFish=vr.optBoolean("fish",defaults.getBoolean("vr_fish",false));if(!vrCinema)vrHeadset=vr.optBoolean("headset",defaults.getBoolean("vr_headset",false));vrSwap=vr.optBoolean("swap",defaults.getBoolean("vr_swap",false));
         vrTracking=vr.optBoolean("tracking",defaults.getBoolean("vr_tracking",true));vrSwipeSeek=vr.optBoolean("swipe_seek",defaults.getBoolean("vr_swipe_seek",true));
         vrVideo.configure(vrFish,vrHeadset,vrSwap,vrTracking);vrVideo.setSwipeSeeking(vrSwipeSeek);vrVideo.setFov((float)bounded(vr,"fov",defaults.getInt("vr_fov",90),50,110));
         vrVideo.setTrackingParameters((float)bounded(vr,"tracking_sensitivity",defaults.getFloat("vr_tracking_sensitivity",vrHeadset?1f:.75f),.25,1.5),(int)bounded(vr,"tracking_smoothing",defaults.getInt("vr_tracking_smoothing",40),0,150),vr.optBoolean("tracking_invert_pitch",defaults.getBoolean("vr_tracking_invert_pitch",false)));
@@ -1736,7 +1878,13 @@ public final class PlayerActivity extends Activity {
     private void appendSpeedChange(StringBuilder data,String label,PlaybackMeasurements.SpeedChange change){
         if(change==null)return;
         data.append('\n').append(label).append(' ').append(change.rate).append('×');
-        if(!change.accepted){data.append(" · 倍速请求失败");return;}
+        if(change.outcome==null)data.append(" · 切换中");
+        else switch(change.outcome){
+            case APPLIED->data.append(" · 倍速已确认");
+            case INTERRUPTED->data.append(" · 中途结束");
+            case SUBMITTED->data.append(" · 已发送，未经内核确认");
+            case FAILED->data.append(" · 倍速请求失败");
+        }
         if(change.progressMs>=0)data.append(" · 进度推进 ").append(change.progressMs).append(" ms（内核事件）");
         else if(!change.pending)data.append(" · 观测期间无进度推进");
         if(change.pending)data.append(" · 正在采样");
@@ -1827,7 +1975,7 @@ public final class PlayerActivity extends Activity {
     private void nextWork(boolean automatic) {
         if(!requireLibrary("媒体库连续播放"))return;
         if(!queueMode) {
-            if(automatic)finish();else Toast.makeText(this,"请从媒体库菜单创建随机队列",Toast.LENGTH_SHORT).show();return;
+            if(automatic)finish();else Toast.makeText(this,"请从媒体库菜单选择顺序或随机播放",Toast.LENGTH_SHORT).show();return;
         }
         stepQueue(1,automatic);
     }
@@ -1841,5 +1989,5 @@ public final class PlayerActivity extends Activity {
     @Override protected void onResume(){super.onResume();playerForeground=true;if(externalPlayback){externalResumed=true;if(externalPlayWhenResumed&&player!=null){externalPlayWhenResumed=false;beginDecoderPlayback();}}if(controller!=null)controller.active(true);if(root!=null&&!smallWindow()){setPlayerImmersive(immersive);showControls(true);}}
     @Override protected void onStop(){if(filePicker!=null)filePicker.dismiss();pictureInPictureRequested=false;if(controller!=null)controller.active(false);flushPreferences();started=false;generation++;cancelFileLoad();if(externalPlayback){externalLoading=false;externalPlayWhenResumed=false;}setNavigationPending(false);stopPlayback(false);if(externalPlayback)closeExternalSource();if(usesGlVideo()&&vrVideo!=null)vrVideo.onPause();super.onStop();}
     @Override protected void onSaveInstanceState(Bundle state){if(externalPlayback)state.putLong("external_position",player==null?resumeMs:positionMs());super.onSaveInstanceState(state);}
-    @Override protected void onDestroy(){if(filePicker!=null)filePicker.dismiss();cancelFileLoad();if(externalPlayback){generation++;externalLoading=false;if(player!=null)stopPlayback(false);}if(externalPlayback)closeExternalSource();if(controller!=null)controller.release();if(previewRequests!=null)previewRequests.close();if(backdrop!=null)backdrop.clear();handler.removeCallbacksAndMessages(null);network.shutdown();if(vrVideo!=null)vrVideo.release();super.onDestroy();}
+    @Override protected void onDestroy(){cancelHoldSpeed();if(filePicker!=null)filePicker.dismiss();cancelFileLoad();if(externalPlayback){generation++;externalLoading=false;if(player!=null)stopPlayback(false);}if(externalPlayback)closeExternalSource();if(controller!=null)controller.release();if(previewRequests!=null)previewRequests.close();if(backdrop!=null)backdrop.clear();handler.removeCallbacksAndMessages(null);network.shutdown();if(vrVideo!=null)vrVideo.release();super.onDestroy();}
 }

@@ -1,5 +1,6 @@
 """Naming-rule editor and paged, read-only organization preview."""
 from pathlib import Path
+from .presentation import display_title
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QFormLayout, QLineEdit,
     QLabel, QPushButton, QCheckBox, QDialogButtonBox, QTableWidget, QTableWidgetItem, QHeaderView,
@@ -8,7 +9,7 @@ from .organize_templates import validate_rule, load_rule, save_rule, rule_key
 from .files import plan_move, execute_move
 
 
-HELP = ('字段：{code} 编号、{title} 标题、{year} 年份、{year_suffix} 带括号年份、'
+HELP = ('字段：{actress} 第一位女演员、{code} 编号、{title} 标题、{year} 年份、{year_suffix} 带括号年份、'
         '{stem} 原文件名、{part} 分段、{season} 季、{episode} 集、{version} 版本序号。\n'
         '目录可用 / 分层。文件名不含扩展名；字幕语言后缀会保留。留空使用原有整理规则。')
 
@@ -57,7 +58,29 @@ def show_naming_rules(window, kind='movie', path=None):
     result = dialog.exec(); dialog.deleteLater(); return result
 
 
-class Organizer(QDialog):
+class MovePreview(QDialog):
+    def add_preview(self, layout):
+        self.table = QTableWidget(0, 2); self.table.setHorizontalHeaderLabels(['原路径', '目标路径'])
+        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers); self.table.setWordWrap(False)
+        self.table.setMinimumHeight(120);layout.addWidget(self.table,1)
+        pages = QHBoxLayout(); self.previous = QPushButton('上一页'); self.next = QPushButton('下一页')
+        self.page_label = QLabel(); pages.addWidget(self.previous); pages.addWidget(self.page_label); pages.addWidget(self.next); layout.addLayout(pages)
+        self.previous.clicked.connect(lambda: self.turn(-1)); self.next.clicked.connect(lambda: self.turn(1))
+
+    def render(self):
+        items = (self.plan or [])[self.page*100:(self.page+1)*100]; self.table.setRowCount(len(items))
+        for index, pair in enumerate(items):
+            for column, key in enumerate(('source','target')):
+                item = QTableWidgetItem(pair[key]); item.setToolTip(pair[key]); self.table.setItem(index,column,item)
+        total = len(self.plan or [])
+        self.page_label.setText(f'第 {self.page+1} 页 · 共 {total} 个文件，每页 100 个')
+        self.previous.setEnabled(self.page>0); self.next.setEnabled((self.page+1)*100<total)
+    def turn(self, direction):
+        self.page = max(0, self.page + direction); self.render()
+
+
+class Organizer(MovePreview):
     def __init__(self, window, work_id):
         super().__init__(window); self.window = window; self.work_id = work_id
         self.setWindowTitle('整理命名与预览'); self.resize(1000, 700)
@@ -73,7 +96,7 @@ class Organizer(QDialog):
             self.library_rule=get(window.library,self.media_library_id)['config']
         self.work = window.library.work(work_id,self.media_library_id) if self.media_library_id is not None else window.library.work(work_id); self.plan = None; self.page = 0; self.generation = 0; self.closed = False
         layout = QVBoxLayout(self)
-        scope=QLabel('当前影片：'+self.work['title']);scope.setWordWrap(True);scope.setToolTip(self.work['title']);scope.setMaximumHeight(48);layout.addWidget(scope)
+        scope=QLabel('当前影片：'+display_title(self.work));scope.setWordWrap(True);scope.setToolTip(display_title(self.work));scope.setMaximumHeight(48);layout.addWidget(scope)
         settings=QScrollArea();settings.setObjectName('organizerSettings');settings.setWidgetResizable(True);settings.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff);settings.setMinimumHeight(120);settings.setMaximumHeight(280)
         body=QWidget();content=QVBoxLayout(body);settings.setWidget(body);layout.addWidget(settings)
         self.target = QLineEdit((self.library_rule or window.library.setting('partition:' + self.work['kind'], {})).get('destination', ''))
@@ -88,17 +111,15 @@ class Organizer(QDialog):
         initial = load_rule(window.library, self.work['kind'], self.target.text()) if self.target.text() else window.library.setting(rule_key(self.work['kind']), {'folder':'','filename':''})
         if self.library_rule is not None:initial=self.library_rule['naming']
         self.fields = RuleFields(content, initial)
+        if self.work['kind'] in {'movie', 'vr'}:
+            preset = QPushButton('按女演员 / 番号整理（每部电影一个文件夹）')
+            preset.clicked.connect(self.actress_preset)
+            content.addWidget(preset)
         reload = QPushButton('读取目标目录 / 分类默认规则'); reload.clicked.connect(self.reload_rule); content.addWidget(reload)
         self.remember = QCheckBox('保存为目标目录的共用模板');self.remember.setToolTip('此后的作品整理到同一个目标目录时，也会使用这份模板。');content.addWidget(self.remember)
         if self.library_rule is not None:self.remember.setText('保存为当前媒体库的命名模板')
         self.status = QLabel('先预览，核对全部文件的新路径，再确认执行。原文件会在复制校验成功后删除。'); self.status.setWordWrap(True); layout.addWidget(self.status)
-        self.table = QTableWidget(0, 2); self.table.setHorizontalHeaderLabels(['原路径', '目标路径'])
-        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
-        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers); self.table.setWordWrap(False)
-        self.table.setMinimumHeight(120);layout.addWidget(self.table,1)
-        pages = QHBoxLayout(); self.previous = QPushButton('上一页'); self.next = QPushButton('下一页')
-        self.page_label = QLabel(); pages.addWidget(self.previous); pages.addWidget(self.page_label); pages.addWidget(self.next); layout.addLayout(pages)
-        self.previous.clicked.connect(lambda: self.turn(-1)); self.next.clicked.connect(lambda: self.turn(1))
+        self.add_preview(layout)
         actions = QHBoxLayout(); self.preview = QPushButton('生成预览'); self.execute = QPushButton('确认并执行'); close = QPushButton('关闭')
         self.preview.setObjectName('previewOrganization'); self.execute.setObjectName('executeOrganization')
         self.execute.setProperty('primaryAction',True)
@@ -110,6 +131,15 @@ class Organizer(QDialog):
     def invalidate(self, *_):
         self.generation += 1; self.plan = None; self.execute.setEnabled(False); self.table.setRowCount(0)
         self.page_label.setText('尚未生成预览'); self.previous.setEnabled(False); self.next.setEnabled(False)
+    def actress_preset(self):
+        from .actress_organizer import ACTRESS_RULE
+        roots = {file['root'] for file in self.work['files']}
+        if not self.target.text().strip() and len(roots) == 1:
+            self.target.setText(next(iter(roots)))
+        self.fields.folder.setText(ACTRESS_RULE['folder'])
+        self.fields.filename.clear()
+        self.status.setText('按资料顺序取第一位女演员。请核对目标根目录后生成预览。')
+
     def reload_rule(self):
         if not self.target.text().strip(): return
         try: rule = self.library_rule['naming'] if self.library_rule is not None else load_rule(self.window.library, self.work['kind'], self.target.text().strip())
@@ -132,16 +162,6 @@ class Organizer(QDialog):
             self.status.setText(f'共 {len(self.plan)} 个文件；请核对目标路径。' if self.plan else '文件已经符合当前目录和命名规则，无需移动。')
             self.execute.setEnabled(bool(self.plan))
         self.window.run_job('检查整理命名计划', prepare, ready)
-    def render(self):
-        items = (self.plan or [])[self.page*100:(self.page+1)*100]; self.table.setRowCount(len(items))
-        for index, pair in enumerate(items):
-            for column, key in enumerate(('source','target')):
-                item = QTableWidgetItem(pair[key]); item.setToolTip(pair[key]); self.table.setItem(index,column,item)
-        total = len(self.plan or [])
-        self.page_label.setText(f'第 {self.page+1} 页 · 共 {total} 个文件，每页 100 个')
-        self.previous.setEnabled(self.page>0); self.next.setEnabled((self.page+1)*100<total)
-    def turn(self, direction):
-        self.page = max(0, self.page + direction); self.render()
     def apply(self):
         if not self.plan: return
         plan = self.plan; work_id = self.work_id
@@ -170,3 +190,62 @@ def show_organizer(details):
     dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
     dialog.finished.connect(lambda _:setattr(window,'organizer_dialog',None))
     dialog.show(); return dialog
+
+
+def show_collection_organizer(window, kind, ids, scope):
+    from PySide6.QtWidgets import QPlainTextEdit
+    from .actress_organizer import execute_collection, plan_collection
+
+    dialog = MovePreview(window)
+    dialog.setWindowTitle('整理文件 · 女演员 / 番号')
+    dialog.resize(980, 620)
+    layout = QVBoxLayout(dialog)
+    hint = QLabel(f'当前列表共 {len(ids)} 部本地影片。按根目录 / 第一位女演员 / 影片番号整理，每部电影一个文件夹，季与集中的视频直接放入其中。同名时添加季集编号。'
+                  '匹配的字幕等随片整理，复制校验成功后移除原文件。')
+    hint.setWordWrap(True)
+    layout.addWidget(hint)
+    status = QLabel('正在校验源文件和目标路径，尚未移动文件…')
+    layout.addWidget(status)
+    dialog.add_preview(layout)
+    issues = QPlainTextEdit()
+    issues.setReadOnly(True)
+    issues.setMaximumHeight(130)
+    issues.hide()
+    layout.addWidget(issues)
+    actions = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel)
+    execute = actions.addButton('确认并执行', QDialogButtonBox.ButtonRole.AcceptRole)
+    execute.setEnabled(False)
+    actions.rejected.connect(dialog.reject)
+    actions.accepted.connect(dialog.accept)
+    layout.addWidget(actions)
+    dialog.plan = []
+    dialog.page = 0
+    dialog.render()
+
+    def prepare(lib, progress):
+        return plan_collection(lib, kind, ids, scope, getattr(progress, 'cancelled', None), progress)
+
+    def ready(result):
+        if dialog.closed or not dialog.isVisible():
+            return
+        dialog.plan = result['plan']
+        dialog.render()
+        skipped = result['skipped']
+        status.setText(f"待整理 {result['count']} 部 · 已符合规则 {result['unchanged']} 部 · 跳过 {len(skipped)} 部")
+        issues.setPlainText('\n'.join(skipped))
+        issues.setVisible(bool(skipped))
+        execute.setEnabled(bool(dialog.plan))
+
+    def apply():
+        plan = dialog.plan
+        if plan:
+            window.run_job('按女演员和番号整理文件',
+                           lambda lib, p: execute_collection(lib, plan, cancelled=getattr(p, 'cancelled', None)))
+
+    dialog.accepted.connect(apply)
+    dialog.closed = False
+    dialog.finished.connect(lambda _: setattr(dialog, "closed", True))
+    dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+    dialog.open()
+    window.run_job('预览女演员和番号目录', prepare, ready)
+    return dialog

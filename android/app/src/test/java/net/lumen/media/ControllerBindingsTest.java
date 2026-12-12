@@ -28,6 +28,27 @@ public class ControllerBindingsTest {
         assertNull(ControllerBindings.parse("future action"));
         bindings.clear();assertEquals(TOGGLE,bindings.resolve("pad-a",85));
     }
+    @Test public void timelineOverridesPreserveNormalPlaybackAndRespectDeviceScope(){
+        ControllerBindings bindings=new ControllerBindings();
+        assertEquals(VR_TIMELINE,bindings.resolve("pad",109,true));
+        assertNull(bindings.resolve("pad",109,false));
+        assertFalse(VR_TIMELINE.repeatable);
+        int button=97;
+        bindings.put("pad",button,NEXT_EPISODE);
+        bindings.put("pad",button,VR_TIMELINE);
+        assertEquals(VR_TIMELINE,bindings.resolve("pad",button,true));
+        assertEquals(NEXT_EPISODE,bindings.resolve("pad",button,false));
+        assertEquals(CONTROLS,bindings.resolve("other",button,true));
+        ControllerBindings.Chord chord=new ControllerBindings.Chord(102,ControllerBindings.STICK_UP);
+        bindings.put("pad",chord,NEXT_EPISODE);
+        bindings.put("pad",chord,VR_TIMELINE);
+        assertEquals(VR_TIMELINE,bindings.resolveChord("pad",chord,true));
+        assertEquals(NEXT_EPISODE,bindings.resolveChord("pad",chord,false));
+        bindings.removeTimeline("pad",chord);
+        assertEquals(NEXT_EPISODE,bindings.resolveChord("pad",chord,true));
+        bindings.removeTimeline("pad",button);
+        assertEquals(NEXT_EPISODE,bindings.resolve("pad",button,true));
+    }
     @Test public void hatInheritsExistingSingleMappingAndCanBeBoundSeparately(){
         ControllerBindings bindings=new ControllerBindings();
         bindings.put("pad",ControllerBindings.STICK_LEFT,PAUSE);

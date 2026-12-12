@@ -1,5 +1,6 @@
 """Desktop catalog management and fullscreen still viewer."""
 from pathlib import Path
+from .presentation import display_title
 from PySide6.QtCore import Qt,QObject,Signal,QRunnable,QThreadPool,QSize
 from PySide6.QtGui import QImage,QPixmap,QShortcut,QKeySequence
 from PySide6.QtWidgets import (QApplication,QLabel,QDialog,QVBoxLayout,QHBoxLayout,QPushButton,QListWidget,QListWidgetItem,QComboBox,QAbstractItemView,QMessageBox,QInputDialog,QGraphicsView,QGraphicsScene)
@@ -12,7 +13,7 @@ def queue_editor(window):
     for i in queue['ids']:
         try:work=window.library.work(i)
         except ValueError:continue
-        item=QListWidgetItem(work['title']);item.setData(Qt.ItemDataRole.UserRole,i);items.addItem(item)
+        item=QListWidgetItem(display_title(work));item.setData(Qt.ItemDataRole.UserRole,i);items.addItem(item)
     items.setCurrentRow(queue.get('index',0));layout.addWidget(items);repeat=QComboBox()
     for title,key in [('播完停止','off'),('列表循环','all'),('单部循环','one')]:repeat.addItem(title,key)
     repeat.setCurrentIndex(max(0,repeat.findData(queue.get('repeat','off'))));layout.addWidget(repeat)

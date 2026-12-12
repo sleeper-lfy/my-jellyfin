@@ -3,7 +3,7 @@ import re
 from pathlib import Path
 from string import Formatter
 
-FIELDS = {'code', 'title', 'year', 'year_suffix', 'stem', 'part', 'season', 'episode', 'version'}
+FIELDS = {'actress', 'code', 'title', 'year', 'year_suffix', 'stem', 'part', 'season', 'episode', 'version'}
 DEFAULT_RULE = {'folder': '', 'filename': ''}
 
 
@@ -50,19 +50,40 @@ def save_rule(library, kind, rule, path=None):
 
 
 def part_label(stem):
-    match = re.search(r'(?i)(?:^|[\s._-])(?:CD|DISC|DISK|PART)[\s._-]*(\d{1,3})(?=$|[\s._-])', stem)
-    return 'CD' + str(int(match[1])) if match else ''
+    from .movie_parts import split_part
+    _, number = split_part(stem)
+    return f'CD{number}' if number else ''
 
 
-def context(work, file, ordinal):
+def movie_folder_code(work):
+    """A movie owns the folder, even if individual episodes have their own IDs."""
+    from .ingestion import codes, work_codes
+    external = work['metadata'].get('external_ids', {})
+    identifiers = set()
+    for field in ('product_code', 'catalog_number'):
+        identifiers.update(codes(external.get(field, '')))
+    if not identifiers:
+        identifiers = codes(work['title'])
+    if not identifiers:
+        identifiers = work_codes(work)
+        if not identifiers:
+            for value in external.values():
+                identifiers.update(codes(value))
+    return next(iter(identifiers)) if len(identifiers) == 1 else ''
+
+
+def context(work, file, ordinal, movie_code=None):
     from .ingestion import work_codes, codes
     from .files import safe_name
-    identifiers = work_codes(work)
+    identifiers = work_codes(work) if movie_code is None else {movie_code}
     if not identifiers:
         for value in work['metadata'].get('external_ids', {}).values():
             identifiers.update(codes(value))
     source = Path(file['path'])
-    return {'code': next(iter(identifiers)) if len(identifiers) == 1 else '',
+    actress = next((actor['name'].strip() for actor in work['metadata'].get('actors', [])
+                    if actor.get('gender') == 'female' and (actor.get('name') or '').strip(' .')), '')
+    return {'actress': safe_name(actress) if actress else '',
+            'code': next(iter(identifiers)) if len(identifiers) == 1 else '',
             'title': safe_name(work['title']), 'year': str(work['year'] or ''),
             'year_suffix': f" ({work['year']})" if work['year'] else '',
             'stem': safe_name(source.stem), 'part': part_label(source.stem),
@@ -74,7 +95,11 @@ def context(work, file, ordinal):
 def render(template, values):
     from .files import safe_name
     for _, field, _, _ in Formatter().parse(template):
-        if field in {'code', 'year', 'season', 'episode'} and not values[field]:
+        if field == 'actress' and not values[field]:
+            raise ValueError('缺少女演员资料')
+        if field == 'code' and not values[field]:
+            raise ValueError('当前影片缺少唯一番号（code）')
+        if field in {'year', 'season', 'episode'} and not values[field]:
             raise ValueError('当前影片缺少模板所需字段：' + field)
     rendered = template.format_map(values)
     result = []
@@ -89,8 +114,10 @@ def destinations(work, root, rule):
     """Return one folder/name per file, adding stable-plan part/version suffixes."""
     from .files import safe_name
     result = []
+    movie_folder = work['kind'] in {'movie', 'vr'} and rule['folder'] == '{actress}/{code}'
+    movie_code = movie_folder_code(work) if movie_folder else None
     for ordinal, file in enumerate(sorted(work['files'], key=lambda item: item['id']), 1):
-        source = Path(file['path']); values = context(work, file, ordinal)
+        source = Path(file['path']); values = context(work, file, ordinal, movie_code)
         folder = root / (render(rule['folder'], values) if rule['folder'] else
                          safe_name(work['title'] + (f" ({work['year']})" if work['year'] else '')))
         if work['kind'] == 'series' and '{season}' not in rule['folder']:
@@ -111,6 +138,20 @@ def destinations(work, root, rule):
             season_index=next(index for index,part in enumerate(parts) if '{season}' in part)
             show_folder=root / render('/'.join(parts[:season_index]),values) if season_index else root
         result.append({'file': file, 'folder': folder, 'stem': stem, 'ordinal': ordinal, 'show_folder':show_folder})
+    if movie_folder and not rule['filename']:
+        # Different seasons may both contain e.g. 01.mp4. Keep the original
+        # names unless flattening them would cause a collision.
+        names = {}
+        for item in result:
+            names.setdefault(Path(item['file']['path']).name.casefold(), []).append(item)
+        for same in names.values():
+            if len(same) < 2:
+                continue
+            for item in same:
+                file = item['file']
+                if file.get('season') is None or file.get('episode') is None:
+                    raise ValueError('同名视频缺少季集编号，请先核对文件名')
+                item['stem'] = safe_name(f"S{file['season']:02}E{file['episode']:02} - {item['stem']}")
     if rule['filename']:
         groups = {}
         for item in result:

@@ -29,12 +29,17 @@ final class ShuffleRequest implements AutoCloseable {
 
     ShuffleRequest(Activity activity){this.activity=activity;}
     void start(Api client,String path,Result result,Consumer<Exception> failed){
+        start(client,path,false,result,failed);
+    }
+    void start(Api client,String path,boolean ordered,Result result,Consumer<Exception> failed){
         cancel();if(closed||activity.isDestroyed()||activity.isFinishing())return;
         final int ticket=sequence;final Api.Cancellation current=new Api.Cancellation();cancellation=current;
-        showProgress();
+        showProgress(ordered);
         future=worker.submit(()->{
             try{
-                JSONObject response=client.post("/api/queue/from-browse",new JSONObject().put("browse_path",path),current);
+                JSONObject request=new JSONObject().put("browse_path",path);
+                if(ordered)request.put("ordered",true);
+                JSONObject response=client.post("/api/queue/from-browse",request,current);
                 JSONArray ids=response.getJSONArray("ids");for(int i=0;i<ids.length();i++)if(ids.getLong(i)<=0)throw new Exception(activity.getString(R.string.global_shuffle_invalid_response));
                 activity.runOnUiThread(()->{
                     if(!active(ticket,current))return;finish();
@@ -44,14 +49,14 @@ final class ShuffleRequest implements AutoCloseable {
         });
     }
     private boolean active(int ticket,Api.Cancellation current){return !closed&&!activity.isDestroyed()&&!activity.isFinishing()&&ticket==sequence&&!current.cancelled();}
-    private void showProgress(){
+    private void showProgress(boolean ordered){
         Context context=new ContextThemeWrapper(activity,R.style.LumenNativeActionsDark);
         BottomSheetDialog dialog=new BottomSheetDialog(context,R.style.LumenLibraryFilterSheet){
             @Override public void cancel(){if(progress==this)ShuffleRequest.this.cancel();super.cancel();}
         };progress=dialog;
         LinearLayout content=new LinearLayout(dialog.getContext());content.setOrientation(LinearLayout.VERTICAL);content.setTag("shuffleProgress");
         int padding=MediaStyle.dp(context,NativeActionTokens.pageDp());content.setPadding(padding,padding,padding,padding);
-        TextView title=new TextView(context);title.setText(R.string.shuffle_loading_title);title.setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_TitleMedium);content.addView(title);
+        TextView title=new TextView(context);title.setText(ordered?"正在准备顺序播放":activity.getString(R.string.shuffle_loading_title));title.setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_TitleMedium);content.addView(title);
         CircularProgressIndicator indicator=new CircularProgressIndicator(context);indicator.setIndeterminate(true);indicator.setContentDescription(activity.getString(R.string.shuffle_loading));
         LinearLayout.LayoutParams size=new LinearLayout.LayoutParams(MediaStyle.dp(context,48),MediaStyle.dp(context,48));size.topMargin=padding;size.bottomMargin=padding;content.addView(indicator,size);
         TextView message=new TextView(context);message.setText(R.string.shuffle_loading);message.setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_BodyMedium);content.addView(message);

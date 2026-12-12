@@ -119,3 +119,15 @@ def test_scoped_queue_rejects_unsupported_paths_without_falling_back(lan, path):
     client, _, _, _ = lan
     assert queue(client, path).status_code == 400
     assert client.post('/api/queue/from-browse', json={'browse_path': '/api/works'}, headers={'Authorization': ''}).status_code == 401
+
+
+def test_ordered_queue_matches_display_order_and_does_not_replace_desktop_queue(lan, library, tmp_path):
+    client, _, source, _ = lan
+    first = local_work(library, source, tmp_path, 'Alpha')
+    second = local_work(library, source, tmp_path, 'Beta')
+    assert library.ordered_queue({'ids':[second, first, second]})['ids']==[second, first]
+    path = f'/api/works?sort=title&direction=asc&limit=1&ids={first},{second}'
+    response = client.post('/api/queue/from-browse', json={'browse_path':path,'ordered':True})
+    assert response.json()['ids']==[first, second]
+    assert library.setting('queue')['ids']==[second, first]
+    assert client.post('/api/queue/from-browse', json={'browse_path':path,'ordered':'yes'}).status_code==400

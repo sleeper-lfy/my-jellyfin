@@ -8,6 +8,7 @@ import stat
 
 from . import media_libraries as libraries
 from .core import MOVE_STAGING_PREFIXES, VIDEO_EXTENSIONS, check_cancelled, in_move_staging
+from .drop_moves import entry_identity
 from .downloads import FOLDERS, default_download_root
 
 
@@ -116,7 +117,11 @@ def _scan(roots, move_entries, videos, digest, cancelled):
                     videos.append(path)
             elif entries is not None:
                 raise ValueError('文件夹中有无法安全移动的文件：' + str(path))
-            identity = (directory, info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
+            # Reference imports do not move sidecars. Explorer thumbnail updates
+            # must not invalidate an unchanged set of selected videos.
+            if entries is None and not directory and path.suffix.lower() not in VIDEO_EXTENSIONS:
+                continue
+            identity = entry_identity(info)
             digest.update(os.fsencode(path))
             digest.update(repr(identity).encode())
             if entries is not None:

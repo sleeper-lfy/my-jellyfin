@@ -26,7 +26,7 @@ def codes(text):
     for match in re.finditer(r'(?<![A-Z0-9])(?:FC2[-_ ]*(?:PPV[-_ ]*)?(\d{5,9})|([A-Z]{2,10})[-_ ]*(\d{2,7}))(?![A-Z0-9])', text):
         if match[1]:
             found.add('FC2-PPV-' + match[1])
-        elif match[2] not in {'CD', 'PART', 'DISC', 'HEVC', 'H264', 'H265'}:
+        elif match[2] not in {'CD', 'PART', 'DISC', 'DISK', 'PT', 'HEVC', 'H264', 'H265'}:
             if re.search(r'\s', match[0]) and len(match[3]) == 4 and 1800 <= int(match[3]) <= 2200:
                 continue
             found.add(match[2] + '-' + match[3])

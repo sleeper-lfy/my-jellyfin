@@ -378,6 +378,8 @@ def test_saved_list_restores_sort_controls_and_first_toggle_preserves_scope(qapp
         window.flip_catalog_sort();settle(qapp)
         assert [item['id'] for item in window.current_items]==[b,a]
         assert window.filters['tags_all']==['keep'] and window.filters['favorite']
+        window.ordered_action.click()
+        assert window.library.setting("queue")["ids"]==[b,a] and played==[b]
         window.shuffle();assert set(window.library.setting('queue')['ids'])=={a,b} and played
         assert json.loads(window.library.db.execute('SELECT filters FROM lists').fetchone()[0])==saved
     finally:window.close()

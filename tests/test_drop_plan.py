@@ -122,3 +122,17 @@ def test_scans_ignore_active_copies_and_rollback_directories(library, tmp_path):
     for kind in ('movie', 'fans'):
         assert library.import_folder(root, kind, fast=True)['imported'] == 0
     assert library.query() == []
+
+
+def test_reference_import_ignores_explorer_cache_but_rechecks_video(library, tmp_path):
+    source = tmp_path / 'source'
+    source.mkdir()
+    video = source / 'movie.mp4'
+    video.write_bytes(b'film')
+    original = build_plan(library, [source], 'movie', None, 'reference')
+    assert not original.errors
+    (source / 'Thumbs.db').write_bytes(b'cache')
+    assert original == build_plan(library, [source], 'movie', None, 'reference')
+    video.write_bytes(b'changed film')
+    with pytest.raises(ValueError, match='变化'):
+        execute_plan(library, original)

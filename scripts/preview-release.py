@@ -48,6 +48,16 @@ def android():
     match=re.search(r"package: name='net.lumen.media' versionCode='(\d+)' versionName='([^']+)'",package)
     gradle=(ROOT/'android/app/build.gradle').read_text();code=int(re.search(r'versionCode (\d+)',gradle)[1])
     assert match and int(match[1])==code and match[2]==value,'APK version mismatch'
+    # Detect an accidental stock dependency or a missing ABI before publishing.
+    with zipfile.ZipFile(archive) as apk:
+        patch=(ROOT/'android/libvlc/seamless-rate.patch').read_bytes()
+        assert apk.read('assets/licenses/LumenLibVLC.patch')==patch
+        properties=dict(line.split('=',1) for line in apk.read('assets/licenses/LumenLibVLC.properties').decode().splitlines())
+        assert properties['clockPatch']=='1'
+        for abi in ('arm64-v8a','armeabi-v7a'):
+            binary=apk.read(f'lib/{abi}/libvlc.so')
+            assert b'lumen-seamless-rate' in binary
+            assert hashlib.sha256(binary).hexdigest()==properties[f'{abi}.libvlc.so.sha256']
     tests=tests_passed(ROOT/'android/app/build/test-results/testDebugUnitTest')
     dest=output/'Lumen-android-debug.apk';shutil.copyfile(archive,dest)
     checksum=digest(dest);Path(str(dest)+'.sha256').write_text(checksum+'  '+dest.name+'\n')

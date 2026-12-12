@@ -7,6 +7,7 @@ from urllib.parse import urlparse
 from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal, QSize, Qt, QTimer, QByteArray, QBuffer, QIODevice, QSaveFile
 from PySide6.QtGui import QIcon, QPixmap, QImageReader
 from PySide6.QtWidgets import QApplication, QDialog, QVBoxLayout, QLabel, QListWidget, QListWidgetItem, QDialogButtonBox, QAbstractItemView, QCheckBox, QPushButton, QPlainTextEdit
+from .presentation import display_title
 from .core import Library
 from .plugins import Plugins
 
@@ -201,7 +202,7 @@ class CandidatePicker(QDialog):
         self.items.setTextElideMode(Qt.TextElideMode.ElideNone)
         placeholder = QPixmap(140, 190); placeholder.fill(Qt.GlobalColor.darkGray)
         for record in records:
-            item = QListWidgetItem(QIcon(placeholder), record['title'] + '\n' + str(record.get('year') or '未知年份'))
+            item = QListWidgetItem(QIcon(placeholder), display_title(record) + '\n' + str(record.get('year') or '未知年份'))
             item.setSizeHint(QSize(180, 300))
             item.setToolTip(self.record_tooltip(record) + ('\n封面正在载入' if record.get('poster') else '\n来源未提供封面'))
             self.items.addItem(item)
@@ -247,7 +248,7 @@ class CandidatePicker(QDialog):
     @staticmethod
     def record_tooltip(record):
         credit=[str(record[field]) for field in ('photo_attribution','photo_license','photo_page') if record.get(field)]
-        return record['title']+'\n'+record['url']+('\n头像署名 / 许可：\n'+'\n'.join(credit) if credit else '')
+        return display_title(record)+'\n'+record['url']+('\n头像署名 / 许可：\n'+'\n'.join(credit) if credit else '')
 
     def selection(self):
         index = self.items.currentRow()

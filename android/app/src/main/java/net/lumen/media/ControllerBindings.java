@@ -11,6 +11,8 @@ public final class ControllerBindings {
         NEXT_EPISODE("下个视频 / 下一集",false), PREVIOUS_EPISODE("上个视频 / 上一集",false),
         PROJECTION("标准 / 鱼眼切换",false), ZOOM_IN("拉近",true), ZOOM_OUT("拉远",true),
         RECENTER("回正朝向",false), RESET_VIEW("恢复初始视角与缩放",false), CONTROLS("显示 / 隐藏控制栏",false),
+        VR_BOOKMARKS("VR 书签面板",false), VR_MARK("VR 保存当前书签",false),
+        VR_TIMELINE("显示 / 隐藏 VR 进度条",false),
         PAN_LEFT("VR 视角左转",-3,0), PAN_RIGHT("VR 视角右转",3,0),
         PAN_UP("VR 视角上转",0,3), PAN_DOWN("VR 视角下转",0,-3),
         NONE("不执行操作",false);
@@ -45,6 +47,18 @@ public final class ControllerBindings {
             default->code;
         };
     }
+    // Android device descriptors are hashes. Namespace the VR-only override so the normal
+    // playback command on the same physical key survives learning a timeline command.
+    static boolean vrShortcut(Action action){
+        return action==Action.VR_TIMELINE||action==Action.VR_BOOKMARKS||action==Action.VR_MARK;
+    }
+    private static final String TIMELINE_SCOPE="vr-timeline/";
+    static String timelineDevice(String device){
+        return device.startsWith(TIMELINE_SCOPE)?device:TIMELINE_SCOPE+device;
+    }
+    static String displayDevice(String storedDevice){
+        return storedDevice.startsWith(TIMELINE_SCOPE)?storedDevice.substring(TIMELINE_SCOPE.length()):storedDevice;
+    }
     private final Map<Integer,Action> defaults=new HashMap<>();
     private final Map<String,Map<Integer,Action>> overrides=new HashMap<>();
     private final Map<String,Map<Chord,Action>> chords=new HashMap<>();
@@ -54,16 +68,32 @@ public final class ControllerBindings {
         bind(Action.FORWARD,22,90,103,STICK_RIGHT,RIGHT_RIGHT);bind(Action.BACKWARD,21,89,102,STICK_LEFT,RIGHT_LEFT);
         bind(Action.NEXT_EPISODE,87);bind(Action.PREVIOUS_EPISODE,88);
         bind(Action.ZOOM_IN,19,105,STICK_UP,RIGHT_UP,TRIGGER_RIGHT);bind(Action.ZOOM_OUT,20,104,STICK_DOWN,RIGHT_DOWN,TRIGGER_LEFT);
+        bind(Action.VR_TIMELINE,109); // Android BUTTON_SELECT (Select / View).
         bind(Action.PROJECTION,99);bind(Action.RECENTER,100);bind(Action.CONTROLS,97);bind(Action.RESET_VIEW,108);
     }
     private void bind(Action action,int... keys){for(int key:keys)defaults.put(key,action);}
-    public void put(String device,int key,Action action){overrides.computeIfAbsent(device,k->new HashMap<>()).put(key,action);}
+    public void put(String device,int key,Action action){
+        String scope=vrShortcut(action)?timelineDevice(device):device;
+        overrides.computeIfAbsent(scope,k->new HashMap<>()).put(key,action);
+    }
+    void removeTimeline(String device,int key){
+        Map<Integer,Action> scoped=overrides.get(timelineDevice(device));
+        if(scoped!=null)scoped.remove(key);
+    }
     Action custom(String device,int key,boolean vr){
         Map<Integer,Action> own=overrides.get(device),global=overrides.get("");
+        Action shortcut=vr?vrMapping(overrides,device,key):null;
+        if(shortcut!=null)return shortcut;
         Action action=singleMapping(own,key);
         if(usable(action,vr))return action;
+        shortcut=vr?vrMapping(overrides,"",key):null;
+        if(shortcut!=null)return shortcut;
         action=singleMapping(global,key);
         return usable(action,vr)?action:null;
+    }
+    private static <K> Action vrMapping(Map<String,Map<K,Action>> maps,String device,K key){
+        Map<K,Action> scoped=maps.get(timelineDevice(device));
+        return scoped==null?null:scoped.get(key);
     }
     private static Action singleMapping(Map<Integer,Action> mappings,int code){
         if(mappings==null)return null;
@@ -73,12 +103,25 @@ public final class ControllerBindings {
     public Action resolve(String device,int key){return resolve(device,key,true);}
     Action resolve(String device,int key,boolean vr){
         Action action=custom(device,key,vr);
-        return action!=null?action:defaults.get(legacyAxis(key));
+        if(action!=null)return action;
+        Action fallback=defaults.get(legacyAxis(key));
+        return usable(fallback,vr)?fallback:null;
     }
-    private static boolean usable(Action action,boolean vr){return action!=null&&(vr||!action.pans());}
-    void put(String device,Chord chord,Action action){chords.computeIfAbsent(device,k->new HashMap<>()).put(chord,action);}
+    private static boolean usable(Action action,boolean vr){
+        return action!=null&&(vr||(!action.pans()&&!vrShortcut(action)));
+    }
+    void put(String device,Chord chord,Action action){
+        String scope=vrShortcut(action)?timelineDevice(device):device;
+        chords.computeIfAbsent(scope,k->new HashMap<>()).put(chord,action);
+    }
+    void removeTimeline(String device,Chord chord){
+        Map<Chord,Action> scoped=chords.get(timelineDevice(device));
+        if(scoped!=null)scoped.remove(chord);
+    }
     boolean isChordPrefix(String device,int key,boolean vr){
-        return (vr&&defaultVrPrefix(key))||hasPrefix(chords.get(device),key,vr)||hasPrefix(chords.get(""),key,vr);
+        return (vr&&(defaultVrPrefix(key)||hasPrefix(chords.get(timelineDevice(device)),key,true)
+            ||hasPrefix(chords.get(timelineDevice("")),key,true)))
+            ||hasPrefix(chords.get(device),key,vr)||hasPrefix(chords.get(""),key,vr);
     }
     private static boolean hasPrefix(Map<Chord,Action> bindings,int key,boolean vr){
         if(bindings!=null)for(Map.Entry<Chord,Action> binding:bindings.entrySet())
@@ -87,8 +130,12 @@ public final class ControllerBindings {
     }
     Action resolveChord(String device,Chord chord,boolean vr){
         Map<Chord,Action> own=chords.get(device),global=chords.get("");
+        Action shortcut=vr?vrMapping(chords,device,chord):null;
+        if(shortcut!=null)return shortcut;
         Action action=own==null?null:own.get(chord);
         if(usable(action,vr))return action;
+        shortcut=vr?vrMapping(chords,"",chord):null;
+        if(shortcut!=null)return shortcut;
         if(global!=null&&usable(global.get(chord),vr))return global.get(chord);
         if(!vr||!defaultVrPrefix(chord.first))return null;
         return switch(chord.second){

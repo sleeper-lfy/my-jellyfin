@@ -107,10 +107,14 @@ class Settings(ManagementDialog):
         component_row.addWidget(button('配置已有 FFmpeg 目录…', self.configure_fftools))
         component_row.addWidget(button('联网自动下载', self.download_fftools))
         form.addRow('', component_row)
-        parallel=QSpinBox();parallel.setRange(1,3);parallel.setValue(self.library.setting('background_concurrency',1));parallel.setSuffix(' 项')
-        def concurrency(value):
+        parallel=QComboBox()
+        parallel.setObjectName('backgroundConcurrency')
+        for count in range(1,4):parallel.addItem(f'{count} 项',count)
+        parallel.setCurrentIndex(parallel.findData(self.library.setting('background_concurrency',1)))
+        def concurrency(index):
+            value=parallel.itemData(index)
             self.library.set_setting('background_concurrency',value);window.task_budget.set_limit(value);window.start_queued_jobs()
-        parallel.valueChanged.connect(concurrency)
+        parallel.currentIndexChanged.connect(concurrency)
         form.add_setting('后台任务并发上限', '限制同时运行的后台处理数量。', parallel)
         form.addRow(button('打开媒体管理…',lambda:self.open_management('directories')))
         form.addRow(text_label('数据安全', 'managementGroup'))
@@ -143,7 +147,7 @@ class Settings(ManagementDialog):
             index=self.list.currentRow()
             if index>=0:
                 from .plugin_access_ui import show_plugin_access
-                show_plugin_access(self.window,self.plugins[index]['id'])
+                show_plugin_access(self.window,self.plugins[index]['id'],self)
         controls.addWidget(button('站点访问设置…',access_settings))
         layout.addLayout(controls)
         self.description = text_label('安装前请查看插件权限。脚本只处理网络响应，不具有文件操作接口。')

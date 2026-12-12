@@ -407,8 +407,8 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
         View tabs=BiliMainUi.tabs(this,labels,selected,index->{String current=actresses?"actresses":kind;if(types[index].equals(current))return;resetBrowseFilters();mainPage="library";actresses=index==6;kind=actresses?"":types[index];showLibrary();});tabs.setTag("libraryCategory");tabs.setContentDescription("媒体分类，包含Fans与女演员");root.addView(tabs,new LinearLayout.LayoutParams(-1,-2));
     }
     private void showListActions(View anchor){
-        PopupMenu menu=new PopupMenu(this,anchor);if(savedList.isEmpty())menu.getMenu().add("保存当前筛选为片单");menu.getMenu().add("随机播放当前列表");menu.getMenu().add("手机播放队列");
-        menu.setOnMenuItemClickListener(item->{switch(item.getTitle().toString()){case "保存当前筛选为片单":saveSmartList();break;case "随机播放当前列表":shuffle();break;default:queueEditor();}return true;});menu.show();
+        PopupMenu menu=new PopupMenu(this,anchor);if(savedList.isEmpty())menu.getMenu().add("保存当前筛选为片单");menu.getMenu().add("顺序播放当前列表");menu.getMenu().add("随机播放当前列表");menu.getMenu().add("手机播放队列");
+        menu.setOnMenuItemClickListener(item->{switch(item.getTitle().toString()){case "保存当前筛选为片单":saveSmartList();break;case "顺序播放当前列表":if(api!=null)shuffleQueue(api,listPath(),browseLibraryScope(),false,true);break;case "随机播放当前列表":shuffle();break;default:queueEditor();}return true;});menu.show();
     }
     void showLibrary() {
         if(discovery){showDiscoveryPage();return;}
@@ -1536,6 +1536,11 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
         AlertDialog dialog=new AlertDialog.Builder(this).setCustomTitle(heading)
             .setSingleChoiceItems(R.array.global_shuffle_scopes,selected[0],(choice,index)->selected[0]=index)
             .setNegativeButton(R.string.global_shuffle_cancel,null)
+            .setNeutralButton("顺序播放",(choice,which)->{
+                String scope=GLOBAL_SHUFFLE_KINDS[selected[0]];
+                getSharedPreferences("global_shuffle",0).edit().putString("scope",scope).apply();
+                shuffleGlobal(scope,true);
+            })
             .setPositiveButton(R.string.global_shuffle_start,(choice,which)->{
                 String scope=GLOBAL_SHUFFLE_KINDS[selected[0]];
                 getSharedPreferences("global_shuffle",0).edit().putString("scope",scope).apply();
@@ -1543,20 +1548,24 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
             }).create();
         dialog.show();MediaStyle.sheet(dialog);
     }
-    private void shuffleGlobal(String kindScope){
+    private void shuffleGlobal(String kindScope){shuffleGlobal(kindScope,false);}
+    private void shuffleGlobal(String kindScope,boolean ordered){
         final Api client=api;if(client==null)return;
         final String scope="/api/works"+(kindScope.isEmpty()?"":"?kind="+kindScope);
-        shuffleQueue(client,scope,0,true);
+        shuffleQueue(client,scope,0,true,ordered);
     }
     void shuffle() {
         final Api client=api;if(client==null)return;
         shuffleQueue(client,listPath(),browseLibraryScope(),false);
     }
     private void shuffleQueue(Api client,String scope,long libraryScope,boolean global){
+        shuffleQueue(client,scope,libraryScope,global,false);
+    }
+    private void shuffleQueue(Api client,String scope,long libraryScope,boolean global,boolean ordered){
         if(client!=api)return;
         final int attempt=++shuffleRequest;
         if(shuffleRequests==null)shuffleRequests=new ShuffleRequest(this);
-        shuffleRequests.start(client,scope,result->{
+        shuffleRequests.start(client,scope,ordered,result->{
             if(client!=api||attempt!=shuffleRequest)return;
             JSONArray ids=result.getJSONArray("ids");if(ids.length()==0){
                 android.content.Context themed=new android.view.ContextThemeWrapper(this,R.style.LumenNativeActionsDark);
@@ -1568,9 +1577,9 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
             if(client!=api||attempt!=shuffleRequest)return;
             boolean unsupported=error instanceof Api.StatusException&&((Api.StatusException)error).status==404;
             String reason=error instanceof java.net.SocketTimeoutException?getString(R.string.shuffle_timeout):error instanceof org.json.JSONException?getString(R.string.global_shuffle_invalid_response):error instanceof java.io.IOException&&!(error instanceof Api.StatusException)?getString(R.string.shuffle_connection_failed):error.getMessage();
-            String explanation=unsupported?getString(global?R.string.global_shuffle_update_required:R.string.shuffle_list_update_required):getString(global?R.string.global_shuffle_failed:R.string.shuffle_list_failed,reason);
-            showDialog(new AlertDialog.Builder(this).setTitle(global?R.string.global_shuffle_failed_title:R.string.shuffle_list_failed_title).setMessage(explanation)
-                .setPositiveButton(R.string.shuffle_retry,(dialog,which)->shuffleQueue(client,scope,libraryScope,global)).setNegativeButton(R.string.global_shuffle_close,null));
+            String explanation=ordered&&error instanceof Api.StatusException status&&(status.status==400||status.status==404)?"请更新电脑端后重试顺序播放。":unsupported?getString(global?R.string.global_shuffle_update_required:R.string.shuffle_list_update_required):getString(global?R.string.global_shuffle_failed:R.string.shuffle_list_failed,reason);
+            showDialog(new AlertDialog.Builder(this).setTitle(ordered?"顺序播放失败":getString(global?R.string.global_shuffle_failed_title:R.string.shuffle_list_failed_title)).setMessage(explanation)
+                .setPositiveButton(R.string.shuffle_retry,(dialog,which)->shuffleQueue(client,scope,libraryScope,global,ordered)).setNegativeButton(R.string.global_shuffle_close,null));
         });
     }
     private String statsValue(JSONObject stats,String key){return stats.has(key)&&!stats.isNull(key)?Long.toString(stats.optLong(key)):"—";}

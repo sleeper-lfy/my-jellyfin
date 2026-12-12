@@ -70,6 +70,6 @@ def show_numbered_providers(window):
     javsp.clicked.connect(configure_javsp)
     def configure_access():
         from .plugin_access_ui import show_plugin_access
-        if source.currentData():show_plugin_access(window,source.currentData())
+        if source.currentData():show_plugin_access(window,source.currentData(),dialog)
     access.clicked.connect(configure_access)
     reload();dialog.show();return dialog

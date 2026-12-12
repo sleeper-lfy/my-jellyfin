@@ -1,0 +1,25 @@
+diff --git a/contrib/src/fontconfig/rules.mak b/contrib/src/fontconfig/rules.mak
+index b1f2415..979ae21 100644
+--- a/contrib/src/fontconfig/rules.mak
++++ b/contrib/src/fontconfig/rules.mak
+@@ -57,6 +57,7 @@ endif
+ DEPS_fontconfig = freetype2 $(DEPS_freetype2) libxml2 $(DEPS_libxml2)
+ 
+ .fontconfig: fontconfig
++	cd $< && test -f fc-blanks/Makefile.in || automake --add-missing --copy
+ ifdef HAVE_WIN32
+ 	$(RECONF)
+ endif
+diff --git a/contrib/src/x264/rules.mak b/contrib/src/x264/rules.mak
+index 7d6df0f..433dc17 100644
+--- a/contrib/src/x264/rules.mak
++++ b/contrib/src/x264/rules.mak
+@@ -38,7 +38,7 @@ endif
+ ifdef HAVE_CROSS_COMPILE
+ ifndef HAVE_DARWIN_OS
+ ifdef HAVE_ANDROID
+-X264CONF += --cross-prefix="$(subst ld,,$(LD))"
++X264CONF += --cross-prefix="$(patsubst %ld,%,$(LD))"
+ else
+ X264CONF += --cross-prefix="$(HOST)-"
+ endif

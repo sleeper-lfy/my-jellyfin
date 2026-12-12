@@ -17,6 +17,7 @@ import socket
 import threading
 import time
 import uuid
+from .presentation import display_title
 from .core import Library, now
 from .media_date import release_day
 from .media_libraries import BUILTIN_SCOPE, scoped_files
@@ -106,6 +107,7 @@ def public_resume(library, work, resume):
 
 def public_work(work, detail=False, *, library=None):
     result = {key: work[key] for key in ['id','kind','title','year','rating','favorite','watchlist','disliked','liked','added']}
+    result['title'] = display_title(work)
     result['release_date'] = release_day(work)
     cover_route = f"/api/works/{work['id']}/cover"
     remote = work['sources'] and isinstance(work['metadata'].get('poster'), str) and work['metadata']['poster'] and 'poster' not in work['locked']
@@ -357,8 +359,8 @@ class LanServer:
                         if path == '/api/queue-titles':
                             ids=[int(v) for v in query.get('ids',[''])[0].split(',') if v]
                             if len(ids)>10000:raise ApiError(400,'队列过长')
-                            rows=library.db.execute('SELECT id,title FROM works WHERE id IN ('+','.join('?' for _ in ids)+')',ids) if ids else []
-                            return self.send_json(200,{'titles':{str(r[0]):r[1] for r in rows}})
+                            rows=library.db.execute("SELECT id,title,kind,json_extract(metadata,'$.external_ids') FROM works WHERE id IN ("+','.join('?' for _ in ids)+')',ids) if ids else []
+                            return self.send_json(200,{'titles':{str(r[0]):display_title({'title':r[1],'kind':r[2],'external_ids':json.loads(r[3] or '{}')}) for r in rows}})
                         if path == '/api/lists':
                             return self.send_json(200, {'items':[{'name':r[0],'filters':json.loads(r[1])} for r in library.db.execute('SELECT name,filters FROM lists ORDER BY name')]})
                         if path == '/api/play-queue':
@@ -634,7 +636,8 @@ class LanServer:
                             return self.send_json(200,{'ids':ids})
                         if path == '/api/queue/from-browse':
                             browse_path = body.get('browse_path')
-                            if (set(body) != {'browse_path'} or not isinstance(browse_path,str) or
+                            ordered=body.get('ordered',False)
+                            if (type(ordered) is not bool or set(body)-{'browse_path','ordered'} or not isinstance(browse_path,str) or
                                 not browse_path.startswith('/api/') or len(browse_path)>16000 or
                                 any(ord(char)<32 for char in browse_path)):
                                 raise ApiError(400,'无效媒体列表路径')
@@ -649,7 +652,7 @@ class LanServer:
                                 raise ApiError(400,'无效媒体列表参数')
                             # The full matching collection is used, regardless of the visible page.
                             # This only returns an Android queue; the PC queue remains untouched.
-                            if browse.path=='/api/works' and parameters.keys()<={'kind'}:
+                            if not ordered and browse.path=='/api/works' and parameters.keys()<={'kind'}:
                                 filters=self.filters(parameters);kinds=filters.get('kinds',[])
                                 condition=' WHERE w.kind=?' if kinds else ''
                                 rows=library.db.execute('SELECT f.work_id,f.path,f.root FROM files f JOIN works w ON w.id=f.work_id'+condition,kinds)
@@ -657,7 +660,7 @@ class LanServer:
                                 items=self.browse_items(library,browse.path,parameters)
                                 rows=((work['id'],file['path'],file['root']) for work in items for file in work['files'])
                             ids=playable_queue_ids(rows)
-                            random.SystemRandom().shuffle(ids)
+                            if not ordered:random.SystemRandom().shuffle(ids)
                             return self.send_json(200,{'ids':ids})
                         match=re.fullmatch(r'/api/works/(\d+)/personal',path)
                         if match:

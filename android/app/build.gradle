@@ -12,6 +12,35 @@ def desktopPalette = [:]
 def colorPattern = visualTokens.get() =~ /(?m)^([A-Z_]+) = '#([0-9A-F]{6})'$/
 while (colorPattern.find()) desktopPalette[colorPattern.group(1)] = colorPattern.group(2)
 
+def phoneAbis = ['arm64-v8a', 'armeabi-v7a']
+def playbackAbis = providers.gradleProperty('lumenEmulatorAbi').isPresent() ? ['x86_64'] : phoneAbis
+def phoneBuild = !providers.gradleProperty('lumenEmulatorAbi').isPresent()
+def defaultLibVlcAar = rootProject.file(phoneBuild ? 'libvlc/libvlc-all-3.7.7-lumen.aar' : '../.local/libvlc/libvlc-all-3.7.7-lumen.aar')
+def libVlcAar = providers.gradleProperty('lumenLibVlcAar').map { rootProject.file(it) }
+def patchedLibVlc = libVlcAar.getOrElse(defaultLibVlcAar)
+def usePatchedLibVlc = patchedLibVlc.isFile()
+if ((phoneBuild || libVlcAar.isPresent()) && !usePatchedLibVlc) {
+    throw new GradleException("Missing patched LibVLC AAR: ${patchedLibVlc}")
+}
+if (usePatchedLibVlc) {
+    new java.util.zip.ZipFile(patchedLibVlc).withCloseable { archive ->
+        def marker = archive.getEntry('assets/licenses/LumenLibVLC.properties')
+        if (marker == null) throw new GradleException("Missing Lumen LibVLC build metadata: ${patchedLibVlc}")
+        def metadata = new Properties()
+        archive.getInputStream(marker).withCloseable { metadata.load(it) }
+        if (metadata.getProperty('clockPatch') != '1') {
+            throw new GradleException("The LibVLC AAR must include the Lumen playback clock patch")
+        }
+        playbackAbis.each { abi ->
+            for (String library : ['libvlc.so', 'libvlcjni.so', 'libc++_shared.so']) {
+                if (archive.getEntry("jni/${abi}/${library}") == null) {
+                    throw new GradleException("Missing ${library} for ${abi} in ${patchedLibVlc}")
+                }
+            }
+        }
+    }
+}
+
 android {
     namespace 'net.lumen.media'
     compileSdk 36
@@ -20,16 +49,17 @@ android {
         applicationId 'net.lumen.media'
         minSdk 26
         targetSdk 35
-        versionCode 56
-        versionName '0.4.36'
+        versionCode 57
+        versionName '0.4.37'
         sharedColors.each { role, token ->
             def color = desktopPalette[token]
             if (color == null) throw new GradleException("Missing Lumen product color: ${token}")
             resValue 'color', "lumen_product_${role}", "#ff${color}"
             buildConfigField 'int', "PALETTE_${role.toUpperCase(Locale.ROOT)}", "0xff${color}"
         }
-        // Real phones are ARM; x86/x86_64 only serve emulators and double the APK.
-        ndk { abiFilters 'arm64-v8a', 'armeabi-v7a' }
+        // Use the emulator ABI only when building explicitly for it.
+        ndk { abiFilters(*playbackAbis) }
+        buildConfigField 'boolean', 'PATCHED_LIBVLC', usePatchedLibVlc.toString()
     }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
@@ -79,7 +109,15 @@ dependencies {
     testImplementation platform('androidx.compose:compose-bom:2025.04.01')
     testImplementation 'androidx.compose.ui:ui-test-junit4'
     debugImplementation 'androidx.compose.ui:ui-test-manifest'
-    implementation 'org.videolan.android:libvlc-all:3.7.7'
+    if (usePatchedLibVlc) {
+        implementation files(patchedLibVlc)
+        // Local AARs do not carry the dependencies from the LibVLC 3.7.7 POM.
+        implementation 'androidx.annotation:annotation:1.7.1'
+        implementation 'androidx.legacy:legacy-support-v4:1.0.0'
+        implementation 'org.jetbrains.kotlin:kotlin-stdlib:2.2.10'
+    } else {
+        implementation 'org.videolan.android:libvlc-all:3.7.7'
+    }
     implementation 'com.squareup.okhttp3:okhttp:4.12.0'
     testImplementation 'junit:junit:4.13.2'
     testImplementation 'org.robolectric:robolectric:4.14.1'

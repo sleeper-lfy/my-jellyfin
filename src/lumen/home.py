@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (
     QScrollArea, QSizePolicy, QStyle, QVBoxLayout, QWidget,
 )
 
+from .presentation import display_title
 from . import design_tokens as tokens
 from .artwork import file_thumbnail_path
 from .components import ActionButton, icon
@@ -382,7 +383,7 @@ class ResumeDelegate(PosterDelegate):
         painter.setPen(QColor(tokens.TEXT_PRIMARY))
         alignment = Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft
         painter.drawText(title_bounds, alignment, painter.fontMetrics().elidedText(
-            record['title'], Qt.TextElideMode.ElideRight, title_bounds.width()))
+            display_title(record), Qt.TextElideMode.ElideRight, title_bounds.width()))
         caption.moveTop(caption.bottom() + 1)
         caption.setHeight(tokens.AUXILIARY_LINE)
         font.setPixelSize(tokens.AUXILIARY)
@@ -533,7 +534,7 @@ class HomePage(QScrollArea):
         if resume['duration']:
             watched += f" / {resume['duration'] / 60:.1f}"
         return {
-            'id': work['id'], 'title': work['title'], 'kind': work['kind'], 'files': work['files'],
+            'id': work['id'], 'title': display_title(work), 'kind': work['kind'], 'files': work['files'],
             '_cover': thumbnail, '_resume': resume,
             '_filename': filename,
             '_watched_text': watched + ' 分钟',

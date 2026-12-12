@@ -38,9 +38,9 @@ public class PlaybackMeasurementsTest {
     @Test public void rapidReleaseFinishesTheStartObservationAndKeepsTheRestoreSeparate(){
         PlaybackMeasurements measurements=new PlaybackMeasurements();
         measurements.progress(1000,true,100);
-        measurements.speedChanged(2,false,true,200);
+        measurements.speedChanging(2,false,200);
         measurements.buffering(true,230);
-        measurements.speedChanged(1.25f,true,true,240);
+        measurements.speedChanging(1.25f,true,240);
         assertFalse(measurements.holdStart.pending);
         assertEquals(-1,measurements.holdStart.progressMs);
         assertEquals(1,measurements.holdStart.bufferingStarts);

@@ -6,138 +6,98 @@ import static org.junit.Assert.*;
 public class VrCinemaGazeTest {
     private static final long DURATION = 2_400_000;
     private final VrCinemaGaze gaze = new VrCinemaGaze();
-    private final VrCinemaGaze.Layout layout = VrCinemaGaze.Layout.forAspect(16f / 9);
 
-    private static float yawAt(double x) { return (float)Math.toDegrees(Math.atan(x)); }
-    private static float pitchAt(double x, double y) {
-        return (float)Math.toDegrees(Math.atan(y / Math.hypot(x, 1)));
-    }
-
+    // A world-space ray through a known point on the panel, independent of the hit test.
     private long lookAt(double x, double y, long now) {
-        return gaze.update(layout, yawAt(x), pitchAt(x, y), now, DURATION);
+        double pitch = Math.toRadians(gaze.anchorPitch());
+        double up = Math.cos(pitch) * y + Math.sin(pitch);
+        double forward = Math.cos(pitch) - Math.sin(pitch) * y;
+        float yaw = VrProjection.wrap(gaze.anchorYaw() + (float)Math.toDegrees(Math.atan2(x, forward)));
+        float elevation = (float)Math.toDegrees(Math.atan2(up, Math.hypot(x, forward)));
+        return gaze.update(yaw, elevation, now, DURATION);
     }
 
-    private void reveal(long now) {
-        lookAt(0, -layout.halfHeight(), now);
-        lookAt(0, -layout.halfHeight(), now + VrCinemaGaze.REVEAL_MS);
-        assertTrue(gaze.visible());
-    }
-
-    @Test public void lowerEdgeRevealsAndLeavingControlsHidesTheTimeline() {
-        lookAt(0, 0, 0);
-        lookAt(0, 0, 500);
-        assertFalse(gaze.visible());
-        lookAt(0, -layout.halfHeight(), 600);
-        lookAt(0, -layout.halfHeight(), 899);
-        assertFalse(gaze.visible());
-        lookAt(0, 0, 900);
-        reveal(1000);
-        lookAt(0, 0, 2100);
-        lookAt(0, 0, 4099);
-        assertTrue(gaze.visible());
-        lookAt(0, 0, 4100);
-        assertFalse(gaze.visible());
-        assertFalse(gaze.needsTick());
-    }
-
-    @Test public void dwellAllowsSmallHeadMovementAndSeeksOnceUntilTheViewerLooksAway() {
-        reveal(0);
-        double x = layout.trackHalfWidth() * (2 * .6075 - 1);
-        assertEquals(-1, lookAt(x, layout.trackY(), 500));
-        assertEquals(-1, lookAt(x + .012, layout.trackY(), 1999));
-        assertTrue(gaze.progress() > .99);
-        assertEquals(1_458_000, lookAt(x + .012, layout.trackY(), 2000));
-        assertEquals(-1, lookAt(-.2, layout.trackY(), 3500));
-        assertEquals(-1, lookAt(-.2, layout.trackY(), 5000));
-        lookAt(0, -layout.halfHeight(), 5500);
-        assertEquals(-1, lookAt(0, layout.trackY(), 6000));
-        assertEquals(DURATION / 2, lookAt(0, layout.trackY(), 7500));
-    }
-
-    @Test public void changingTargetsLeavingTheBarOrLosingTheVideoCancelsTheCountdown() {
-        reveal(0);
-        lookAt(0, layout.trackY(), 500);
-        lookAt(.3, layout.trackY(), 1800);
-        assertEquals(0, gaze.progress(), 0);
-        assertEquals(-1, lookAt(.3, layout.trackY(), 2000));
-        lookAt(0, -layout.halfHeight(), 2200);
-        assertEquals(-1, gaze.fraction(), 0);
-        lookAt(.3, layout.trackY(), 2700);
-        assertEquals(-1, gaze.update(layout, 0, 0, 4200, 0));
-        assertFalse(gaze.visible());
-        assertFalse(gaze.needsTick());
-    }
-
-    @Test public void timelineMapsBothEndsAndPortraitVideoKeepsItsAspect() {
-        VrCinemaGaze.Layout portrait = VrCinemaGaze.Layout.forAspect(9f / 16);
-        assertEquals(9f / 16, portrait.halfWidth() / portrait.halfHeight(), .00001f);
-        assertTrue(portrait.trackY() < -portrait.halfHeight());
-        reveal(0);
-        lookAt(-layout.trackHalfWidth(), layout.trackY(), 500);
-        assertEquals(0, lookAt(-layout.trackHalfWidth(), layout.trackY(), 2000));
-        lookAt(0, -layout.halfHeight(), 2300);
-        lookAt(layout.trackHalfWidth(), layout.trackY(), 2500);
-        assertEquals(DURATION, lookAt(layout.trackHalfWidth(), layout.trackY(), 4000));
-    }
-
-    @Test public void reticleAppearsOnlyWhileLookingDirectlyAtTheRevealedTrack() {
-        lookAt(0, layout.trackY(), 0);
-        assertFalse(gaze.reticleVisible());
-        reveal(100);
-        assertFalse(gaze.reticleVisible());
-        lookAt(0, layout.trackY(), 450);
+    @Test public void headMovementNeverOpensThePanelAndLookingAwayNeverClosesIt() {
+        for (int pitch = 0; pitch >= -80; pitch -= 5) {
+            gaze.update(35, pitch, 1000 - pitch * 500, DURATION);
+            assertFalse(gaze.visible());
+            assertFalse(gaze.reticleVisible());
+            assertFalse(gaze.needsTick());
+        }
+        gaze.open(35, -80);
+        lookAt(0, 0, 100);
+        lookAt(0, 0, 2000);
         assertTrue(gaze.reticleVisible());
-        lookAt(0, -layout.halfHeight(), 600);
-        assertTrue(gaze.visible());
-        assertFalse(gaze.reticleVisible());
+        assertFalse(gaze.needsTick());
         assertEquals(-1, gaze.fraction(), 0);
-    }
-
-    private long panorama(float yaw, float pitch, long now) {
-        return gaze.update(VrCinemaGaze.Layout.PANORAMA, yaw, pitch, now, DURATION);
-    }
-
-    @Test public void vr180TimelineAnchorsWhereRevealedAndMapsHorizontalTurnsAcrossTheYawSeam() {
-        panorama(145, -15, 0);
-        panorama(145, -15, 400);
-        assertFalse(gaze.visible());
-        panorama(145, -27, 500);
-        panorama(160, -27, 800);
+        gaze.update(-100, 20, 2500, DURATION);
+        gaze.update(-100, 20, 25_000, DURATION);
         assertTrue(gaze.visible());
         assertFalse(gaze.reticleVisible());
-        assertEquals(160, gaze.anchorYaw(), 0);
-        assertEquals(-27, gaze.anchorPitch(), 0);
-        float pitch = gaze.anchorPitch() + yawAt(VrCinemaGaze.Layout.PANORAMA.trackY());
-        // A still target straddling the +/-180 seam must keep its original dwell time.
-        panorama(179.9f, pitch, 850);
-        assertTrue(gaze.reticleVisible());
+        assertEquals(35, gaze.anchorYaw(), 0);
+        assertEquals(-80, gaze.anchorPitch(), 0);
+    }
+
+    @Test public void openingJitterCannotSeekAndAThreeDegreeTurnCanArmTheTimer() {
+        gaze.open(0, 0);
+        gaze.update(2, 0, 0, DURATION);
+        assertEquals(-1, gaze.update(-2, 0, 5000, DURATION));
+        assertFalse(gaze.needsTick());
+        gaze.update(3, 0, 5100, DURATION);
+        assertTrue(gaze.needsTick());
         long target = Math.round((double)gaze.fraction() * DURATION);
         assertTrue(target > DURATION / 2);
-        assertEquals(-1, panorama(-179.9f, pitch, 2349));
-        assertEquals(target, panorama(-179.9f, pitch, 2350));
-        assertEquals(-1, panorama(-176, pitch, 4100));
-        assertEquals(160, gaze.anchorYaw(), 0);
-        panorama(160, -27, 4200);
-        assertFalse(gaze.reticleVisible());
-        panorama(160, pitch, 4250);
-        assertEquals(DURATION / 2, panorama(160, pitch, 5750));
+        assertEquals(-1, gaze.update(3, 0, 6599, DURATION));
+        assertEquals(target, gaze.update(3, 0, 6600, DURATION));
+        assertEquals(-1, gaze.update(3, 0, 9000, DURATION));
+        assertFalse(gaze.needsTick());
     }
 
-    @Test public void vr180TimelineClosesOnTurningAwayAndRearmsOnLevelingTheView() {
-        panorama(0, -30, 0);
-        panorama(0, -30, 300);
-        panorama(120, -30, 350);
-        panorama(120, -30, 2350);
-        assertFalse(gaze.visible());
-        panorama(120, -30, 3000);
-        panorama(120, -30, 3600);
-        assertFalse(gaze.visible());
-        panorama(120, 0, 3700);
-        panorama(120, -30, 3800);
-        panorama(120, -30, 4100);
+    @Test public void trackIsCenteredAndMapsTheEntireRangeAtAnyViewingAngle() {
+        for (float pitch : new float[]{-82, 0, 69, 84}) {
+            gaze.open(172, pitch);
+            lookAt(0, .2, 0);
+            lookAt(0, 0, 100);
+            assertEquals(DURATION / 2, lookAt(0, 0, 1600));
+            lookAt(0, .2, 1700);
+            lookAt(-VrCinemaGaze.TRACK_HALF_WIDTH, 0, 1800);
+            assertEquals(0, lookAt(-VrCinemaGaze.TRACK_HALF_WIDTH, 0, 3300));
+            lookAt(0, .2, 3400);
+            lookAt(VrCinemaGaze.TRACK_HALF_WIDTH, 0, 3500);
+            assertEquals(DURATION, lookAt(VrCinemaGaze.TRACK_HALF_WIDTH, 0, 5000));
+        }
+    }
+
+    @Test public void changingTargetLeavingTheBarOrMovingBehindThePanelCancelsDwell() {
+        gaze.open(172, -40);
+        lookAt(.2, 0, 100);
+        lookAt(.3, 0, 1400);
+        assertEquals(0, gaze.progress(), 0);
+        assertEquals(-1, lookAt(.304, 0, 2899));
+        assertTrue(gaze.progress() > .99);
+        lookAt(.30, .09, 2900);
+        assertFalse(gaze.needsTick());
+        assertFalse(gaze.reticleVisible());
+        lookAt(.3, 0, 3200);
+        gaze.update(-8, 40, 4500, DURATION);
+        assertFalse(gaze.needsTick());
         assertTrue(gaze.visible());
-        assertEquals(120, gaze.anchorYaw(), 0);
-        assertEquals(-1, gaze.update(VrCinemaGaze.Layout.PANORAMA, 120, -37, 5000, 0));
+        assertFalse(gaze.reticleVisible());
+    }
+
+    @Test public void closingOrLosingASeekableVideoDropsThePendingTargetAndAnchor() {
+        gaze.open(45, -20);
+        lookAt(.2, 0, 0);
+        gaze.close();
+        assertEquals(-1, lookAt(.2, 0, 3000));
+        assertFalse(gaze.visible());
+        assertFalse(gaze.needsTick());
+        gaze.open(-15, 33);
+        assertFalse(gaze.needsTick());
+        assertEquals(-15, gaze.anchorYaw(), 0);
+        assertEquals(33, gaze.anchorPitch(), 0);
+        lookAt(-.2, 0, 3100);
+        assertEquals(-1, gaze.update(-15, 33, 4800, 0));
         assertFalse(gaze.visible());
         assertFalse(gaze.reticleVisible());
     }

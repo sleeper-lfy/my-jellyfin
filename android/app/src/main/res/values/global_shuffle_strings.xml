@@ -1,6 +1,6 @@
 <resources>
-    <string name="global_shuffle_action">全局随机</string>
-    <string name="global_shuffle_scope_title">选择随机范围</string>
+    <string name="global_shuffle_action">全局播放</string>
+    <string name="global_shuffle_scope_title">选择播放范围</string>
     <string name="global_shuffle_scope_hint">从所选范围的全部可播放本地作品生成队列，不受当前搜索、筛选或片单影响。VR 影片会自动进入 VR 模式。</string>
     <string-array name="global_shuffle_scopes">
         <item>全部本地媒体（包含 VR）</item>

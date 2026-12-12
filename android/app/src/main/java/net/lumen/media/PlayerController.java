@@ -256,19 +256,40 @@ final class PlayerController {
         ControllerChords.Key first=captureFirst;
         if(first==null||!key.sameDevice(first)||key.code()==first.code())return;
         ControllerBindings.Chord chord=new ControllerBindings.Chord(first.code(),key.code());
-        bindings.put(key.descriptor(),chord,capture);
-        saveBinding(key.descriptor(),chord.preferenceSuffix(),keyName(first.code())+" + "+keyName(key.code()));
+        String device=key.descriptor();
+        ControllerBindings.Action action=capture,previous=bindings.resolveChord(device,chord,true);
+        saveBinding(device,chord.preferenceSuffix(),keyName(first.code())+" + "+keyName(key.code()),previous,()->{
+            if(!ControllerBindings.vrShortcut(action))bindings.removeTimeline(device,chord);
+            bindings.put(device,chord,action);
+        });
         chords.suppressCaptured(first,key);
     }
     private void assign(String device,int code){
         if(captureDialog==null||capture==null)return;
-        bindings.put(device,code,capture);saveBinding(device,Integer.toString(code),keyName(code));
+        ControllerBindings.Action action=capture,previous=bindings.resolve(device,code,true);
+        saveBinding(device,Integer.toString(code),keyName(code),previous,()->{
+            if(!ControllerBindings.vrShortcut(action))bindings.removeTimeline(device,code);
+            bindings.put(device,code,action);
+        });
     }
-    private void saveBinding(String device,String key,String name){
-        preferences.edit().putString(device+":"+key,capture.name()).apply();
-        Toast.makeText(activity,"已绑定 "+name+" → "+capture.label,Toast.LENGTH_SHORT).show();
+    private void saveBinding(String device,String key,String name,ControllerBindings.Action previous,Runnable install){
+        ControllerBindings.Action action=capture;
+        boolean timeline=ControllerBindings.vrShortcut(action);
+        String baseKey=device+":"+key,timelineKey=ControllerBindings.timelineDevice(device)+":"+key;
+        Runnable save=()->{
+            install.run();
+            SharedPreferences.Editor editor=preferences.edit();
+            if(!timeline)editor.remove(timelineKey);
+            editor.putString(timeline?timelineKey:baseKey,action.name()).apply();
+            Toast.makeText(activity,"已绑定 "+name+" → "+action.label,Toast.LENGTH_SHORT).show();
+        };
         // Keep the learned axes latched until they return to neutral after the dialog closes.
         AlertDialog dialog=captureDialog;clearCapture();dialog.dismiss();
+        if(timeline&&previous!=null&&previous!=action){
+            new AlertDialog.Builder(activity).setTitle("更改 VR 按键")
+                .setMessage("「"+name+"」在 VR 中已绑定「"+previous.label+"」。改为「"+action.label+"」？")
+                .setPositiveButton("更改",(d,w)->save.run()).setNegativeButton("取消",null).show();
+        }else save.run();
     }
     private void clearCapture(){capture=null;captureDialog=null;captureFirst=null;captureInfo=null;}
     private static String keyName(int code){
@@ -278,6 +299,7 @@ final class PlayerController {
             case -5:return "左扳机";case -6:return "右扳机";
             case -7:return "右摇杆左";case -8:return "右摇杆右";case -9:return "右摇杆上";case -10:return "右摇杆下";
             case -11:return "方向帽左";case -12:return "方向帽右";case -13:return "方向帽上";case -14:return "方向帽下";
+            case KeyEvent.KEYCODE_BUTTON_SELECT:return "Select／View";
             case KeyEvent.KEYCODE_DPAD_CENTER:return "方向中键";
             case KeyEvent.KEYCODE_DPAD_LEFT:return "方向左键";case KeyEvent.KEYCODE_DPAD_RIGHT:return "方向右键";
             case KeyEvent.KEYCODE_DPAD_UP:return "方向上键";case KeyEvent.KEYCODE_DPAD_DOWN:return "方向下键";
@@ -286,7 +308,7 @@ final class PlayerController {
         }
     }
     private void showSaved(){
-        StringBuilder text=new StringBuilder("VR 转向默认按住方向中键、Enter 或手柄 A 键，再按方向键或推动摇杆、方向帽。\n方向左／右快退或快进 10 秒，上／下拉近或拉远，中键／A／媒体键播放暂停，X 切换投影，Y 回正，Start 恢复初始视角，B 显隐控制栏。\n\n自定义映射\n");
+        StringBuilder text=new StringBuilder("VR 转向默认按住方向中键、Enter 或手柄 A 键，再按方向键或推动摇杆、方向帽。\n方向左／右快退或快进 10 秒，上／下拉近或拉远，中键／A／媒体键播放暂停，X 切换投影，Y 回正，Start 恢复初始视角，B 显隐控制栏。VR 影院或原生 VR 中，按 Select／View 或单独长按方向中键后松开可显隐进度条。\n\n自定义映射\n");
         for(Map.Entry<String,?> entry:preferences.getAll().entrySet()){
             int split=entry.getKey().lastIndexOf(':');if(split<0)continue;
             String key=entry.getKey().substring(split+1);
@@ -294,7 +316,8 @@ final class PlayerController {
             try{
                 String name=chord==null?keyName(Integer.parseInt(key)):keyName(chord.first())+" + "+keyName(chord.second());
                 ControllerBindings.Action action=ControllerBindings.parse(String.valueOf(entry.getValue()));
-                if(action!=null)text.append(split==0?"通用":"设备 "+entry.getKey().substring(0,Math.min(12,split)))
+                String device=ControllerBindings.displayDevice(entry.getKey().substring(0,split));
+                if(action!=null)text.append(device.isEmpty()?"通用":"设备 "+device.substring(0,Math.min(12,device.length())))
                     .append(" · ").append(name).append(" → ").append(action.label).append('\n');
             }catch(NumberFormatException ignored){}
         }

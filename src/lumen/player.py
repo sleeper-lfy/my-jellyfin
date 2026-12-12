@@ -5,6 +5,8 @@ from PySide6.QtWidgets import QDialog, QVBoxLayout, QHBoxLayout, QPushButton, QL
 from PySide6.QtGui import QShortcut, QKeySequence, QPainter, QIcon, QColor, QCursor, QRegion
 from PySide6.QtMultimedia import QMediaPlayer
 from PySide6.QtMultimediaWidgets import QGraphicsVideoItem
+from .presentation import display_title
+from .movie_parts import parts_for
 from .playback_journal import PlaybackJournal, PlaybackSession
 from .windows_fullscreen import set_fullscreen_window
 
@@ -162,6 +164,10 @@ class Player(QWidget):
         personal_row.addWidget(self.personal_rating)
         self.like=QPushButton();self.like.setObjectName('playerFavorite');self.like.setCheckable(True);self.like.setAccessibleName('喜欢 / 收藏');self.like.clicked.connect(self.toggle_like);personal_row.addWidget(self.like)
         self.negative=QPushButton();self.negative.setObjectName('playerDisliked');self.negative.setCheckable(True);self.negative.setAccessibleName('不喜欢');self.negative.clicked.connect(lambda:self.save_personal({'disliked':self.negative.isChecked()}));personal_row.addWidget(self.negative)
+        self.episode_picker=QPushButton('选集')
+        self.episode_picker.hide()
+        self.episode_picker.clicked.connect(self.choose_episode)
+        personal_row.addWidget(self.episode_picker)
         personal_row.addStretch();bottom.insertLayout(0,personal_row)
         for action_button in [self.personal_rating,self.like,self.negative]:action_button.setEnabled(False)
         self.mute = control(QStyle.StandardPixmap.SP_MediaVolume, '静音 / 恢复音量', self.toggle_mute)
@@ -403,6 +409,7 @@ class Player(QWidget):
         menu=QMenu(self)
         playing=self.media.playbackState()==QMediaPlayer.PlaybackState.PlayingState
         menu.addAction('暂停' if playing else '播放',self.toggle)
+        if not self.episode_picker.isHidden():menu.addAction(self.episode_picker.text(),self.choose_episode)
         menu.addAction('后退 10 秒',lambda:self.jump(-10000))
         menu.addAction('前进 10 秒',lambda:self.jump(10000))
         menu.addAction('退出全屏' if self.window().isFullScreen() else '全屏',self.toggle_fullscreen)
@@ -622,6 +629,7 @@ class Player(QWidget):
     def open_file(self, file):
         if self.beauty_timer.isActive():self.save_beauty()
         self.finish()
+        self.episode_picker.hide()
         if not Path(file['path']).is_file():
             self.file=None
             for action_button in [self.personal_rating,self.like,self.negative]:action_button.setEnabled(False)
@@ -637,12 +645,19 @@ class Player(QWidget):
         self.apply_subtitle_preferences()
         self.load_beauty()
         work = self.playback_work(file['work_id'])
-        self.title.setToolTip(work['title'])
-        self.title.setText(work['title'] + (f" · S{file['season']:02}E{file['episode']:02}" if work['kind'] == 'series' and file['season'] is not None and file['episode'] is not None else ''))
+        self.episode_picker.setVisible(len(work['files'])>1)
+        parts = parts_for(work, file)
+        self.episode_picker.setText('选分片' if parts else '选集' if work['kind']=='series' else '选文件')
+        self.title.setToolTip(display_title(work))
+        self.title.setText(display_title(work) + (f" · S{file['season']:02}E{file['episode']:02}" if work['kind'] == 'series' and file['season'] is not None and file['episode'] is not None else ''))
+        if parts:
+            part = next(f['part_number'] for f in parts if f['id']==file['id'])
+            self.title.setText(f"{display_title(work)} · 第 {part} 段")
         if work['kind']=='fans':self.title.setText(work['title']+' · '+Path(file['path']).stem)
         if self.isWindow():self.setWindowTitle(self.title.text()+' · Lumen')
         previous,next_item=(('上一视频','下一视频') if work['kind']=='fans' else
                             ('上一集','下一集') if work['kind']=='series' else ('上一作品','下一集 / 下一作品'))
+        if parts:previous,next_item='上一分片','下一分片'
         for control,text in ((self.previous_control,previous),(self.next_control,next_item)):
             control.setToolTip(text);control.setAccessibleName(text)
         self.update_like(work)
@@ -746,16 +761,52 @@ class Player(QWidget):
         if status == QMediaPlayer.MediaStatus.EndOfMedia and self.file and self.session:
             self.finish()
             self.playback_journal.completed(self.file['id'])
-            if self.playback_work()['kind'] in {'series','fans'}:
+            work = self.playback_work()
+            parts = parts_for(work, self.file)
+            if work['kind'] in {'series','fans'} or parts:
                 if not self.library.setting('auto_next',True):return
                 if self.next_episode():return
             owner = self._owner_window()
             if not self._independent_queue and getattr(owner,'random_active',False) and self.library.setting('queue',{}).get('repeat')=='one':
                 work=self.playback_work()
-                first=work['files'][0] if work['kind'] in {'series','fans'} else self.library.resume_file(work['id'],media_library_id=self.file.get('_media_library_id'))
+                first=parts[0] if parts else work['files'][0] if work['kind'] in {'series','fans'} else self.library.resume_file(work['id'],media_library_id=self.file.get('_media_library_id'))
                 self.open_file({**first,'position':0});return
             self.finish()
             self.queueNext.emit()
+
+    def choose_episode(self):
+        if not self.file:return
+        current=self.file
+        files=self.playback_work()['files']
+        dialog=QDialog(self)
+        dialog.setWindowTitle(self.episode_picker.text())
+        dialog.resize(520,450)
+        layout=QVBoxLayout(dialog)
+        search=QLineEdit()
+        search.setPlaceholderText('搜索季集编号、标题或文件名')
+        layout.addWidget(search)
+        listing=QListWidget()
+        layout.addWidget(listing)
+        for i,item in enumerate(files):
+            group=f"S{item['season']:02}E{item['episode']:02}  " if item.get('season') is not None and item.get('episode') is not None else ''
+            active=item['id']==current['id']
+            if item.get('part_number'):group=f"第 {item['part_number']} 段  "
+            title=item.get('title') or Path(item['path']).stem
+            listing.addItem(('▶  ' if active else '')+group+title)
+            listing.item(i).setToolTip(item['path'])
+            if active:listing.setCurrentRow(i)
+        def filter_rows(text):
+            for i in range(listing.count()):
+                row=listing.item(i)
+                row.setHidden(text.casefold() not in (row.text()+' '+Path(files[i]['path']).name).casefold())
+        search.textChanged.connect(filter_rows)
+        listing.itemClicked.connect(dialog.accept)
+        listing.itemActivated.connect(dialog.accept)
+        listing.setFocus()
+        if dialog.exec() and self.file is current and listing.currentItem() and not listing.currentItem().isHidden():
+            target=files[listing.currentRow()]
+            if target['id']!=current['id']:self.open_file(target)
+        dialog.deleteLater()
 
     def next_episode(self):
         return self.step_group_file(1)
@@ -767,9 +818,7 @@ class Player(QWidget):
         if not self.file:
             return False
         work = self.playback_work()
-        if work['kind'] not in {'series','fans'}:
-            return False
-        files = work['files']
+        files = work['files'] if work['kind'] in {'series','fans'} else parts_for(work, self.file)
         index = next((i for i, f in enumerate(files) if f['id'] == self.file['id']),-1)
         target=index+direction
         if index>=0 and 0<=target<len(files):

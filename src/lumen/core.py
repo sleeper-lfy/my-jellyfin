@@ -106,6 +106,11 @@ def quick_fingerprint(path):
 
 def parse_name(path, kind):
     stem = Path(path).stem
+    if kind == 'movie':
+        from .movie_parts import split_part
+        base, part = split_part(stem)
+        if part:
+            stem = base or Path(path).parent.name or stem
     episode = re.search(r'(?i)(?:s(\d{1,2})[ ._-]*e(\d{1,3})|(\d{1,2})x(\d{1,3}))', stem)
     year_match = re.search(r'(?<!\d)(19\d{2}|20\d{2})(?!\d)', stem)
     end = min([m.start() for m in (episode, year_match) if m] or [len(stem)])
@@ -231,7 +236,10 @@ class Library(CatalogActions):
             if not item['files']:raise ValueError('作品不在当前媒体库中')
             for file in item['files']:
                 file['_media_library_id'] = media_library_id
-        if item['kind'] in {'fans','vr'}:
+        if item['kind'] in {'movie', 'vr'}:
+            from .movie_parts import annotate
+            annotate(item['files'], natural=item['kind']=='vr')
+        elif item['kind'] == 'fans':
             from .series import natural_key
             item['files'].sort(key=lambda file:natural_key(file['path']))
         for file in item['files']:
@@ -960,7 +968,10 @@ class Library(CatalogActions):
             item['files'] = files.get(item['id'], [])
             if f.get('media_library_id') is not None:
                 for file in item['files']:file['_media_library_id']=f['media_library_id']
-            if item['kind'] in {'fans', 'vr'}:
+            if item['kind'] in {'movie', 'vr'}:
+                from .movie_parts import annotate
+                annotate(item['files'], natural=item['kind']=='vr')
+            elif item['kind'] == 'fans':
                 from .series import natural_key
                 item['files'].sort(key=lambda file: natural_key(file['path']))
             for file in item['files']:
@@ -999,6 +1010,14 @@ class Library(CatalogActions):
             + (' AND ' + ' AND '.join(conditions) if conditions else ''), kind_args)}
         return {'tags': sorted(tags, key=str.casefold), 'actors': sorted(actors, key=str.casefold),
                 'years': sorted(years, reverse=True)}
+
+    def ordered_queue(self, filters):
+        filters = {**filters, 'local': True}
+        eligible = {w['id'] for w in self.query(filters)}
+        ids = list(dict.fromkeys(i for i in filters['ids'] if i in eligible))
+        queue = {'ids': ids, 'index': 0, 'filters': filters, 'ordered': True}
+        self.set_setting('queue', queue)
+        return queue
 
     def shuffle(self, filters):
         filters = {**filters, 'local': True}

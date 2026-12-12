@@ -1,0 +1,2 @@
+android/libvlc/*.patch text eol=lf whitespace=-blank-at-eol,-space-before-tab
+android/libvlc/*.aar binary

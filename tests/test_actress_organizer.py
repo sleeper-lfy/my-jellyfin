@@ -1,0 +1,156 @@
+from pathlib import Path
+
+import pytest
+from lumen.actress_organizer import plan_collection, execute_collection
+from test_core import add_work
+
+
+def add_video(lib, root, name, kind='movie', actress='小林'):
+    path = root / name
+    path.parent.mkdir(exist_ok=True, parents=True)
+    path.write_bytes(name.encode())
+    actors = [{'gender':'male','name':'男演员'}, {'gender':'female','name':actress},
+              {'gender':'female','name':'第二位'}] if actress else []
+    work_id = add_work(lib, name, kind, metadata={'actors':actors})
+    with lib.db:
+        lib.db.execute('UPDATE files SET path=?,root=?,position=8 WHERE work_id=?',
+                       (str(path),str(root),work_id))
+    return work_id, path
+
+
+@pytest.mark.parametrize('kind',['movie','vr'])
+def test_movie_collection(library, tmp_path, kind):
+    root = tmp_path / kind
+    identifier, path = add_video(library,root,'incoming/ABC-123.mp4',kind)
+    subtitle = path.with_suffix('.zh.srt')
+    subtitle.write_text('subtitle')
+    preview = plan_collection(library,kind,[identifier])
+    assert not preview['skipped'] and preview['count']==1
+    target = root / '小林' / 'ABC-123' / path.name
+    assert not target.exists() and path.exists()
+    execute_collection(library,preview['plan'])
+    assert target.read_bytes()==b'incoming/ABC-123.mp4'
+    assert target.with_suffix('.zh.srt').read_text()=='subtitle'
+    assert not path.exists() and not subtitle.exists()
+    file = library.work(identifier)['files'][0]
+    assert file['path']==str(target) and file['position']==8
+    assert plan_collection(library,kind,[identifier])['unchanged']==1
+
+
+def test_batch_skips_missing_ambiguous_and_conflicting(library,tmp_path):
+    ids = [add_video(library,tmp_path,name,actress=actor)[0] for name,actor in [
+        ('a/ABC-123.mp4','A'),('b/ABC-123.mp4','A'),('XYZ-456.mp4',''),
+        ('ABC-333 XYZ-777.mp4','A'),('test.mp4','A'),('XYZ-002.mp4','A/B')]]
+    result=plan_collection(library,'movie',ids)
+    assert len(result['skipped'])==5 and result['count']==1
+    assert Path(result['plan'][0]['target'])==tmp_path/'A_B/XYZ-002/XYZ-002.mp4'
+    assert not (tmp_path/'A_B').exists()
+
+
+def test_changed_destination_stops_before_first_move(library,tmp_path):
+    first, source = add_video(library,tmp_path,'ABC-123.mp4')
+    second, other = add_video(library,tmp_path,'XYZ-222.mp4')
+    plan = plan_collection(library,'movie',[first,second])['plan']
+    target = Path(plan[-1]['target'])
+    target.parent.mkdir(parents=True)
+    target.write_bytes(b'existing')
+    with pytest.raises(FileExistsError):
+        execute_collection(library,plan)
+    assert target.read_bytes()==b'existing' and source.exists() and other.exists()
+
+
+def test_catalog_menu_preview_and_cancel(qapp,tmp_path):
+    from lumen.ui import MainWindow
+    from lumen.organize_ui import MovePreview
+    from test_pc_stability import until
+    window = MainWindow(tmp_path/'data')
+    try:
+        _, source = add_video(window.library,tmp_path/'movies','ABC-123.mp4')
+        window.show()
+        window.navigate('movie')
+        until(qapp,lambda: bool(window.current_items) and window._browse_job is None)
+        assert window.organize_actresses.isVisible()
+        window.organize_actresses.trigger()
+        dialog=window.findChild(MovePreview)
+        until(qapp,lambda: dialog.table.rowCount()==1)
+        assert dialog.table.item(0,1).text()==str(source.parent/'小林/ABC-123/ABC-123.mp4')
+        dialog.reject()
+        assert source.exists() and not (source.parent/'小林').exists()
+    finally:
+        window.close()
+
+
+@pytest.mark.parametrize('kind',['movie','vr'])
+@pytest.mark.parametrize('marker',['CD','Part','Disk',''])
+def test_split_movie_keeps_parts_subtitles_and_numeric_order(library,tmp_path,kind,marker):
+    from lumen.movie_parts import parts_for
+    root=tmp_path/'media'
+    root.mkdir()
+    names=[f'ABC-123-{marker}{number}' for number in (1,2,10)]
+    for name in names:
+        (root/(name+'.mp4')).write_bytes(name.encode())
+        (root/(name+'.zh.srt')).write_text(name)
+    library.import_folder(root,kind,fast=True)
+    work,=library.query()
+    library.edit_metadata(work['id'],{'actors':[{'name':'小林','gender':'female'}]},[])
+    result=plan_collection(library,kind,[work['id']])
+    assert not result['skipped']
+    assert len(result['plan'])==6
+    execute_collection(library,result['plan'])
+    work=library.work(work['id'])
+    assert [f['part_number'] for f in parts_for(work,work['files'][0])]==[1,2,10]
+    for name in names:
+        target=root/'小林'/'ABC-123'/name
+        assert target.with_suffix('.mp4').read_bytes()==name.encode()
+        assert target.with_suffix('.zh.srt').read_text()==name
+
+
+def test_part_navigation_stays_in_same_edition(qapp,library,monkeypatch):
+    from lumen.movie_parts import annotate
+    from lumen.player import Player
+    files=[{'id':i,'path':name} for i,name in enumerate([
+        'A.1080p.CD1.mp4','A.4K.CD1.mp4','A.1080p.CD2.mp4','A.4K.CD2.mp4','A.mkv'])]
+    annotate(files)
+    player=Player(library)
+    monkeypatch.setattr(player,'playback_work',lambda:{'kind':'movie','files':files})
+    monkeypatch.setattr(player,'open_file',lambda f:setattr(player,'file',f))
+    try:
+        player.file=next(f for f in files if f['id']==0)
+        assert player.next_episode() and player.file['id']==2
+        assert not player.next_episode()
+        assert player.previous_episode() and player.file['id']==0
+        player.file=next(f for f in files if f['id']==4)
+        assert not player.next_episode()
+    finally:
+        player.file=None
+        player.close()
+
+
+@pytest.mark.parametrize('kind',['movie','vr'])
+@pytest.mark.parametrize('duplicate',[False,True])
+def test_one_movie_folder_across_seasons(library,tmp_path,kind,duplicate):
+    root=tmp_path/'media'
+    name='01' if duplicate else 'EP-111'
+    other='01' if duplicate else 'EP-222'
+    identifier, first=add_video(library,root,f'Season 01/{name}.mp4',kind)
+    library.edit_metadata(identifier,{'title':'ABC-123'},[])
+    second=root/'Season 02'/f'{other}.mp4'
+    second.parent.mkdir()
+    second.write_bytes(b'second')
+    for source in (first,second):
+        source.with_suffix('.zh.srt').write_text(source.parent.name)
+    with library.db:
+        library.db.execute("INSERT INTO files(work_id,path,digest,root,duration,season,episode) VALUES (?,?,'second',?,1000,2,1)",
+                           (identifier,str(second),str(root)))
+    preview=plan_collection(library,kind,[identifier])
+    assert not preview['skipped']
+    assert len(preview['plan'])==4
+    execute_collection(library,preview['plan'])
+    folder=root/'小林'/'ABC-123'
+    files=library.work(identifier)['files']
+    assert len(files)==2
+    for f in files:
+        video=Path(f['path'])
+        assert video.parent==folder and video.is_file()
+        assert video.with_suffix('.zh.srt').read_text()==f"Season {f['season']:02}"
+    assert plan_collection(library,kind,[identifier])['unchanged']==1

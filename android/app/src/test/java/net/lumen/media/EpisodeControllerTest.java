@@ -62,13 +62,21 @@ public class EpisodeControllerTest {
             server.setDispatcher(new Dispatcher(){@Override public MockResponse dispatch(RecordedRequest request){return new MockResponse().setBody(request.getPath().startsWith("/api/works/")?work.toString():request.getPath().endsWith("subtitles")?"{\"items\":[]}":"{}");}});server.start();
             PlayerActivity activity=lifecycle.get();build(activity,server,work);
             PlaybackBridge old=new PlaybackBridge(server.url("/").toString().replaceAll("/$",""),"abcdefghijklmnopqrstuvwxyz123456",301);
+            VrVideoView video=(VrVideoView)read(activity,"vrVideo");
             try{
+                video.setProjection(false,false);
+                video.onResume();
+                video.setGazePlayback(10_000,30_000);
+                video.setGazeAllowed(true);
+                video.toggleTimeline();
+                assertTrue(((VrCinemaOverlay.Frame)read(video,"cinemaFrame")).visible());
                 write(activity,"bridge",old);call(activity,"chooseFile",new Class<?>[0]);
                 android.app.AlertDialog picker=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
                 picker.getListView().performItemClick(null,1,1);shadowOf(Looper.getMainLooper()).idle();waitFile(activity,302);
                 assertTrue("The old streaming connection must be released on episode selection",(boolean)read(old,"closed"));
                 assertEquals(302,((JSONObject)read(activity,"file")).optLong("id"));assertNull(read(activity,"bridge"));
-            }finally{old.close();}
+                assertFalse("The new file must start with its VR timeline closed",((VrCinemaOverlay.Frame)read(video,"cinemaFrame")).visible());
+            }finally{video.onPause();old.close();}
         }
     }
     @Test public void choosingThePlayingEpisodeKeepsItsStreamAndProgress()throws Exception{
@@ -204,6 +212,25 @@ public class EpisodeControllerTest {
             assertTrue(next.isEnabled());assertEquals(201L,((JSONObject)read(activity,"file")).getLong("id"));next.performClick();
             deadline=System.currentTimeMillis()+5000;while(!next.isEnabled()&&System.currentTimeMillis()<deadline){Thread.sleep(15);shadowOf(Looper.getMainLooper()).idle();}
             assertTrue(next.isEnabled());assertEquals(201L,((JSONObject)read(activity,"file")).getLong("id"));
+        }
+    }
+    @Test public void cinemaAndStereoSurviveSwitchingToAnotherOrdinaryWork()throws Exception{
+        JSONObject first=vrWork(11,111).put("kind","movie");
+        JSONObject second=vrWork(12,121).put("kind","movie");
+        try(MockWebServer server=new MockWebServer();ActivityController<PlayerActivity> life=Robolectric.buildActivity(PlayerActivity.class).create()){
+            server.setDispatcher(new Dispatcher(){
+                @Override public MockResponse dispatch(RecordedRequest request){
+                    return new MockResponse().setBody(request.getPath().startsWith("/api/works/")?second.toString():"{\"items\":[]}");
+                }
+            });
+            server.start();
+            PlayerActivity activity=life.get();
+            build(activity,server,first);
+            write(activity,"vrCinema",true);
+            write(activity,"vrHeadset",true);
+            call(activity,"load",new Class<?>[]{long.class,long.class},12L,121L);
+            waitFile(activity,121);
+            for(String flag:new String[]{"vrEnabled","vrCinema","vrHeadset"})assertTrue(flag,(boolean)read(activity,flag));
         }
     }
     private void waitFile(PlayerActivity activity,long id)throws Exception{long deadline=System.currentTimeMillis()+5000;while(System.currentTimeMillis()<deadline){shadowOf(Looper.getMainLooper()).idle();Object file=read(activity,"file");if(file!=null&&((JSONObject)file).optLong("id")==id)return;Thread.sleep(15);}fail("Adjacent episode did not load");}

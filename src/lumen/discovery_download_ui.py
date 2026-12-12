@@ -2,6 +2,7 @@
 from pathlib import Path
 from uuid import uuid4
 
+from .presentation import display_title
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QFormLayout,
@@ -48,7 +49,7 @@ class DownloadDialog(ManagementDialog):
         symbol.setFixedSize(tokens.PRIMARY_HEIGHT, tokens.PRIMARY_HEIGHT)
         symbol.setAlignment(Qt.AlignmentFlag.AlignCenter)
         heading.addWidget(symbol)
-        heading.addWidget(text_label(work['title'], 'transferTitle'), 1)
+        heading.addWidget(text_label(display_title(work), 'transferTitle'), 1)
         self.content.addLayout(heading)
         panel, fields = transfer_panel()
         self.content.addWidget(panel)

@@ -19,12 +19,19 @@ final class PlaybackMeasurements {
         finishSpeedChange(now);
         seekTarget=target;seekOrigin=origin;seekSince=now;lastSeekMs=-1;candidatePosition=-1;candidateTime=-1;
     }
-    void speedChanged(float rate,boolean restoring,boolean accepted,long now){
+    void speedChanging(float rate,boolean restoring,long now){
         finishSpeedChange(now);
-        SpeedChange change=new SpeedChange(rate,accepted,now,lastClockPosition,bufferingCount,bufferingMs(now));
+        SpeedChange change=new SpeedChange(rate,now,lastClockPosition,bufferingCount,bufferingMs(now));
         if(restoring)holdRestore=change;
         else{holdStart=change;holdRestore=null;}
-        if(accepted)pendingSpeedChange=change;
+        pendingSpeedChange=change;
+    }
+    void speedResult(boolean restoring,HoldSpeed.Outcome outcome,long now){
+        SpeedChange change=restoring?holdRestore:holdStart;
+        if(change==null)return;
+        change.outcome=outcome;
+        if(change==pendingSpeedChange&&(outcome==HoldSpeed.Outcome.FAILED||outcome==HoldSpeed.Outcome.INTERRUPTED))
+            finishSpeedChange(now);
     }
     void playbackPaused(long now){finishSpeedChange(now);}
     void finishElapsedSpeedChange(long now){
@@ -53,17 +60,16 @@ final class PlaybackMeasurements {
 
     static final class SpeedChange {
         final float rate;
-        final boolean accepted;
+        HoldSpeed.Outcome outcome;
         private final long requestedAt,origin,initialBufferedMs;
         private final int initialBufferingCount;
         boolean pending;
         int bufferingStarts;
         long progressMs=-1,bufferedMs;
 
-        SpeedChange(float rate,boolean accepted,long requestedAt,long origin,int bufferingCount,long bufferedMs){
+        SpeedChange(float rate,long requestedAt,long origin,int bufferingCount,long bufferedMs){
             this.rate=rate;
-            this.accepted=accepted;
-            this.pending=accepted;
+            this.pending=true;
             this.requestedAt=requestedAt;
             this.origin=origin;
             this.initialBufferingCount=bufferingCount;

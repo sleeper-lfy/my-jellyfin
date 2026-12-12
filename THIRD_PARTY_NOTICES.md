@@ -14,11 +14,12 @@ The build helper collects installed package license files. This is not a claim t
 
 ## Android 客户端
 
-LibVLC Android 3.7.7（VideoLAN / VLC authors）采用 LGPL 2.1 或后续版本，使用上游未修改的动态库。APK 的 `assets/licenses/` 包含许可文本和来源说明。项目公开 Gradle 构建工程，可替换库后重新构建 APK。
+LibVLC Android 3.7.7 由 VideoLAN 和 VLC 作者维护。LibVLC 接口采用 LGPL 2.1 或后续版本。随原生库构建的模块适用各自许可。APK 的 `assets/licenses/` 包含许可文本和来源说明。使用 Lumen 补丁构建时，APK 也包含补丁和原生库构建版本。项目提供 Gradle 工程，可替换兼容的动态库后重新构建 APK。
 
 - 项目与原生库构建说明：https://code.videolan.org/videolan/libvlcjni
 - 对应发布包与 Java 源码：https://repo.maven.apache.org/maven2/org/videolan/android/libvlc-all/3.7.7/
 - VLC 核心源码：https://code.videolan.org/videolan/vlc
+- [Lumen 修补版的源码和构建步骤](android/libvlc/README.md)
 - AndroidX 依赖：Apache License 2.0；Kotlin 标准库：Apache License 2.0。
 
 Android Gradle Plugin 和 Gradle 为构建工具，不打包进 APK。Android SDK 和 JDK 的使用受各自发行条款约束；源码包不包含 SDK/JDK。

@@ -159,6 +159,8 @@ def test_access_ui_saves_separate_masked_session(qapp,library,site,tmp_path):
     window=MainWindow(library.directory)
     try:
         dialog=show_plugin_access(window,'catalog-json')
+        qapp.processEvents()
+        assert dialog.isVisible() and dialog.isModal()
         field=dialog.findChild(QLineEdit,'siteCookie');assert field.echoMode()==QLineEdit.EchoMode.Password
         field.setText('session=private-cookie');dialog.findChild(QPushButton,'saveSiteAccess').click()
         assert window.library.setting('plugin-access:catalog-json')['cookie']=='session=private-cookie'

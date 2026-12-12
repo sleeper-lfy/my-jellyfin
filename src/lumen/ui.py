@@ -22,7 +22,7 @@ from .plugins import Plugins
 from .files import plan_move, execute_move
 from .import_ui import accept_path_drop
 from .player import Player
-from .presentation import rating_text
+from .presentation import display_title, rating_text
 from .media_date import release_fields, release_label
 from .theme import STYLE
 from .components import ActionButton,FlowLayout,chip,icon,ElidedLabel,motion_allowed
@@ -85,7 +85,7 @@ def update_poster_items(cards,records,preserve=True):
             if item is None:item=QListWidgetItem();cards.insertItem(index,item)
             elif cards.row(item)!=index:cards.insertItem(index,cards.takeItem(cards.row(item)))
             if item.data(Qt.ItemDataRole.UserRole)!=record:item.setData(Qt.ItemDataRole.UserRole,record)
-            item.setToolTip((record.get('title') or record.get('name',''))+'\n'+'\n'.join(record.get('reasons',[])))
+            item.setToolTip(display_title(record)+'\n'+'\n'.join(record.get('reasons',[])))
         while cards.count()>len(records):cards.takeItem(cards.count()-1)
         cards.doItemsLayout()
         wanted=existing.get(selected) if preserve else None
@@ -416,7 +416,7 @@ class PosterDelegate(QStyledItemDelegate):
         pixmap = image_cache().request(cover, target_size)
         image = QPixmap()
         image_origin = QPoint()
-        title = data.get('title') or data.get('name', '')
+        title = display_title(data)
         if not pixmap.isNull():
             image = pixmap.scaled(target_size, Qt.AspectRatioMode.KeepAspectRatioByExpanding,
                                   Qt.TransformationMode.SmoothTransformation)
@@ -845,7 +845,8 @@ class Details(QWidget):
         w = self.work
         self.is_fans = w['kind'] == 'fans'
         self.is_series = w['kind'] == 'series'
-        self.setWindowTitle(w['title'])
+        heading_text = display_title(w)
+        self.setWindowTitle(heading_text)
         self.resize(1050, 800)
         self.poster_path=self.library.setting(f'artwork_{work_id}',{}).get('poster') or w['thumbnail']
         self.backdrop_path = None
@@ -884,9 +885,9 @@ class Details(QWidget):
         info = QVBoxLayout(info_panel)
         info.setContentsMargins(0, 0, 0, 0)
         info.setSpacing(theme_tokens.SPACE_12)
-        heading = DetailPreview(w['title'], 2, 'detailTitle')
-        heading.setToolTip(w['title'])
-        heading.setAccessibleName(w['title'])
+        heading = DetailPreview(heading_text, 2, 'detailTitle')
+        heading.setToolTip(heading_text)
+        heading.setAccessibleName(heading_text)
         heading.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse | Qt.TextInteractionFlag.TextSelectableByKeyboard)
         heading.setFocusPolicy(Qt.FocusPolicy.StrongFocus);info.addWidget(heading)
         if self.is_fans:
@@ -1779,7 +1780,7 @@ class Details(QWidget):
                         candidate = result['candidate']
                         local = KINDS[result['type_conflict']]
                         remote = KINDS[candidate['kind']]
-                        message = f'来源将「{candidate["title"]}」标为{remote}，当前作品属于{local}。保留本地分类并更新资料？'
+                        message = f'来源将「{display_title(candidate)}」标为{remote}，当前作品属于{local}。保留本地分类并更新资料？'
                         if QMessageBox.question(self, '确认候选分类', message,
                                                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
                                                 QMessageBox.StandardButton.Cancel) != QMessageBox.StandardButton.Yes:
@@ -2125,12 +2126,15 @@ class MainWindow(QMainWindow):
         self.toolbar.add_action(self.catalog_filter)
         self.batch_select=QPushButton('多选');self.batch_select.setCheckable(True);self.batch_select.toggled.connect(self.select_catalog_mode);self.toolbar.add_action(self.batch_select)
         self.shuffle_action = ActionButton('随机播放', 'shuffle', self.shuffle)
+        self.ordered_action = ActionButton('顺序播放', 'play', lambda: self.shuffle(ordered=True))
+        self.toolbar.add_action(self.ordered_action)
         self.toolbar.add_action(self.shuffle_action)
         self.discover_refresh = ActionButton('刷新新片', 'refresh', self.discover)
         self.toolbar.add_action(self.discover_refresh)
         self.list_more = ActionButton('更多', 'more')
         self.list_menu = QMenu(self.list_more)
         self.list_more.setMenu(self.list_menu)
+        self.organize_actresses = self.list_menu.addAction('整理文件 · 女演员 / 番号…', self.organize_by_actress)
         self.list_menu.addAction('打开智能片单…', self.load_list)
         self.list_menu.addAction('保存当前筛选为片单…', self.save_list)
         self.list_menu.addSeparator()
@@ -2710,6 +2714,7 @@ class MainWindow(QMainWindow):
                     self._browse_job.requestInterruption()
                 self._browse_pending=(self._browse_epoch,request)
                 self.shuffle_action.setEnabled(False)
+                self.ordered_action.setEnabled(False)
                 self.subtitle.setText('正在后台读取媒体库…')
                 if (self.is_catalog_page() or self.section=='other') and destination != getattr(self, '_catalog_destination', None):
                     self.splitter.hide()
@@ -2755,9 +2760,11 @@ class MainWindow(QMainWindow):
         self.filter_control.setVisible(home or other)
         self.catalog_filter.setVisible(catalog)
         self.shuffle_action.setVisible(other_all or catalog and not actresses and not discover)
+        self.ordered_action.setVisible(other or catalog and not actresses and not discover)
         self.view_mode.setVisible(catalog and not actresses)
         self.catalog_size_control.setVisible(catalog and not actresses)
         self.artwork_size_action.setVisible(not actresses and not other)
+        self.organize_actresses.setVisible(self.section in {'movie','vr'} and not actresses)
         self.list_more.setVisible(other_all or catalog and not actresses)
         self.discover_refresh.setVisible(discover)
         self.tabs.setVisible(self.section!='home' and self.tabs.count()>1)
@@ -2799,6 +2806,7 @@ class MainWindow(QMainWindow):
             self.other_videos.render(page)
             self.current_items = []
             self.shuffle_action.setEnabled(other_all and bool(page['total']))
+            self.ordered_action.setEnabled(any(page.get('play_order', [])))
             if page['mode'] == 'mixed' and page['folder_count']:
                 count = f"{page['folder_count']} 个文件夹"
                 if page['video_count']:
@@ -2831,6 +2839,7 @@ class MainWindow(QMainWindow):
         preserve=view_key==getattr(self,'_rendered_view_key',None);self._rendered_view_key=view_key
         self.current_items = items
         self.shuffle_action.setEnabled(any(item.get('id') is not None and item.get('files') for item in items))
+        self.ordered_action.setEnabled(any(item.get('id') is not None and item.get('files') for item in items))
         restore_count = (self._restore_browse_state or {}).get('display_count', 0)
         count = min(len(items), max(60, restore_count, self.display_count if preserve else 0))
         update_poster_items(self.cards, self.catalog_cards(items[:count], _data.get('cover_paths')), preserve)
@@ -2937,7 +2946,7 @@ class MainWindow(QMainWindow):
         for data, record in zip(works, self.catalog_cards(works, covers)):
             item = QListWidgetItem()
             item.setData(Qt.ItemDataRole.UserRole, record)
-            item.setToolTip((data.get('title') or data.get('name', '')) + '\n' + '\n'.join(data.get('reasons', [])))
+            item.setToolTip(display_title(data) + '\n' + '\n'.join(data.get('reasons', [])))
             self.cards.addItem(item)
         self.display_count = self.cards.count()
         self.discovery_images.refresh_visible()
@@ -3753,10 +3762,21 @@ class MainWindow(QMainWindow):
         except Exception as error:
             QMessageBox.warning(self, '无法播放', str(error))
 
-    def shuffle(self, filters=None):
+    def organize_by_actress(self):
+        from .organize_ui import show_collection_organizer
+        if self._browse_job is not None or self._browse_pending is not None:
+            self.status.setText('正在读取当前列表，请稍后整理。')
+            return
+        ids = [item['id'] for item in self.current_items if item.get('id') and item.get('files')]
+        if not ids:
+            self.status.setText('当前列表没有可整理的本地影片。')
+            return
+        show_collection_organizer(self, self.section, ids, self.media_library_id)
+
+    def shuffle(self, filters=None, *, ordered=False):
         if not isinstance(filters, dict):
             if self._browse_job is not None or self._browse_pending is not None:
-                self.status.setText('正在读取当前列表，完成后可随机播放。');return
+                self.status.setText('正在读取当前列表，完成后可播放。');return
             filters = self.effective_filters()
             # current_items contains the complete query result, beyond the first
             # rendered page, and includes recommendation / next-episode scope.
@@ -3767,12 +3787,12 @@ class MainWindow(QMainWindow):
             else:
                 filters['ids']=[item['id'] for item in self.current_items if item.get('id') is not None and item.get('files')]
             filters.pop('continue',None)  # The rendered resume set includes unstarted next episodes.
-        queue = self.library.shuffle(filters)
+        queue = self.library.ordered_queue(filters) if ordered else self.library.shuffle(filters)
         if queue['ids']:
             self.play_work(queue['ids'][0], random=True)
-            self.status.setText(f"已对全部 {len(queue['ids'])} 部作品洗牌，本轮不重复")
+            self.status.setText(f"按当前顺序播放 {len(queue['ids'])} 部作品" if ordered else f"已对全部 {len(queue['ids'])} 部作品洗牌，本轮不重复")
         else:
-            QMessageBox.information(self, '随机队列', '当前范围没有本地视频。')
+            QMessageBox.information(self, '播放队列', '当前范围没有本地视频。')
 
     def queue_play(self, delta):
         work_id = self.library.queue_step(delta)
@@ -3781,7 +3801,7 @@ class MainWindow(QMainWindow):
         else:
             self.random_active = False
             self.player.finish()
-            self.status.setText('本轮随机队列已结束，可主动重新洗牌。')
+            self.status.setText('本轮播放队列已结束。')
 
     def show_queue(self):
         from .catalog_ui import queue_editor

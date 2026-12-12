@@ -31,4 +31,10 @@ public class VrProjectionTest {
         assertEquals(-2,VrProjection.wrap(358),.0001);
         assertEquals(85,VrProjection.clampPitch(100),.0001);
     }
+    @Test public void cinemaScreenRetainsTheVideoAspectIndependentlyOfTheTimeline() {
+        for(float aspect:new float[]{9f/16,16f/9,2.35f}) {
+            VrProjection.CinemaScreen screen=VrProjection.CinemaScreen.forAspect(aspect);
+            assertEquals(aspect,screen.halfWidth()/screen.halfHeight(),.00001);
+        }
+    }
 }

@@ -1,0 +1,1314 @@
+diff --git a/modules/audio_filter/scaletempo.c b/modules/audio_filter/scaletempo.c
+index d881b2e5ad7637d5dff6ddbd391ab0195d9a0874..94a80cdf305a86004ed818ece7c542006a82675b 100644
+--- a/modules/audio_filter/scaletempo.c
++++ b/modules/audio_filter/scaletempo.c
+@@ -37,6 +37,7 @@
+ 
+ #include <string.h> /* for memset */
+ #include <limits.h> /* form INT_MIN */
++#include <math.h>
+ 
+ /*****************************************************************************
+  * Module descriptor
+@@ -99,6 +100,15 @@ struct filter_sys_t
+ {
+     /* Filter static config */
+     double    scale;
++#ifndef PITCH_SHIFTER
++    bool seamless;
++    bool have_overlap;
++    date_t next_output;
++    vlc_tick_t expected_input;
++    double sample_fraction;
++    unsigned original_queue;
++    unsigned queue_capacity;
++#endif
+     /* parameters */
+     unsigned  ms_stride;
+     double    percent_overlap;
+@@ -252,6 +262,12 @@ static size_t transform_buffer( filter_t        *p_filter,
+ 
+         // output stride
+         if( p->output_overlap ) {
++#ifndef PITCH_SHIFTER
++            if( p->seamless && !p->have_overlap ) {
++                memcpy( p->buf_overlap, p->buf_queue, p->bytes_overlap );
++                p->have_overlap = true;
++            } else
++#endif
+             if( p->best_overlap_offset ) {
+                 bytes_off = p->best_overlap_offset( p_filter );
+             }
+@@ -407,6 +423,12 @@ static int reinit_buffers( filter_t *p_filter )
+ /*****************************************************************************
+  * Open: initialize as "audio filter"
+  *****************************************************************************/
++#ifndef PITCH_SHIFTER
++static block_t *SeamlessTempo( filter_t *, block_t * );
++static block_t *DrainTempo( filter_t * );
++static void FlushTempo( filter_t * );
++#endif
++
+ static int Open( vlc_object_t *p_this )
+ {
+     filter_t     *p_filter = (filter_t *)p_this;
+@@ -455,6 +477,17 @@ static int Open( vlc_object_t *p_this )
+     aout_FormatPrepare(&p_filter->fmt_in.audio);
+     p_filter->fmt_out.audio = p_filter->fmt_in.audio;
+     p_filter->pf_audio_filter = DoWork;
++#ifndef PITCH_SHIFTER
++    p_sys->seamless = var_InheritBool( p_this, "lumen-seamless-rate" );
++    if( p_sys->seamless ) {
++        p_sys->original_queue = p_sys->queue_capacity = p_sys->bytes_queue_max;
++        date_Init( &p_sys->next_output, p_sys->sample_rate, 1 );
++        FlushTempo( p_filter );
++        p_filter->pf_audio_filter = SeamlessTempo;
++        p_filter->pf_audio_drain = DrainTempo;
++        p_filter->pf_flush = FlushTempo;
++    }
++#endif
+ 
+     return VLC_SUCCESS;
+ }
+@@ -597,6 +630,174 @@ static block_t *DoWork( filter_t * p_filter, block_t * p_in_buf )
+     return p_out_buf;
+ }
+ 
++
++#ifndef PITCH_SHIFTER
++static void FlushTempo( filter_t *filter )
++{
++    filter_sys_t *p = filter->p_sys;
++    date_Set( &p->next_output, VLC_TICK_INVALID );
++    p->expected_input = VLC_TICK_INVALID;
++    p->sample_fraction = 0.;
++    p->bytes_queued = p->bytes_to_slide = 0;
++    p->frames_stride_error = 0.;
++    p->have_overlap = false;
++}
++
++static void StampTempo( filter_sys_t *p, block_t *out )
++{
++    out->i_dts = out->i_pts = date_Get( &p->next_output );
++    out->i_length = date_Increment( &p->next_output, out->i_nb_samples ) - out->i_pts;
++}
++
++/* Complete a rate interval using only the real PCM left after the last WSOLA
++ * analysis hop. A short final fragment cannot supply the algorithm's search
++ * and overlap lookahead. Interpolate within the valid fragment, matching its
++ * first and last frames, and blend the previous synthesis overlap at entry. */
++static block_t *FinishTempoInterval( filter_sys_t *p )
++{
++    const unsigned input = p->bytes_queued / p->bytes_per_frame;
++    const double remaining = ( input - p->frames_stride_error ) / p->scale
++                           + p->sample_fraction;
++    const unsigned output = input ? (unsigned)__MAX( 0LL, llround( remaining ) ) : 0;
++    p->sample_fraction = remaining - output;
++    p->bytes_queued = p->bytes_to_slide = 0;
++    p->frames_stride_error = 0.;
++
++    const bool blend = p->have_overlap;
++    p->have_overlap = false;
++    if( !output )
++        return NULL;
++    block_t *out = block_Alloc( (size_t)output * p->bytes_per_frame );
++    if( !out )
++        return NULL;
++    const unsigned channels = p->samples_per_frame;
++    const float *src = (const float *)p->buf_queue;
++    const float *overlap = p->buf_overlap;
++    const unsigned fade = blend ? __MIN( p->bytes_overlap / p->bytes_per_frame, output - 1 ) : 0;
++    float *dst = (float *)out->p_buffer;
++    for( unsigned i = 0; i < output; i++ ) {
++        const double pos = output > 1 ? (double)i * ( input - 1 ) / ( output - 1 ) : input - 1;
++        const unsigned left = (unsigned)pos;
++        const unsigned right = __MIN( left + 1, input - 1 );
++        const float part = pos - left;
++        for( unsigned ch = 0; ch < channels; ch++ ) {
++            const float a = src[(size_t)left * channels + ch];
++            const float b = src[(size_t)right * channels + ch];
++            float sample = a + part * ( b - a );
++            if( i < fade ) {
++                const float old = overlap[(size_t)i * channels + ch];
++                sample = old + (float)i / fade * ( sample - old );
++            }
++            *dst++ = sample;
++        }
++    }
++    out->i_nb_samples = output;
++    return out;
++}
++
++static block_t *DrainTempo( filter_t *filter )
++{
++    filter_sys_t *p = filter->p_sys;
++    block_t *tail = FinishTempoInterval( p );
++    if( tail )
++        StampTempo( p, tail );
++    FlushTempo( filter );
++    return tail;
++}
++
++/* An emitted synthesis stride must have consumed its real analysis hop, even
++ * if that hop is longer than the normal WSOLA lookahead. Otherwise EOF can
++ * arrive after committing more output samples than the input actually earned. */
++static bool SetTempoScale( filter_sys_t *p, double scale )
++{
++    const double hop = ( p->bytes_stride / p->bytes_per_frame ) * scale;
++    /* Leave the end of the recording available for a partial final stride.
++     * This matters when a high rate would otherwise skip its last samples. */
++    const double lookahead = __MAX( ceil( scale ), p->bytes_overlap / p->bytes_per_frame );
++    const double wanted = ( ceil( hop ) + lookahead ) * p->bytes_per_frame;
++    if( wanted > UINT_MAX )
++        return false;
++    const unsigned window = __MAX( p->original_queue, (unsigned)wanted );
++    if( window > p->queue_capacity ) {
++        uint8_t *queue = realloc( p->buf_queue, window );
++        if( !queue )
++            return false;
++        p->buf_queue = queue;
++        p->queue_capacity = window;
++    }
++    p->bytes_queue_max = window;
++    p->scale = scale;
++    p->frames_stride_scaled = hop;
++    p->bytes_stride_scaled = p->bytes_stride * scale;
++    return true;
++}
++
++static block_t *SeamlessTempo( filter_t *filter, block_t *in )
++{
++    filter_sys_t *p = filter->p_sys;
++    const unsigned rate = filter->fmt_in.audio.i_rate;
++    const double scale = (double)rate / p->sample_rate;
++    if( ( in->i_flags & BLOCK_FLAG_DISCONTINUITY ) ||
++        ( p->expected_input != VLC_TICK_INVALID && llabs( in->i_pts - p->expected_input ) > 2000 ) )
++        FlushTempo( filter );
++
++    if( date_Get( &p->next_output ) == VLC_TICK_INVALID ) {
++        if( rate == p->sample_rate )
++            return in;
++        date_Set( &p->next_output, in->i_pts );
++    }
++    p->expected_input = in->i_pts + (vlc_tick_t)in->i_nb_samples * CLOCK_FREQ / rate;
++
++    block_t *tail = NULL;
++    if( scale != p->scale ) {
++        tail = FinishTempoInterval( p );
++        if( !SetTempoScale( p, scale ) ) {
++            block_Release( in );
++            if( tail )
++                StampTempo( p, tail );
++            FlushTempo( filter );
++            return tail;
++        }
++    }
++    block_t *out = in;
++    if( rate != p->sample_rate ) {
++        const size_t capacity = calculate_output_buffer_size( filter, in->i_buffer );
++        if( capacity == 0 ) {
++            fill_queue( filter, in->p_buffer, in->i_buffer, 0 );
++            out = NULL;
++        } else {
++            out = block_Alloc( capacity );
++            if( out ) {
++                out->i_buffer = transform_buffer( filter, in->p_buffer, in->i_buffer, out->p_buffer );
++                out->i_nb_samples = out->i_buffer / p->bytes_per_frame;
++                out->i_flags = in->i_flags;
++            } else {
++                if( tail )
++                    StampTempo( p, tail );
++                FlushTempo( filter );
++                block_Release( in );
++                return tail;
++            }
++        }
++        block_Release( in );
++    }
++    if( tail && out ) {
++        tail->p_next = out;
++        block_t *combined = block_ChainGather( tail );
++        if( !combined ) {
++            block_ChainRelease( tail );
++            FlushTempo( filter );
++            return NULL;
++        }
++        out = combined;
++        out->i_nb_samples = out->i_buffer / p->bytes_per_frame;
++    } else if( tail )
++        out = tail;
++    if( out )
++        StampTempo( p, out );
++    return out;
++}
++#endif
+ #ifdef PITCH_SHIFTER
+ static block_t *DoPitchWork( filter_t * p_filter, block_t * p_in_buf )
+ {
+diff --git a/src/audio_output/aout_internal.h b/src/audio_output/aout_internal.h
+index ee40a338a81930ac4ae2682e53f32f44cf32024a..9f485b6105e242e16999cb29a132863c91d3f060 100644
+--- a/src/audio_output/aout_internal.h
++++ b/src/audio_output/aout_internal.h
+@@ -81,6 +81,8 @@ typedef struct
+         unsigned resamp_start_drift; /**< Resampler drift absolute value */
+         int resamp_type; /**< Resampler mode (FIXME: redundant / resampling) */
+         bool discontinuity;
++        bool clock_known;
++        bool seamless_rate;
+     } sync;
+ 
+     int initial_stereo_mode; /**< Initial stereo mode set by options */
+@@ -153,7 +155,7 @@ bool aout_ChangeFilterString( vlc_object_t *manager, vlc_object_t *aout,
+ int aout_DecNew(audio_output_t *, const audio_sample_format_t *,
+                 const audio_replay_gain_t *, const aout_request_vout_t *);
+ void aout_DecDelete(audio_output_t *);
+-int aout_DecPlay(audio_output_t *, block_t *, int i_input_rate);
++int aout_DecPlay(audio_output_t *, block_t *, int i_input_rate, vlc_tick_t *submitted_until);
+ void aout_DecGetResetStats(audio_output_t *, unsigned *, unsigned *);
+ void aout_DecChangePause(audio_output_t *, bool b_paused, vlc_tick_t i_date);
+ void aout_DecFlush(audio_output_t *, bool wait);
+diff --git a/src/audio_output/dec.c b/src/audio_output/dec.c
+index 7eca0de2fdf298b9b1555fb3bc9d1ce2aa271a36..c7146c36483db2228d463a0528407bed9e679516 100644
+--- a/src/audio_output/dec.c
++++ b/src/audio_output/dec.c
+@@ -72,6 +72,9 @@ int aout_DecNew( audio_output_t *p_aout,
+     }
+ 
+     aout_owner_t *owner = aout_owner(p_aout);
++    owner->sync.seamless_rate = AOUT_FMT_LINEAR(p_format) &&
++        var_InheritBool( p_aout, "lumen-seamless-rate" ) &&
++        var_InheritBool( p_aout, "audio-time-stretch" );
+ 
+     /* TODO: reduce lock scope depending on decoder's real need */
+     aout_OutputLock (p_aout);
+@@ -255,10 +258,14 @@ static void aout_DecSynchronize (audio_output_t *aout, vlc_tick_t dec_pts,
+      * all samples in the buffer will have been played. Then:
+      *    pts = mdate() + delay
+      */
+-    if (aout_OutputTimeGet (aout, &drift) != 0)
++    owner->sync.clock_known = aout_OutputTimeGet (aout, &drift) == 0;
++    if (!owner->sync.clock_known)
+         return; /* nothing can be done if timing is unknown */
+     drift += mdate () - dec_pts;
+ 
++    /* The output reports wall-clock drift regardless of the media rate. */
++    int tolerance_rate = owner->sync.seamless_rate ? INPUT_RATE_DEFAULT : input_rate;
++
+     /* Late audio output.
+      * This can happen due to insufficient caching, scheduling jitter
+      * or bug in the decoder. Ideally, the output would seek backward. But that
+@@ -266,7 +273,7 @@ static void aout_DecSynchronize (audio_output_t *aout, vlc_tick_t dec_pts,
+      * where supported. The other alternative is to flush the buffers
+      * completely. */
+     if (drift > (owner->sync.discontinuity ? 0
+-                  : +3 * input_rate * AOUT_MAX_PTS_DELAY / INPUT_RATE_DEFAULT))
++                  : +3 * tolerance_rate * AOUT_MAX_PTS_DELAY / INPUT_RATE_DEFAULT))
+     {
+         if (!owner->sync.discontinuity)
+             msg_Warn (aout, "playback way too late (%"PRId64"): "
+@@ -281,7 +288,8 @@ static void aout_DecSynchronize (audio_output_t *aout, vlc_tick_t dec_pts,
+         owner->sync.discontinuity = true;
+ 
+         /* Now the output might be too early... Recheck. */
+-        if (aout_OutputTimeGet (aout, &drift) != 0)
++        owner->sync.clock_known = aout_OutputTimeGet (aout, &drift) == 0;
++        if (!owner->sync.clock_known)
+             return; /* nothing can be done if timing is unknown */
+         drift += mdate () - dec_pts;
+     }
+@@ -289,7 +297,7 @@ static void aout_DecSynchronize (audio_output_t *aout, vlc_tick_t dec_pts,
+     /* Early audio output.
+      * This is rare except at startup when the buffers are still empty. */
+     if (drift < (owner->sync.discontinuity ? 0
+-                : -3 * input_rate * AOUT_MAX_PTS_ADVANCE / INPUT_RATE_DEFAULT))
++                : -3 * tolerance_rate * AOUT_MAX_PTS_ADVANCE / INPUT_RATE_DEFAULT))
+     {
+         if (!owner->sync.discontinuity)
+             msg_Warn (aout, "playback way too early (%"PRId64"): "
+@@ -354,8 +362,10 @@ static void aout_DecSynchronize (audio_output_t *aout, vlc_tick_t dec_pts,
+ /*****************************************************************************
+  * aout_DecPlay : filter & mix the decoded buffer
+  *****************************************************************************/
+-int aout_DecPlay (audio_output_t *aout, block_t *block, int input_rate)
++int aout_DecPlay (audio_output_t *aout, block_t *block, int input_rate,
++                  vlc_tick_t *submitted_until)
+ {
++    if (submitted_until) *submitted_until = -1; /* dropped or retained by a filter */
+     aout_owner_t *owner = aout_owner (aout);
+ 
+     assert (input_rate >= INPUT_RATE_DEFAULT / AOUT_MAX_INPUT_RATE);
+@@ -407,6 +417,9 @@ int aout_DecPlay (audio_output_t *aout, block_t *block, int input_rate)
+     /* Output */
+     owner->sync.end = block->i_pts + block->i_length + 1;
+     owner->sync.discontinuity = false;
++    if (submitted_until && block->i_nb_samples > 0)
++        *submitted_until = owner->sync.clock_known && AOUT_FMT_LINEAR(&owner->mixer_format)
++                         ? owner->sync.end : VLC_TICK_INVALID;
+     aout_OutputPlay (aout, block);
+     atomic_fetch_add(&owner->buffers_played, 1);
+ out:
+diff --git a/src/input/clock.c b/src/input/clock.c
+index 3099cfeec5c8880c6441f87284f537af99283c43..8395b55e6c61d5fd6802d6ce194b864615b2f926 100644
+--- a/src/input/clock.c
++++ b/src/input/clock.c
+@@ -31,6 +31,7 @@
+ #endif
+ 
+ #include <vlc_common.h>
++#include <vlc_atomic.h>
+ #include <vlc_input.h>
+ #include "clock.h"
+ #include <assert.h>
+@@ -139,8 +140,30 @@ static inline clock_point_t clock_point_Create( vlc_tick_t i_stream, vlc_tick_t
+ #define INPUT_CLOCK_LATE_COUNT (3)
+ 
+ /* */
++struct rate_segment
++{
++    clock_point_t end;
++    int rate;
++};
++
++struct output_frontier
++{
++    vlc_object_t *owner; /* identity only, never dereferenced */
++    vlc_tick_t end;
++};
++
+ struct input_clock_t
+ {
++    atomic_uint refs;
++    bool seamless, can_pace;
++    vlc_object_t *untimed_audio;
++    uint64_t epoch, output_epoch;
++    struct output_frontier audio, video;
++    vlc_tick_t submitted_until;
++    vlc_tick_t presentation_offset;
++    clock_point_t retired;
++    struct rate_segment *segments;
++    size_t count, capacity;
+     /* */
+     vlc_mutex_t lock;
+ 
+@@ -188,12 +211,23 @@ static vlc_tick_t ClockGetTsOffset( input_clock_t * );
+ /*****************************************************************************
+  * input_clock_New: create a new clock
+  *****************************************************************************/
+-input_clock_t *input_clock_New( int i_rate )
++input_clock_t *input_clock_New( int i_rate, bool seamless )
+ {
+     input_clock_t *cl = malloc( sizeof(*cl) );
+     if( !cl )
+         return NULL;
+ 
++    atomic_init( &cl->refs, 1 );
++    cl->seamless = seamless;
++    cl->can_pace = false;
++    cl->untimed_audio = NULL;
++    cl->epoch = cl->output_epoch = 1;
++    cl->segments = NULL;
++    cl->count = cl->capacity = 0;
++    cl->audio = cl->video = (struct output_frontier){ 0 };
++    cl->submitted_until = VLC_TICK_INVALID;
++    cl->presentation_offset = 0;
++    cl->retired = clock_point_Create( VLC_TICK_INVALID, VLC_TICK_INVALID );
+     vlc_mutex_init( &cl->lock );
+     cl->b_has_reference = false;
+     cl->ref = clock_point_Create( VLC_TICK_INVALID, VLC_TICK_INVALID );
+@@ -223,8 +257,17 @@ input_clock_t *input_clock_New( int i_rate )
+ /*****************************************************************************
+  * input_clock_Delete: destroy a new clock
+  *****************************************************************************/
++input_clock_t *input_clock_Hold( input_clock_t *cl )
++{
++    atomic_fetch_add_explicit( &cl->refs, 1, memory_order_relaxed );
++    return cl;
++}
++
+ void input_clock_Delete( input_clock_t *cl )
+ {
++    if( atomic_fetch_sub_explicit( &cl->refs, 1, memory_order_acq_rel ) != 1 )
++        return;
++    free( cl->segments );
+     AvgClean( &cl->drift );
+     vlc_mutex_destroy( &cl->lock );
+     free( cl );
+@@ -236,6 +279,59 @@ void input_clock_Delete( input_clock_t *cl )
+  *  i_ck_stream: date in stream clock
+  *  i_ck_system: date in system clock
+  *****************************************************************************/
++static void ClearPresentation( input_clock_t *cl )
++{
++    cl->audio = cl->video = (struct output_frontier){ 0 };
++    cl->submitted_until = VLC_TICK_INVALID;
++    cl->presentation_offset = 0;
++    cl->count = 0;
++    cl->retired = clock_point_Create( VLC_TICK_INVALID, VLC_TICK_INVALID );
++    cl->untimed_audio = NULL;
++    cl->output_epoch++;
++}
++
++void input_clock_ForgetOutput( input_clock_t *cl, vlc_object_t *owner )
++{
++    if( !cl || !cl->seamless )
++        return;
++    vlc_mutex_lock( &cl->lock );
++    if( cl->audio.owner == owner )
++        ClearPresentation( cl );
++    else if( cl->video.owner == owner )
++        cl->video = (struct output_frontier){ 0 };
++    vlc_mutex_unlock( &cl->lock );
++}
++
++bool input_clock_OutputCurrent( input_clock_t *cl, vlc_object_t *owner,
++                                const input_clock_output_t *output )
++{
++    vlc_mutex_lock( &cl->lock );
++    bool valid = cl->output_epoch == output->epoch &&
++                 (output->audio ? cl->audio.owner : cl->video.owner) == owner;
++    vlc_mutex_unlock( &cl->lock );
++    return valid;
++}
++
++void input_clock_ConfirmAudio( input_clock_t *cl, vlc_object_t *owner,
++                               uint64_t epoch, vlc_tick_t until )
++{
++    vlc_mutex_lock( &cl->lock );
++    if( epoch == cl->output_epoch && owner == cl->audio.owner )
++    {
++        if( until > VLC_TICK_INVALID )
++        {
++            cl->submitted_until = until;
++            cl->untimed_audio = NULL;
++        }
++        else if( cl->untimed_audio != owner )
++        {
++            ClearPresentation( cl );
++            cl->untimed_audio = owner;
++        }
++    }
++    vlc_mutex_unlock( &cl->lock );
++}
++
+ void input_clock_Update( input_clock_t *cl, vlc_object_t *p_log,
+                          bool *pb_late,
+                          bool b_can_pace_control, bool b_buffering_allowed,
+@@ -247,6 +343,7 @@ void input_clock_Update( input_clock_t *cl, vlc_object_t *p_log,
+ 
+     vlc_mutex_lock( &cl->lock );
+ 
++    cl->can_pace = b_can_pace_control;
+     if( !cl->b_has_reference )
+     {
+         /* */
+@@ -261,6 +358,8 @@ void input_clock_Update( input_clock_t *cl, vlc_object_t *p_log,
+          * stream ?). */
+         msg_Warn( p_log, "clock gap, unexpected stream discontinuity" );
+         cl->i_ts_max = VLC_TICK_INVALID;
++        ClearPresentation( cl );
++        cl->epoch++;
+ 
+         /* */
+         msg_Warn( p_log, "feeding synchro with a new reference point trying to recover from clock gap" );
+@@ -337,6 +436,8 @@ void input_clock_Reset( input_clock_t *cl )
+     cl->ref = clock_point_Create( VLC_TICK_INVALID, VLC_TICK_INVALID );
+     cl->b_has_external_clock = false;
+     cl->i_ts_max = VLC_TICK_INVALID;
++    ClearPresentation( cl );
++    cl->epoch++;
+ 
+     vlc_mutex_unlock( &cl->lock );
+ }
+@@ -344,6 +445,103 @@ void input_clock_Reset( input_clock_t *cl )
+ /*****************************************************************************
+  * input_clock_ChangeRate:
+  *****************************************************************************/
++static vlc_tick_t CurrentPresentation( input_clock_t *cl, vlc_tick_t pts )
++{
++    return ClockStreamToSystem( cl, pts + AvgGet(&cl->drift) ) +
++           cl->i_pts_delay + ClockGetTsOffset(cl) + cl->presentation_offset;
++}
++
++static vlc_tick_t Presentation( input_clock_t *cl, vlc_tick_t pts, int *rate )
++{
++    if( pts <= VLC_TICK_INVALID )
++        return pts;
++    if( cl->retired.i_stream > VLC_TICK_INVALID && pts <= cl->retired.i_stream )
++        return cl->retired.i_system;
++    for( size_t i = 0; i < cl->count; ++i )
++    {
++        const struct rate_segment *seg = &cl->segments[i];
++        if( pts < seg->end.i_stream )
++        {
++            if( rate ) *rate = seg->rate;
++            return seg->end.i_system + (pts - seg->end.i_stream) * seg->rate / INPUT_RATE_DEFAULT;
++        }
++    }
++    return CurrentPresentation( cl, pts );
++}
++
++bool input_clock_MapPresentation( input_clock_t *cl, uint64_t epoch,
++                                  vlc_tick_t *start, vlc_tick_t *stop )
++{
++    vlc_mutex_lock( &cl->lock );
++    bool valid = cl->b_has_reference && epoch == cl->epoch;
++    if( valid )
++    {
++        *start = Presentation( cl, *start, NULL );
++        *stop = Presentation( cl, *stop, NULL );
++    }
++    vlc_mutex_unlock( &cl->lock );
++    return valid;
++}
++
++/* Subtitle updaters such as libass animate in media time. */
++bool input_clock_UnmapPresentation( input_clock_t *cl, uint64_t epoch,
++                                    vlc_tick_t wall, vlc_tick_t *pts )
++{
++    vlc_mutex_lock( &cl->lock );
++    if( !cl->b_has_reference || epoch != cl->epoch || cl->i_rate <= 0 )
++    {
++        vlc_mutex_unlock( &cl->lock );
++        return false;
++    }
++    if( cl->retired.i_stream > VLC_TICK_INVALID && wall <= cl->retired.i_system )
++        *pts = cl->retired.i_stream;
++    else
++    {
++        size_t i = 0;
++        while( i < cl->count && wall >= cl->segments[i].end.i_system ) ++i;
++        if( i < cl->count )
++        {
++            const struct rate_segment *seg = &cl->segments[i];
++            *pts = seg->end.i_stream + (wall - seg->end.i_system) * INPUT_RATE_DEFAULT / seg->rate;
++        }
++        else
++            *pts = ClockSystemToStream( cl, wall - cl->i_pts_delay - ClockGetTsOffset(cl)
++                                         - cl->presentation_offset ) - AvgGet(&cl->drift);
++    }
++    vlc_mutex_unlock( &cl->lock );
++    return true;
++}
++
++/* Retain every still-queued segment. Only retire dates which have actually
++ * elapsed. Old subtitle starts stay in the past while their stop is remapped. */
++static bool AddSegment( input_clock_t *cl, clock_point_t end, vlc_tick_t now )
++{
++    if( cl->count && end.i_stream <= cl->segments[cl->count - 1].end.i_stream )
++        return true;
++    size_t expired = 0;
++    while( expired < cl->count && cl->segments[expired].end.i_system < now - CLOCK_FREQ * 2 )
++        ++expired;
++    if( expired )
++    {
++        cl->retired = cl->segments[expired - 1].end;
++        cl->count -= expired;
++        memmove( cl->segments, cl->segments + expired, cl->count * sizeof(*cl->segments) );
++    }
++    if( cl->count == cl->capacity )
++    {
++        size_t capacity = cl->capacity ? cl->capacity * 2 : 8;
++        size_t bytes;
++        if( capacity < cl->capacity || mul_overflow(capacity, sizeof(*cl->segments), &bytes) )
++            return false;
++        struct rate_segment *s = realloc( cl->segments, bytes );
++        if( !s ) return false;
++        cl->segments = s;
++        cl->capacity = capacity;
++    }
++    cl->segments[cl->count++] = (struct rate_segment){ end, cl->i_rate };
++    return true;
++}
++
+ void input_clock_ChangeRate( input_clock_t *cl, int i_rate )
+ {
+     vlc_mutex_lock( &cl->lock );
+@@ -352,7 +550,30 @@ void input_clock_ChangeRate( input_clock_t *cl, int i_rate )
+     {
+         /* Move the reference point (as if we were playing at the new rate
+          * from the start */
+-        cl->ref.i_system = cl->last.i_system - (cl->last.i_system - cl->ref.i_system) * i_rate / cl->i_rate;
++        vlc_tick_t next_ref = cl->last.i_system -
++            (cl->last.i_system - cl->ref.i_system) * i_rate / cl->i_rate;
++        if( cl->seamless && i_rate != cl->i_rate )
++        {
++            vlc_tick_t now = cl->b_paused ? cl->i_pause_date : mdate();
++            if( cl->submitted_until >= now - INPUT_CLOCK_OUTPUT_LEAD &&
++                cl->can_pace && cl->audio.owner && i_rate > 0 && cl->i_rate > 0 )
++            {
++                /* Input pacing follows the PCR. The presentation timeline pivots
++                 * at the last complete block which has already been reserved. */
++                vlc_tick_t cut = __MAX( cl->audio.end, cl->video.end );
++                if( cl->count ) cut = __MAX( cut, cl->segments[cl->count - 1].end.i_stream );
++                vlc_tick_t when = CurrentPresentation( cl, cut );
++                if( AddSegment(cl, clock_point_Create(cut, when), now) )
++                    cl->presentation_offset = when - next_ref -
++                        (cut + AvgGet(&cl->drift) - cl->ref.i_stream + cl->i_pts_delay)
++                        * i_rate / INPUT_RATE_DEFAULT;
++                else
++                    ClearPresentation( cl );
++            }
++            else
++                ClearPresentation( cl );
++        }
++        cl->ref.i_system = next_ref;
+     }
+     cl->i_rate = i_rate;
+ 
+@@ -362,6 +583,13 @@ void input_clock_ChangeRate( input_clock_t *cl, int i_rate )
+ /*****************************************************************************
+  * input_clock_ChangePause:
+  *****************************************************************************/
++static void ShiftPresentation( input_clock_t *cl, vlc_tick_t delta )
++{
++    if( cl->submitted_until > VLC_TICK_INVALID ) cl->submitted_until += delta;
++    if( cl->retired.i_stream > VLC_TICK_INVALID ) cl->retired.i_system += delta;
++    for( size_t i = 0; i < cl->count; ++i ) cl->segments[i].end.i_system += delta;
++}
++
+ void input_clock_ChangePause( input_clock_t *cl, bool b_paused, vlc_tick_t i_date )
+ {
+     vlc_mutex_lock( &cl->lock );
+@@ -375,6 +603,7 @@ void input_clock_ChangePause( input_clock_t *cl, bool b_paused, vlc_tick_t i_dat
+         {
+             cl->ref.i_system += i_duration;
+             cl->last.i_system += i_duration;
++            ShiftPresentation( cl, i_duration );
+         }
+     }
+     cl->i_pause_date = i_date;
+@@ -406,7 +635,8 @@ vlc_tick_t input_clock_GetWakeup( input_clock_t *cl )
+  *****************************************************************************/
+ int input_clock_ConvertTS( vlc_object_t *p_object, input_clock_t *cl,
+                            int *pi_rate, vlc_tick_t *pi_ts0, vlc_tick_t *pi_ts1,
+-                           vlc_tick_t i_ts_bound )
++                           vlc_tick_t i_ts_bound, input_clock_output_t *output,
++                           uint64_t *epoch )
+ {
+     assert( pi_ts0 );
+     vlc_mutex_lock( &cl->lock );
+@@ -425,7 +655,12 @@ int input_clock_ConvertTS( vlc_object_t *p_object, input_clock_t *cl,
+         return VLC_EGENERIC;
+     }
+ 
+-    /* */
++    vlc_tick_t source = *pi_ts0;
++    if( cl->seamless && output && output->audio && source > VLC_TICK_INVALID &&
++        cl->audio.owner && cl->audio.owner != p_object )
++        ClearPresentation( cl );
++    if( epoch ) *epoch = cl->epoch;
++    if( output ) output->epoch = 0;
+     const vlc_tick_t i_ts_buffering = cl->i_buffering_duration * cl->i_rate / INPUT_RATE_DEFAULT;
+     const vlc_tick_t i_ts_delay = cl->i_pts_delay + ClockGetTsOffset( cl );
+ 
+@@ -435,21 +670,23 @@ int input_clock_ConvertTS( vlc_object_t *p_object, input_clock_t *cl,
+         *pi_ts0 = ClockStreamToSystem( cl, *pi_ts0 + AvgGet( &cl->drift ) );
+         if( *pi_ts0 > cl->i_ts_max )
+             cl->i_ts_max = *pi_ts0;
+-        *pi_ts0 += i_ts_delay;
++        if( cl->seamless )
++            *pi_ts0 = Presentation( cl, source, pi_rate );
++        else
++            *pi_ts0 += i_ts_delay;
+     }
+ 
+     /* XXX we do not update i_ts_max on purpose */
+     if( pi_ts1 && *pi_ts1 > VLC_TICK_INVALID )
+     {
+-        *pi_ts1 = ClockStreamToSystem( cl, *pi_ts1 + AvgGet( &cl->drift ) ) +
+-                  i_ts_delay;
++        *pi_ts1 = cl->seamless ? Presentation(cl, *pi_ts1, NULL) :
++            ClockStreamToSystem( cl, *pi_ts1 + AvgGet( &cl->drift ) ) + i_ts_delay;
+     }
+ 
+-    vlc_mutex_unlock( &cl->lock );
+-
+-    /* Check ts validity */
++    /* Check ts validity before reserving a block. */
+     if (i_ts_bound != INT64_MAX && *pi_ts0 > VLC_TICK_INVALID) {
+-        if (*pi_ts0 >= mdate() + i_ts_delay + i_ts_buffering + i_ts_bound) {
++        if (*pi_ts0 >= mdate() + i_ts_delay + cl->presentation_offset + i_ts_buffering + i_ts_bound) {
++            vlc_mutex_unlock( &cl->lock );
+             msg_Err(p_object,
+                 "Timestamp conversion failed (delay %"PRId64", buffering "
+                 "%"PRId64", bound %"PRId64")",
+@@ -458,6 +695,31 @@ int input_clock_ConvertTS( vlc_object_t *p_object, input_clock_t *cl,
+         }
+     }
+ 
++    if( cl->seamless && cl->can_pace && output && source > VLC_TICK_INVALID )
++    {
++        struct output_frontier *front = output->audio ? &cl->audio : &cl->video;
++        if( front->owner != p_object ) front->end = VLC_TICK_INVALID;
++        front->owner = p_object;
++        output->split = 0;
++        vlc_tick_t end = source + output->duration;
++        if( output->audio )
++        {
++            for( size_t i = 0; i < cl->count; ++i )
++            {
++                vlc_tick_t cut = cl->segments[i].end.i_stream;
++                if( source < cut && cut < end )
++                {
++                    output->split = cut - source;
++                    end = cut;
++                    break;
++                }
++            }
++        }
++        front->end = __MAX( front->end, end );
++        output->epoch = cl->output_epoch;
++        output->short_lead = cl->audio.owner && cl->untimed_audio != cl->audio.owner;
++    }
++    vlc_mutex_unlock( &cl->lock );
+     return VLC_SUCCESS;
+ }
+ /*****************************************************************************
+@@ -519,6 +781,7 @@ void input_clock_ChangeSystemOrigin( input_clock_t *cl, bool b_absolute, vlc_tic
+ 
+     cl->ref.i_system += i_offset;
+     cl->last.i_system += i_offset;
++    ShiftPresentation( cl, i_offset );
+ 
+     vlc_mutex_unlock( &cl->lock );
+ }
+diff --git a/src/input/clock.h b/src/input/clock.h
+index 67a9cf2a24f2addf924ec84170114d1b7ee80b47..1f53b103b10246d3368cd63ebfe89a5fc1c310eb 100644
+--- a/src/input/clock.h
++++ b/src/input/clock.h
+@@ -40,7 +40,27 @@ typedef struct input_clock_t input_clock_t;
+  * This function creates a new input_clock_t.
+  * You must use input_clock_Delete to delete it once unused.
+  */
+-input_clock_t *input_clock_New( int i_rate );
++input_clock_t *input_clock_New( int i_rate, bool seamless );
++input_clock_t *input_clock_Hold( input_clock_t * );
++bool input_clock_MapPresentation( input_clock_t *, uint64_t epoch,
++                                  vlc_tick_t *start, vlc_tick_t *stop );
++
++bool input_clock_UnmapPresentation( input_clock_t *, uint64_t epoch,
++                                    vlc_tick_t wall, vlc_tick_t *pts );
++
++/* The decoder reserves a complete block before releasing it to its output.
++ * Only timed, linear PCM actually submitted to the device arms a rate change. */
++typedef struct {
++    bool audio, short_lead;
++    vlc_tick_t duration;
++    uint64_t epoch;
++    vlc_tick_t split;
++} input_clock_output_t;
++#define INPUT_CLOCK_OUTPUT_LEAD VLC_TICK_FROM_MS(200)
++bool input_clock_OutputCurrent( input_clock_t *, vlc_object_t *, const input_clock_output_t * );
++void input_clock_ConfirmAudio( input_clock_t *, vlc_object_t *, uint64_t epoch,
++                               vlc_tick_t submitted_until );
++void input_clock_ForgetOutput( input_clock_t *, vlc_object_t * );
+ 
+ /**
+  * This function destroys a input_clock_t created by input_clock_New.
+@@ -109,7 +129,8 @@ void    input_clock_ChangeSystemOrigin( input_clock_t *, bool b_absolute, vlc_ti
+  * Otherwise it will return VLC_SUCCESS.
+  */
+ int input_clock_ConvertTS( vlc_object_t *, input_clock_t *, int *pi_rate,
+-                           vlc_tick_t *pi_ts0, vlc_tick_t *pi_ts1, vlc_tick_t i_ts_bound );
++                           vlc_tick_t *pi_ts0, vlc_tick_t *pi_ts1, vlc_tick_t i_ts_bound,
++                           input_clock_output_t *output, uint64_t *epoch );
+ 
+ /**
+  * This function returns the current rate.
+diff --git a/src/input/decoder.c b/src/input/decoder.c
+index 69488a681c4b0c20119af29bf351b38316443a61..ae535439959d40d5b5a144c5db654b870e95f564 100644
+--- a/src/input/decoder.c
++++ b/src/input/decoder.c
+@@ -48,6 +48,7 @@
+ #include "stream_output/stream_output.h"
+ #include "input_internal.h"
+ #include "clock.h"
++#include "../misc/subpicture.h"
+ #include "decoder.h"
+ #include "event.h"
+ #include "resource.h"
+@@ -70,6 +71,7 @@ struct decoder_owner_sys_t
+     input_resource_t*p_resource;
+     input_clock_t   *p_clock;
+     int             i_last_rate;
++    bool            seamless_rate;
+ 
+     vout_thread_t   *p_spu_vout;
+     int              i_spu_channel;
+@@ -327,6 +329,7 @@ static int aout_update_format( decoder_t *p_dec )
+         audio_output_t *p_aout = p_owner->p_aout;
+ 
+         /* Parameters changed, restart the aout */
++        input_clock_ForgetOutput( p_owner->p_clock, VLC_OBJECT(p_dec) );
+         vlc_mutex_lock( &p_owner->lock );
+         p_owner->p_aout = NULL;
+         vlc_mutex_unlock( &p_owner->lock );
+@@ -640,7 +643,7 @@ static vlc_tick_t DecoderGetDisplayDate( decoder_t *p_dec, vlc_tick_t i_ts )
+     if( !p_owner->p_clock || i_ts <= VLC_TICK_INVALID )
+         return i_ts;
+ 
+-    if( input_clock_ConvertTS( VLC_OBJECT(p_dec), p_owner->p_clock, NULL, &i_ts, NULL, INT64_MAX ) ) {
++    if( input_clock_ConvertTS( VLC_OBJECT(p_dec), p_owner->p_clock, NULL, &i_ts, NULL, INT64_MAX, NULL, NULL ) ) {
+         msg_Err(p_dec, "Could not get display date for timestamp %"PRId64"", i_ts);
+         return VLC_TICK_INVALID;
+     }
+@@ -780,7 +783,8 @@ static inline void DecoderUpdatePreroll( int64_t *pi_preroll, const block_t *p )
+ }
+ 
+ static void DecoderFixTs( decoder_t *p_dec, vlc_tick_t *pi_ts0, vlc_tick_t *pi_ts1,
+-                          vlc_tick_t *pi_duration, int *pi_rate, vlc_tick_t i_ts_bound )
++                          vlc_tick_t *pi_duration, int *pi_rate, vlc_tick_t i_ts_bound,
++                          input_clock_output_t *output, uint64_t *epoch )
+ {
+     decoder_owner_sys_t *p_owner = p_dec->p_owner;
+     input_clock_t   *p_clock = p_owner->p_clock;
+@@ -802,7 +806,7 @@ static void DecoderFixTs( decoder_t *p_dec, vlc_tick_t *pi_ts0, vlc_tick_t *pi_t
+             *pi_ts1 += i_es_delay;
+         if( i_ts_bound != INT64_MAX )
+             i_ts_bound += i_es_delay;
+-        if( input_clock_ConvertTS( VLC_OBJECT(p_dec), p_clock, &i_rate, pi_ts0, pi_ts1, i_ts_bound ) ) {
++        if( input_clock_ConvertTS( VLC_OBJECT(p_dec), p_clock, &i_rate, pi_ts0, pi_ts1, i_ts_bound, output, epoch ) ) {
+             const char *psz_name = module_get_name( p_dec->p_module, false );
+             if( pi_ts1 != NULL )
+                 msg_Err(p_dec, "Could not convert timestamps %"PRId64
+@@ -847,7 +851,7 @@ static int DecoderPlaySout( decoder_t *p_dec, block_t *p_sout_block )
+ 
+     DecoderWaitUnblock( p_dec );
+     DecoderFixTs( p_dec, &p_sout_block->i_dts, &p_sout_block->i_pts,
+-                  &p_sout_block->i_length, NULL, INT64_MAX );
++                  &p_sout_block->i_length, NULL, INT64_MAX, NULL, NULL );
+ 
+     vlc_mutex_unlock( &p_owner->lock );
+ 
+@@ -1052,8 +1056,9 @@ static int DecoderPlayVideo( decoder_t *p_dec, picture_t *p_picture,
+ 
+     const bool b_dated = p_picture->date > VLC_TICK_INVALID;
+     int i_rate = INPUT_RATE_DEFAULT;
+-    DecoderFixTs( p_dec, &p_picture->date, NULL, NULL,
+-                  &i_rate, DECODER_BOGUS_VIDEO_DELAY );
++    input_clock_output_t frame = { .duration = 1 };
++    DecoderFixTs( p_dec, &p_picture->date, NULL, NULL, &i_rate,
++                  DECODER_BOGUS_VIDEO_DELAY, p_owner->seamless_rate ? &frame : NULL, NULL );
+ 
+     vlc_mutex_unlock( &p_owner->lock );
+ 
+@@ -1065,7 +1070,9 @@ static int DecoderPlayVideo( decoder_t *p_dec, picture_t *p_picture,
+     vlc_fifo_Unlock( p_owner->p_fifo );
+ 
+     /* */
+-    if( p_vout == NULL )
++    if( p_vout == NULL || (frame.short_lead && !p_picture->b_force &&
++        (DecoderTimedWait(p_dec, p_picture->date - INPUT_CLOCK_OUTPUT_LEAD) ||
++         !input_clock_OutputCurrent(p_owner->p_clock, VLC_OBJECT(p_dec), &frame))) )
+         goto discard;
+ 
+     if( p_picture->b_force || p_picture->date > VLC_TICK_INVALID )
+@@ -1132,8 +1139,27 @@ static int DecoderQueueVideo( decoder_t *p_dec, picture_t *p_pic )
+     return ret;
+ }
+ 
++/* Split interleaved linear PCM on a sample boundary if previously queued
++ * video selected a rate boundary inside this decoded block. */
++static block_t *SplitPCM( block_t *block, unsigned samples, unsigned rate,
++                          vlc_tick_t source_pts )
++{
++    size_t bytes = (block->i_buffer / block->i_nb_samples) * samples;
++    block_t *tail = block_Alloc( block->i_buffer - bytes );
++    if( !tail ) return NULL;
++    memcpy( tail->p_buffer, block->p_buffer + bytes, tail->i_buffer );
++    block_CopyProperties( tail, block );
++    tail->i_flags &= ~BLOCK_FLAG_DISCONTINUITY;
++    tail->i_nb_samples = block->i_nb_samples - samples;
++    tail->i_length = (int64_t)tail->i_nb_samples * CLOCK_FREQ / rate;
++    tail->i_dts = tail->i_pts = source_pts + (int64_t)samples * CLOCK_FREQ / rate;
++    block->i_nb_samples = samples;
++    block->i_buffer = bytes;
++    return tail;
++}
++
+ static int DecoderPlayAudio( decoder_t *p_dec, block_t *p_audio,
+-                             unsigned *restrict pi_lost_sum )
++                             unsigned *restrict pi_lost_sum, block_t **tail )
+ {
+     decoder_owner_sys_t *p_owner = p_dec->p_owner;
+     bool prerolled;
+@@ -1181,20 +1207,44 @@ static int DecoderPlayAudio( decoder_t *p_dec, block_t *p_audio,
+     int i_rate = INPUT_RATE_DEFAULT;
+ 
+     DecoderWaitUnblock( p_dec );
+-    DecoderFixTs( p_dec, &p_audio->i_pts, NULL, &p_audio->i_length,
+-                  &i_rate, AOUT_MAX_ADVANCE_TIME );
++    unsigned sample_rate = p_owner->fmt.audio.i_rate;
++    bool pcm = p_owner->seamless_rate && p_owner->p_aout && sample_rate &&
++               AOUT_FMT_LINEAR(&p_owner->fmt.audio) && p_audio->i_nb_samples > 0 &&
++               p_audio->i_buffer % p_audio->i_nb_samples == 0;
++    if( pcm && (p_audio->i_flags & BLOCK_FLAG_DISCONTINUITY) )
++        input_clock_ForgetOutput( p_owner->p_clock, VLC_OBJECT(p_dec) );
++    vlc_tick_t source_pts = p_audio->i_pts;
++    input_clock_output_t frame = { .audio = true, .duration = pcm ?
++        (int64_t)p_audio->i_nb_samples * CLOCK_FREQ / sample_rate : 0 };
++    DecoderFixTs( p_dec, &p_audio->i_pts, NULL, &p_audio->i_length, &i_rate,
++                  AOUT_MAX_ADVANCE_TIME, pcm ? &frame : NULL, NULL );
++    if( frame.split > 0 )
++    {
++        unsigned prefix = (frame.split * sample_rate + CLOCK_FREQ - 1) / CLOCK_FREQ;
++        if( prefix > 0 && prefix < p_audio->i_nb_samples )
++        {
++            *tail = SplitPCM( p_audio, prefix, sample_rate, source_pts );
++            if( !*tail ) input_clock_ForgetOutput( p_owner->p_clock, VLC_OBJECT(p_dec) );
++        }
++    }
+     vlc_mutex_unlock( &p_owner->lock );
+ 
+     audio_output_t *p_aout = p_owner->p_aout;
++    vlc_tick_t lead = frame.short_lead ? INPUT_CLOCK_OUTPUT_LEAD : AOUT_MAX_PREPARE_TIME;
+ 
+     if( p_aout != NULL && p_audio->i_pts > VLC_TICK_INVALID
+      && i_rate >= INPUT_RATE_DEFAULT/AOUT_MAX_INPUT_RATE
+      && i_rate <= INPUT_RATE_DEFAULT*AOUT_MAX_INPUT_RATE
+-     && !DecoderTimedWait( p_dec, p_audio->i_pts - AOUT_MAX_PREPARE_TIME ) )
++     && !DecoderTimedWait( p_dec, p_audio->i_pts - lead )
++     && (!frame.epoch || input_clock_OutputCurrent(p_owner->p_clock, VLC_OBJECT(p_dec), &frame)) )
+     {
+-        int status = aout_DecPlay( p_aout, p_audio, i_rate );
++        vlc_tick_t submitted = -1;
++        int status = aout_DecPlay( p_aout, p_audio, i_rate, frame.epoch ? &submitted : NULL );
++        if( frame.epoch && submitted >= VLC_TICK_INVALID )
++            input_clock_ConfirmAudio( p_owner->p_clock, VLC_OBJECT(p_dec), frame.epoch, submitted );
+         if( status == AOUT_DEC_CHANGED )
+         {
++            input_clock_ForgetOutput( p_owner->p_clock, VLC_OBJECT(p_dec) );
+             /* Only reload the decoder */
+             RequestReload( p_dec );
+         }
+@@ -1245,7 +1295,12 @@ static int DecoderQueueAudio( decoder_t *p_dec, block_t *p_aout_buf )
+     unsigned lost = 0;
+     decoder_owner_sys_t *p_owner = p_dec->p_owner;
+ 
+-    int ret = DecoderPlayAudio( p_dec, p_aout_buf, &lost );
++    int ret;
++    do {
++        block_t *next = NULL;
++        ret = DecoderPlayAudio( p_dec, p_aout_buf, &lost, &next );
++        p_aout_buf = next;
++    } while( p_aout_buf );
+ 
+     p_owner->pf_update_stat( p_owner, 1, lost );
+ 
+@@ -1275,12 +1330,36 @@ static void DecoderPlaySpu( decoder_t *p_dec, subpicture_t *p_subpic )
+     }
+ 
+     DecoderWaitUnblock( p_dec );
++    uint64_t epoch = 0;
++    vlc_tick_t start = p_subpic->i_start + p_owner->i_ts_delay;
++    vlc_tick_t stop = p_subpic->i_stop;
++    if( stop > VLC_TICK_INVALID ) stop += p_owner->i_ts_delay;
+     DecoderFixTs( p_dec, &p_subpic->i_start, &p_subpic->i_stop, NULL,
+-                  NULL, INT64_MAX );
++                  NULL, INT64_MAX, NULL, p_owner->seamless_rate ? &epoch : NULL );
+     vlc_mutex_unlock( &p_owner->lock );
+ 
+-    if( p_subpic->i_start <= VLC_TICK_INVALID
+-     || DecoderTimedWait( p_dec, p_subpic->i_start - SPU_MAX_PREPARE_TIME ) )
++    bool dynamic = epoch && p_subpic->i_start > VLC_TICK_INVALID &&
++        subpicture_AttachPresentationClock( p_subpic, p_owner->p_clock, epoch, start, stop );
++    if( dynamic )
++    {
++        /* A sparse future cue can wait here across several changes of rate. */
++        while( p_subpic->i_start - SPU_MAX_PREPARE_TIME > mdate() )
++        {
++            vlc_tick_t deadline = __MIN( p_subpic->i_start - SPU_MAX_PREPARE_TIME,
++                                         mdate() + VLC_TICK_FROM_MS(80) );
++            vlc_tick_t from = start, until = stop;
++            if( DecoderTimedWait(p_dec, deadline) ||
++                !input_clock_MapPresentation(p_owner->p_clock, epoch, &from, &until) )
++            {
++                subpicture_Delete( p_subpic );
++                return;
++            }
++            p_subpic->i_start = from;
++            p_subpic->i_stop = until;
++        }
++    }
++    if( p_subpic->i_start <= VLC_TICK_INVALID || (!dynamic &&
++        DecoderTimedWait(p_dec, p_subpic->i_start - SPU_MAX_PREPARE_TIME)) )
+     {
+         subpicture_Delete( p_subpic );
+         return;
+@@ -1676,6 +1755,8 @@ static decoder_t * CreateDecoder( vlc_object_t *p_parent,
+     }
+     p_owner->i_preroll_end = INT64_MIN;
+     p_owner->i_last_rate = INPUT_RATE_DEFAULT;
++    p_owner->seamless_rate = p_input != NULL && p_sout == NULL &&
++        var_InheritBool(p_parent, "lumen-seamless-rate") && var_InheritBool(p_parent, "audio-time-stretch");
+     p_owner->p_input = p_input;
+     p_owner->p_resource = p_resource;
+     p_owner->p_aout = NULL;
+@@ -2013,6 +2094,7 @@ void input_DecoderDelete( decoder_t *p_dec )
+     vlc_mutex_unlock( &p_owner->lock );
+ 
+     vlc_join( p_owner->thread, NULL );
++    input_clock_ForgetOutput( p_owner->p_clock, VLC_OBJECT(p_dec) );
+ 
+     /* */
+     if( p_dec->p_owner->cc.b_supported )
+@@ -2121,6 +2203,7 @@ void input_DecoderDrain( decoder_t *p_dec )
+ void input_DecoderFlush( decoder_t *p_dec )
+ {
+     decoder_owner_sys_t *p_owner = p_dec->p_owner;
++    input_clock_ForgetOutput( p_owner->p_clock, VLC_OBJECT(p_dec) );
+ 
+     vlc_fifo_Lock( p_owner->p_fifo );
+ 
+@@ -2267,6 +2350,8 @@ void input_DecoderChangeDelay( decoder_t *p_dec, vlc_tick_t i_delay )
+     decoder_owner_sys_t *p_owner = p_dec->p_owner;
+ 
+     vlc_mutex_lock( &p_owner->lock );
++    if( p_owner->i_ts_delay != i_delay )
++        input_clock_ForgetOutput( p_owner->p_clock, VLC_OBJECT(p_dec) );
+     p_owner->i_ts_delay = i_delay;
+     vlc_mutex_unlock( &p_owner->lock );
+ }
+diff --git a/src/input/es_out.c b/src/input/es_out.c
+index 4be24ba84939ebf55a66c88386f7acc7bbfad40b..dbb5d2c46beafc914ffb77f7c0dc1e04e6f29c9a 100644
+--- a/src/input/es_out.c
++++ b/src/input/es_out.c
+@@ -384,6 +384,7 @@ static void EsOutTerminate( es_out_t *out )
+     for( int i = 0; i < p_sys->i_pgrm; i++ )
+     {
+         es_out_pgrm_t *p_pgrm = p_sys->pgrm[i];
++        input_clock_Reset( p_pgrm->p_clock );
+         input_clock_Delete( p_pgrm->p_clock );
+         if( p_pgrm->p_meta )
+             vlc_meta_Delete( p_pgrm->p_meta );
+@@ -1085,7 +1086,8 @@ static es_out_pgrm_t *EsOutProgramAdd( es_out_t *out, int i_group )
+     p_pgrm->b_scrambled = false;
+     p_pgrm->i_last_pcr = VLC_TICK_INVALID;
+     p_pgrm->p_meta = NULL;
+-    p_pgrm->p_clock = input_clock_New( p_sys->i_rate );
++    p_pgrm->p_clock = input_clock_New( p_sys->i_rate, !input_priv(p_input)->p_sout &&
++        var_InheritBool(p_input, "lumen-seamless-rate") && var_InheritBool(p_input, "audio-time-stretch") );
+     if( !p_pgrm->p_clock )
+     {
+         free( p_pgrm );
+@@ -1143,6 +1145,7 @@ static int EsOutProgramDel( es_out_t *out, int i_group )
+     if( p_sys->p_pgrm == p_pgrm )
+         p_sys->p_pgrm = NULL;
+ 
++    input_clock_Reset( p_pgrm->p_clock );
+     input_clock_Delete( p_pgrm->p_clock );
+ 
+     if( p_pgrm->p_meta )
+diff --git a/src/libvlc-module.c b/src/libvlc-module.c
+index 56342523f397e237d600ed7099a6b16655e8598d..e25fcd918a0b0393eabe085e481a91812f1a5342 100644
+--- a/src/libvlc-module.c
++++ b/src/libvlc-module.c
+@@ -1523,6 +1523,8 @@ vlc_module_begin ()
+     add_bool( "audio-replay-gain-peak-protection", true,
+               AUDIO_REPLAY_GAIN_PEAK_PROTECTION_TEXT, AUDIO_REPLAY_GAIN_PEAK_PROTECTION_LONGTEXT, true )
+ 
++    add_bool( "lumen-seamless-rate", false, N_("Continuous playback rate changes"),
++              N_("Preserve queued audio and video when changing the playback rate."), true )
+     add_bool( "audio-time-stretch", true,
+               AUDIO_TIME_STRETCH_TEXT, AUDIO_TIME_STRETCH_LONGTEXT, false )
+ 
+diff --git a/src/misc/subpicture.c b/src/misc/subpicture.c
+index 23c3cc4cb6aa022e8e638fc91e608e46a0d77df9..2a50fd1c996709b0814ac61b6c15fb65b124785c 100644
+--- a/src/misc/subpicture.c
++++ b/src/misc/subpicture.c
+@@ -34,13 +34,75 @@
+ #include <vlc_image.h>
+ #include <vlc_subpicture.h>
+ #include "subpicture.h"
++#include "../input/clock.h"
+ 
+ struct subpicture_private_t
+ {
+     video_format_t src;
+     video_format_t dst;
++    input_clock_t *clock;
++    uint64_t epoch;
++    vlc_tick_t media_start, media_stop;
+ };
+ 
++static subpicture_private_t *subpicture_private_New(void)
++{
++    subpicture_private_t *priv = calloc(1, sizeof(*priv));
++    if (priv != NULL) {
++        video_format_Init(&priv->src, 0);
++        video_format_Init(&priv->dst, 0);
++    }
++    return priv;
++}
++
++void subpicture_DetachPresentationClock(subpicture_t *subpic)
++{
++    subpicture_private_t *priv = subpic->p_private;
++    if (priv != NULL && priv->clock != NULL) {
++        input_clock_Delete(priv->clock);
++        priv->clock = NULL;
++    }
++}
++
++bool subpicture_AttachPresentationClock(subpicture_t *subpic, input_clock_t *clock,
++                                        uint64_t epoch, vlc_tick_t start, vlc_tick_t stop)
++{
++    assert(clock != NULL);
++    if (subpic->p_private == NULL) {
++        subpic->p_private = subpicture_private_New();
++        if (subpic->p_private == NULL)
++            return false;
++    }
++
++    input_clock_Hold(clock);
++    subpicture_DetachPresentationClock(subpic);
++    subpicture_private_t *priv = subpic->p_private;
++    priv->clock = clock;
++    priv->epoch = epoch;
++    priv->media_start = start;
++    priv->media_stop = stop;
++    return true;
++}
++
++bool subpicture_RefreshPresentation(subpicture_t *subpic)
++{
++    const subpicture_private_t *priv = subpic->p_private;
++    if (priv == NULL || priv->clock == NULL)
++        return true;
++
++    vlc_tick_t start = priv->media_start, stop = priv->media_stop;
++    if (!input_clock_MapPresentation(priv->clock, priv->epoch, &start, &stop))
++        return false;
++
++    /* Preserve open-ended and ephemeral cues, and avoid collapsing a finite cue
++     * to zero duration when the clock conversion rounds both ends alike. */
++    if (priv->media_stop > priv->media_start && stop == start && stop < INT64_MAX)
++        ++stop;
++    subpic->i_start = start;
++    subpic->i_stop = stop;
++    return true;
++}
++
+ subpicture_t *subpicture_New( const subpicture_updater_t *p_upd )
+ {
+     subpicture_t *p_subpic = calloc( 1, sizeof(*p_subpic) );
+@@ -56,15 +118,12 @@ subpicture_t *subpicture_New( const subpicture_updater_t *p_upd )
+ 
+     if( p_upd )
+     {
+-        subpicture_private_t *p_private = malloc( sizeof(*p_private) );
++        subpicture_private_t *p_private = subpicture_private_New();
+         if( !p_private )
+         {
+             free( p_subpic );
+             return NULL;
+         }
+-        video_format_Init( &p_private->src, 0 );
+-        video_format_Init( &p_private->dst, 0 );
+-
+         p_subpic->updater   = *p_upd;
+         p_subpic->p_private = p_private;
+     }
+@@ -88,6 +147,7 @@ void subpicture_Delete( subpicture_t *p_subpic )
+     if( p_subpic->updater.pf_destroy )
+         p_subpic->updater.pf_destroy( p_subpic );
+ 
++    subpicture_DetachPresentationClock(p_subpic);
+     if( p_subpic->p_private )
+     {
+         video_format_Clean( &p_subpic->p_private->src );
+@@ -147,7 +207,7 @@ subpicture_t *subpicture_NewFromPicture( vlc_object_t *p_obj,
+     return p_subpic;
+ }
+ 
+-void subpicture_Update( subpicture_t *p_subpicture,
++static void subpicture_UpdateRegions( subpicture_t *p_subpicture,
+                         const video_format_t *p_fmt_src,
+                         const video_format_t *p_fmt_dst,
+                         vlc_tick_t i_ts )
+@@ -155,8 +215,6 @@ void subpicture_Update( subpicture_t *p_subpicture,
+     subpicture_updater_t *p_upd = &p_subpicture->updater;
+     subpicture_private_t *p_private = p_subpicture->p_private;
+ 
+-    if( !p_upd->pf_validate )
+-        return;
+     if( !p_upd->pf_validate( p_subpicture,
+                           !video_format_IsSimilar( p_fmt_src,
+                                                    &p_private->src ), p_fmt_src,
+@@ -178,6 +236,33 @@ void subpicture_Update( subpicture_t *p_subpicture,
+ }
+ 
+ 
++void subpicture_Update(subpicture_t *subpic, const video_format_t *src,
++                       const video_format_t *dst, vlc_tick_t render_date)
++{
++    if (subpic->updater.pf_validate == NULL)
++        return;
++
++    const subpicture_private_t *priv = subpic->p_private;
++    if (priv->clock == NULL) {
++        subpicture_UpdateRegions(subpic, src, dst, render_date);
++        return;
++    }
++
++    /* Decoders such as libass render animated events from the elapsed *media*
++     * time. Give their callbacks all three dates in that domain. VOUT continues
++     * to select and blend from the presentation dates before and after this call. */
++    vlc_tick_t media_date;
++    if (!input_clock_UnmapPresentation(priv->clock, priv->epoch, render_date, &media_date))
++        return;
++
++    const vlc_tick_t wall_start = subpic->i_start, wall_stop = subpic->i_stop;
++    subpic->i_start = priv->media_start;
++    subpic->i_stop = priv->media_stop;
++    subpicture_UpdateRegions(subpic, src, dst, media_date);
++    subpic->i_start = wall_start;
++    subpic->i_stop = wall_stop;
++}
++
+ subpicture_region_private_t *subpicture_region_private_New( video_format_t *p_fmt )
+ {
+     subpicture_region_private_t *p_private = malloc( sizeof(*p_private) );
+diff --git a/src/misc/subpicture.h b/src/misc/subpicture.h
+index 96150302fbaad3b64123a3313f57537c837b92a8..404f2e0482b42726d531f5129cfd05489dafa944 100644
+--- a/src/misc/subpicture.h
++++ b/src/misc/subpicture.h
+@@ -29,3 +29,10 @@ struct subpicture_region_private_t {
+ subpicture_region_private_t *subpicture_region_private_New(video_format_t *);
+ void subpicture_region_private_Delete(subpicture_region_private_t *);
+ 
++struct input_clock_t;
++
++/* Keep the media PTS of decoded subtitles until the video output selects them. */
++bool subpicture_AttachPresentationClock(subpicture_t *, struct input_clock_t *,
++                                        uint64_t epoch, vlc_tick_t start, vlc_tick_t stop);
++bool subpicture_RefreshPresentation(subpicture_t *);
++void subpicture_DetachPresentationClock(subpicture_t *);
+diff --git a/src/video_output/vout_subpictures.c b/src/video_output/vout_subpictures.c
+index 68dde84113122a806104329c333905cd2e5e9748..811992174737c41fe46c39f9940336f9a86cc5ce 100644
+--- a/src/video_output/vout_subpictures.c
++++ b/src/video_output/vout_subpictures.c
+@@ -540,6 +540,12 @@ static void SpuSelectSubpictures(spu_t *spu,
+         spu_heap_entry_t *entry = &sys->heap.entry[index];
+         if (!entry->subpicture || entry->reject)
+             continue;
++        /* Refresh once per cue, before all early/late and channel overlap
++         * comparisons. Old cues from a seek must not reappear. */
++        if (!subpicture_RefreshPresentation(entry->subpicture)) {
++            SpuHeapDeleteAt(&sys->heap, index);
++            continue;
++        }
+         const int i_channel = entry->subpicture->i_channel;
+         int i;
+         for (i = 0; i < channel_count; i++) {
+@@ -1499,7 +1505,10 @@ void spu_PutSubpicture(spu_t *spu, subpicture_t *subpic)
+ 
+     /* Run filter chain on the new subpicture */
+     vlc_mutex_lock(&sys->filter_chain_lock);
++    const vlc_tick_t before_start = subpic->i_start, before_stop = subpic->i_stop;
+     subpic = filter_chain_SubFilter(spu->p->filter_chain, subpic);
++    if (subpic != NULL && (before_start != subpic->i_start || before_stop != subpic->i_stop))
++        subpicture_DetachPresentationClock(subpic); /* The filter owns the new timetable. */
+     vlc_mutex_unlock(&sys->filter_chain_lock);
+     if (!subpic)
+         return;

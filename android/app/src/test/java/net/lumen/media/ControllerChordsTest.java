@@ -97,6 +97,75 @@ public class ControllerChordsTest {
         }
     }
 
+    @Test public void selectAndSolitaryLongCenterToggleOnceInVr(){
+        try(ActivityController<Activity> lifecycle=Robolectric.buildActivity(Activity.class).setup()){
+            Host host=new Host();
+            PlayerController controller=new PlayerController(lifecycle.get(),host);
+            try{
+                controller.active(true);
+                int select=KeyEvent.KEYCODE_BUTTON_SELECT;
+                int longPress=android.view.ViewConfiguration.getLongPressTimeout();
+                controller.key(down(select));
+                controller.key(event(REMOTE,KeyEvent.ACTION_DOWN,select,1));
+                controller.key(up(select));
+                assertEquals(List.of(VR_TIMELINE),host.actions);
+
+                controller.key(down(CENTER));waitMs(longPress-1);controller.key(up(CENTER));
+                controller.key(down(CENTER));waitMs(longPress);
+                controller.key(event(REMOTE,KeyEvent.ACTION_DOWN,CENTER,1));
+                assertEquals(List.of(VR_TIMELINE,TOGGLE),host.actions);
+                controller.key(up(CENTER));
+                assertEquals(List.of(VR_TIMELINE,TOGGLE,VR_TIMELINE),host.actions);
+
+                controller.key(down(CENTER));waitMs(longPress);controller.key(down(RIGHT));
+                controller.key(up(RIGHT));controller.key(up(CENTER));
+                assertEquals(List.of(VR_TIMELINE,TOGGLE,VR_TIMELINE,PAN_RIGHT),host.actions);
+                controller.key(down(CENTER));waitMs(longPress);controller.clearHeld();
+                controller.key(up(CENTER));assertEquals(4,host.actions.size());
+                host.vr=false;
+                assertFalse(controller.key(down(select)));
+                controller.key(down(CENTER));waitMs(longPress);controller.key(up(CENTER));
+                assertEquals(TOGGLE,host.actions.get(4));
+            }finally{controller.release();}
+        }
+    }
+
+    @Test public void rebindingAnOccupiedButtonConfirmsTheVrChangeAndPersistsBothMappings()throws Exception{
+        try(ActivityController<Activity> lifecycle=Robolectric.buildActivity(Activity.class).setup()){
+            Activity activity=lifecycle.get();Host host=new Host();int button=KeyEvent.KEYCODE_BUTTON_B;
+            android.content.SharedPreferences prefs=activity.getSharedPreferences("controller_bindings",0);
+            String originalKey=":"+button,timelineKey=ControllerBindings.timelineDevice("")+originalKey;
+            prefs.edit().clear().putString(originalKey,NEXT_EPISODE.name()).apply();
+            Method capture=PlayerController.class.getDeclaredMethod("capture",ControllerBindings.Action.class,boolean.class);
+            capture.setAccessible(true);
+            PlayerController learning=new PlayerController(activity,host);
+            try{
+                learning.active(true);
+                capture.invoke(learning,VR_TIMELINE,false);
+                ShadowAlertDialog.getLatestAlertDialog().dispatchKeyEvent(down(button));
+                AlertDialog confirm=ShadowAlertDialog.getLatestAlertDialog();
+                assertFalse(prefs.contains(timelineKey));
+                confirm.getButton(AlertDialog.BUTTON_NEGATIVE).performClick();
+                shadowOf(Looper.getMainLooper()).idle();
+                assertFalse(prefs.contains(timelineKey));
+                capture.invoke(learning,VR_TIMELINE,false);
+                ShadowAlertDialog.getLatestAlertDialog().dispatchKeyEvent(down(button));
+                confirm=ShadowAlertDialog.getLatestAlertDialog();
+                confirm.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+                shadowOf(Looper.getMainLooper()).idle();
+                assertEquals(VR_TIMELINE.name(),prefs.getString(timelineKey,null));
+                assertEquals(NEXT_EPISODE.name(),prefs.getString(originalKey,null));
+            }finally{learning.release();}
+            PlayerController restored=new PlayerController(activity,host);
+            try{
+                restored.active(true);
+                restored.key(down(button));restored.key(up(button));
+                host.vr=false;
+                restored.key(down(button));restored.key(up(button));
+                assertEquals(List.of(VR_TIMELINE,NEXT_EPISODE),host.actions);
+            }finally{restored.release();prefs.edit().clear().apply();}
+        }
+    }
     @Test public void customCombinationIsLearnedInOrderAndRestoredAlongsideSingleMappings()throws Exception{
         try(ActivityController<Activity> lifecycle=Robolectric.buildActivity(Activity.class).setup()){
             Activity activity=lifecycle.get();Host host=new Host();host.vr=false;
@@ -223,7 +292,7 @@ public class ControllerChordsTest {
             activity.dispatchKeyEvent(up(KeyEvent.KEYCODE_ENTER));
             assertEquals(3,view.getViewYaw(),.001);
             assertEquals(-3,view.getViewPitch(),.001);
-            assertEquals(true,field(view,"cinemaRemoteAim"));
+            assertFalse(((VrCinemaOverlay.Frame)field(view,"cinemaFrame")).visible());
             assertEquals(false,field(activity,"controlsVisible"));
         }
     }

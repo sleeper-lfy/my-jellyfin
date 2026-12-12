@@ -7,10 +7,10 @@ from .plugins import Plugins
 from .plugin_access import origin,session,save_session
 
 
-def show_plugin_access(window,plugin_id):
+def show_plugin_access(window,plugin_id,parent=None):
     plugin=next((item for item in Plugins(window.library).installed() if item['id']==plugin_id),None)
     if not plugin:raise ValueError('请先安装来源')
-    dialog=QDialog(window);dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+    dialog=QDialog(parent or window);dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
     dialog.setWindowTitle(plugin['name']+' · 站点访问设置');dialog.resize(650,450)
     layout=QVBoxLayout(dialog);form=QFormLayout();form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
     note=QLabel('JavBus / JavDB 默认使用浏览器兼容请求，按需启动短时进程。若站点仍要求登录或验证，可在同一代理出口的浏览器完成验证，并填写自己的站点会话。兼容请求不执行网页 JavaScript，也不能保证通过所有站点验证。');note.setWordWrap(True);layout.addWidget(note)
@@ -39,4 +39,4 @@ def show_plugin_access(window,plugin_id):
         if clear_session:cookie.clear();agent.clear()
         status.setText('已清除会话。' if clear_session else '已保存。请返回来源检测；浏览器与 Lumen 的代理应使用相同出口。')
     save.clicked.connect(lambda:persist());clear.clicked.connect(lambda:persist(True))
-    dialog.show();return dialog
+    dialog.open();dialog.raise_();dialog.activateWindow();return dialog

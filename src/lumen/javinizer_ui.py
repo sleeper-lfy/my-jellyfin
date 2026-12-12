@@ -4,6 +4,7 @@ from PySide6.QtWidgets import (QWidget, QVBoxLayout, QFormLayout, QHBoxLayout,
                               QLabel, QPushButton, QCheckBox, QLineEdit,
                               QSpinBox, QListWidget, QListWidgetItem, QMessageBox)
 
+from .presentation import display_title
 from . import javinizer
 from .management_widgets import SettingForm, Switch, action, setting_row, text_label
 
@@ -179,7 +180,7 @@ class JavinizerPanel(QWidget):
         self.status.setText('测试已加入后台任务；测试只查询资料。')
         def complete(records):
             try:
-                self.status.setText(('命中：' + records[0]['title'] + ' · ' + records[0]['javinizer_source']) if records else '所有来源均未收录此番号。')
+                self.status.setText(('命中：' + display_title(records[0]) + ' · ' + records[0]['javinizer_source']) if records else '所有来源均未收录此番号。')
             except RuntimeError:
                 pass
         self.window.run_job('测试番号刮削', lambda lib, p: Plugins(lib).run(
