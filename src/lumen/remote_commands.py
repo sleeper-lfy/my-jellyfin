@@ -4,10 +4,16 @@ def validate_command(body):
     if not isinstance(body,dict): raise ValueError('无效遥控命令')
     action=body.get('action')
     if action not in {'open','toggle','play','pause','seek','jump','volume','mute','audio','subtitle','shutdown','shutdown_cancel'}: raise ValueError('不支持的遥控命令')
-    allowed={'action'}|{'open':{'work_id','file_id'},'seek':{'value'},'jump':{'value'},'volume':{'value'},'mute':{'value'},'audio':{'value'},'subtitle':{'value'},'shutdown':{'confirm'}}.get(action,set())
+    allowed={'action'}|{'open':{'work_id','file_id','position'},'pause':{'file_id'},'seek':{'value'},'jump':{'value'},'volume':{'value'},'mute':{'value'},'audio':{'value'},'subtitle':{'value'},'shutdown':{'confirm'}}.get(action,set())
     if not body.keys() <= allowed: raise ValueError('无效遥控参数')
     if action=='shutdown' and body.get('confirm') is not True:raise ValueError('请在手机上确认关机')
+    if action=='pause' and 'file_id' in body and (type(body['file_id']) is not int or body['file_id']<=0):
+        raise ValueError('无效视频编号')
     if action=='open':
+        if 'position' in body:
+            position=body['position']
+            if type(position) not in (int,float) or not 0<=position<=864000 or not body.get('file_id'):
+                raise ValueError('无效接力位置')
         if type(body.get('work_id')) is not int or body['work_id']<=0 or type(body.get('file_id',0)) is not int or body.get('file_id',0)<0: raise ValueError('无效影片编号')
     elif action in {'seek','jump','volume','audio','subtitle'}:
         import math

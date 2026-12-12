@@ -2,8 +2,8 @@
 from collections import defaultdict
 from pathlib import Path
 
-from .core import check_cancelled
-from .files import execute_move, plan_move
+from .core import check_cancelled, fingerprint
+from .files import execute_move, file_snapshot, plan_move
 
 ACTRESS_RULE = {'folder': '{actress}/{code}', 'filename': ''}
 
@@ -27,16 +27,81 @@ def check_paths(library, pairs):
             raise ValueError(f'请先停止播放：{source}')
 
 
-def execute_collection(library, pairs, cancelled=None):
+def database_plan(library, work, root, scope, occupied):
+    from .organize_templates import destinations
+    pairs = []
+    for item in destinations(work, root, ACTRESS_RULE):
+        file = item['file']
+        source = Path(file['path'])
+        target = item['folder'] / (item['stem'] + source.suffix)
+        if source == target:
+            continue
+        if str(target).casefold() in occupied:
+            raise ValueError(f'目标已有媒体记录：{target}')
+        cache = library.db.execute('SELECT size,modified FROM import_cache WHERE file_id=?', (file['id'],)).fetchone()
+        pairs.append(dict(source=str(source), target=str(target), file_id=file['id'], root=str(root),
+                          snapshot=tuple(cache) if cache else None, work_id=work['id'], scope=scope))
+    if len({pair['target'].casefold() for pair in pairs}) != len(pairs):
+        raise ValueError('整理后出现同名冲突')
+    return pairs
+
+
+def expand_preview(library, pairs, cancelled, progress):
+    groups = defaultdict(list)
+    for pair in pairs:
+        groups[pair['work_id']].append(pair)
+    expanded = []
+    for index, (identifier, expected) in enumerate(groups.items()):
+        check_cancelled(cancelled)
+        first = expected[0]
+        if progress:
+            progress(index, len(groups), '校验路径及配套文件 · ' + first['source'])
+        actual = plan_move(library, identifier, first['root'], ACTRESS_RULE, cancelled,
+                           first['scope'], preview_only=True)
+        videos = {item['file_id']:item for item in actual if item['file_id'] is not None}
+        if set(videos) != {item['file_id'] for item in expected}:
+            raise ValueError('预览后影片文件已改变，请重新预览')
+        for item in expected:
+            current = videos[item['file_id']]
+            if (any(current[key]!=item[key] for key in ('source','target','root'))
+                    or item['snapshot'] and item['snapshot'] != current['snapshot'][2:4]):
+                raise ValueError('文件或整理路径已改变，请重新扫描并预览：' + item['source'])
+        expanded.extend(actual)
+    if len({item['target'].casefold() for item in expanded}) != len(expanded):
+        raise ValueError('配套文件目标冲突，请分开整理')
+    return expanded
+
+
+def execute_collection(library, pairs, cancelled=None, progress=None):
+    if pairs and "work_id" in pairs[0]:
+        pairs = expand_preview(library, pairs, cancelled, progress)
     check_paths(library, pairs)
-    return execute_move(library, pairs, cancelled=cancelled)
+    verified = []
+    for index, pair in enumerate(pairs):
+        check_cancelled(cancelled)
+        item = pair.copy()
+        if 'snapshot' in item:
+            source = Path(item['source'])
+            snapshot = item.pop('snapshot')
+            if source.is_symlink() or file_snapshot(source) != snapshot:
+                raise ValueError(f'预览后文件已改变，请重新预览：{source}')
+            def report(done, total):
+                if progress:
+                    progress(index + done / max(total, 1), len(pairs), f'校验 {source.name} · {done*100//max(total,1)}%')
+            item['digest'] = fingerprint(source, progress=report, cancelled=cancelled)
+            if file_snapshot(source) != snapshot:
+                raise ValueError(f'校验期间文件已改变：{source}')
+        verified.append(item)
+    check_paths(library, verified)
+    return execute_move(library, verified, cancelled=cancelled)
 
 
-def plan_collection(library, kind, work_ids, scope=None, cancelled=None, progress=None):
+def plan_collection(library, kind, work_ids, scope=None, cancelled=None, progress=None, *, preview_only=False):
     if kind not in {'movie', 'vr'}:
         raise ValueError('仅支持电影和 VR 电影')
     candidates, skipped = {}, []
     targets, sources = defaultdict(set), defaultdict(set)
+    occupied = {row[0].casefold() for row in library.db.execute('SELECT path FROM files')} if preview_only else set()
     unchanged = 0
     identifiers = list(dict.fromkeys(work_ids))
     for index, identifier in enumerate(identifiers):
@@ -52,21 +117,26 @@ def plan_collection(library, kind, work_ids, scope=None, cancelled=None, progres
             roots = set()
             for file in work['files']:
                 root = Path(file['root'])
-                if not root.is_absolute() or not Path(file['path']).resolve().is_relative_to(root.resolve()):
+                source = Path(file['path'])
+                if not preview_only:
+                    source, root = source.resolve(), root.resolve()
+                if not root.is_absolute() or '..' in source.parts or '..' in root.parts or not source.is_relative_to(root):
                     raise ValueError('文件不在登记的根目录内')
-                roots.add(root.resolve())
+                roots.add(root)
             if len(roots) != 1:
                 raise ValueError('影片跨多个根目录，请在详情页指定统一的整理目标')
-            pairs = plan_move(library, identifier, roots.pop(), ACTRESS_RULE, cancelled, scope)
+            root = roots.pop()
+            pairs = (database_plan(library, work, root, scope, occupied) if preview_only else
+                     plan_move(library, identifier, root, ACTRESS_RULE, cancelled, scope))
             if not pairs:
                 unchanged += 1
                 continue
-            check_paths(library, pairs)
+            if not preview_only:check_paths(library, pairs)
             candidates[identifier] = title, pairs
             for pair in pairs:
                 targets[pair['target'].casefold()].add(identifier)
                 sources[pair['source'].casefold()].add(identifier)
-        except (OSError, ValueError) as error:
+        except (OSError, ValueError, TypeError, AttributeError) as error:
             skipped.append(f'{title} · {error}')
     conflicts = set()
     for paths in (targets, sources):

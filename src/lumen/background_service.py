@@ -323,7 +323,22 @@ class BackgroundService:
             with self._lock:
                 job.process = process
                 job.tree = _ProcessTree(process)
+            heartbeat=job.cancel_file.with_suffix('.heartbeat')
+            last_signal=next_check=time.monotonic()
+            stamp=None
             while process.poll() is None:
+                current=time.monotonic()
+                if current>=next_check:
+                    next_check=current+5
+                    try:updated=heartbeat.stat().st_mtime_ns
+                    except OSError:updated=None
+                    if updated!=stamp:
+                        stamp,last_signal=updated,current
+                    if current-last_signal>600:
+                        self._cancel_job(job)
+                        # Never kill an organizer in the middle of a file move.
+                        if job.name in {'media','discovery'} and current-last_signal>630:
+                            raise TimeoutError('后台子进程未响应')
                 if cancelled():
                     self._cancel_job(job)
                 try:
@@ -354,7 +369,12 @@ class BackgroundService:
                 job.process.wait()
             if acquired:
                 self.budget.release()
-            job.temporary.cleanup()
+            try:
+                job.temporary.cleanup()
+            except OSError:
+                # Windows may still hold a result file open. The worker has exited;
+                # cleanup failure must not prevent scheduling the next worker.
+                log.warning('Unable to remove background worker directory', exc_info=True)
             with self._lock:
                 if job.name == 'media':
                     # Missing tools leave the durable queue pending. Polling it

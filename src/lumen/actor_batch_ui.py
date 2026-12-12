@@ -56,7 +56,7 @@ def show_actor_batch(window):
         selected=sources.currentData();names=scope.currentData();replace=overwrite.isChecked()
         if not selected:return
         window.run_job('批量获取演员头像',lambda library,progress:fetch_actor_portraits(library,selected,
-            names=names,replace=replace,progress=progress,cancelled=progress.cancelled),complete)
+            names=names,replace=replace,progress=progress,cancelled=progress.cancelled),complete,resource='network')
         dialog.close()
     start.clicked.connect(begin)
     dialog.show();return dialog

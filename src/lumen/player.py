@@ -130,6 +130,8 @@ class Player(QWidget):
         self.time_label = QLabel('00:00')
         timeline_row.addWidget(self.time_label)
         self.timeline = QSlider(Qt.Orientation.Horizontal)
+        from .timeline_ui import TimelinePreview
+        self.time_preview=TimelinePreview(self)
         self.timeline.setToolTip('播放进度')
         self.timeline.sliderReleased.connect(self.seek)
         timeline_row.addWidget(self.timeline, 1)
@@ -444,7 +446,7 @@ class Player(QWidget):
         return image
 
     def use_current_frame(self, action):
-        from .artwork import save_file_frame,write_frame_image
+        from .artwork import save_file_frame,write_frame_image,file_thumbnail_target
         from .artwork_ui import save_artwork_image
         from .images import image_cache
         from shiboken6 import isValid
@@ -459,6 +461,7 @@ class Player(QWidget):
                 if destination:write_frame_image(image,Path(destination).with_suffix('.png'),'PNG')
                 return
             file_id,work_id=self.file['id'],self.file['work_id']
+            selected_file=dict(self.file)
             owner=self._owner_window()
             def save(library,progress):
                 if action=='file':return save_file_frame(library,file_id,image)
@@ -466,13 +469,14 @@ class Player(QWidget):
                 return work_id
 
             def saved(updated_work):
-                image_cache().invalidate()
+                if action=='file':
+                    image_cache().invalidate_path(file_thumbnail_target(self.library,selected_file,selected=True))
                 if hasattr(owner,'refresh'):
                     owner.refresh()
                     if owner.detail_page and owner.detail_page.work_id==updated_work:owner.reload_details(updated_work)
                 if isValid(self) and self.isVisible():QToolTip.showText(QCursor.pos(),'已更新封面',self)
 
-            if hasattr(owner,'run_job'):owner.run_job('保存当前帧',save,saved)
+            if hasattr(owner,'run_job'):owner.run_job('保存当前帧',save,saved,resource='interactive')
             else:saved(save(self.library,None))
         except (ValueError,RuntimeError,OSError) as error:self.set_error('当前帧未保存：'+str(error))
 
@@ -627,6 +631,9 @@ class Player(QWidget):
         return self.library.work(identifier,scope) if scope is not None else self.library.work(identifier)
 
     def open_file(self, file):
+        if file['id'] in getattr(self._owner_window(), 'deleting_files', ()):
+            self.set_error('正在删除此视频')
+            return
         if self.beauty_timer.isActive():self.save_beauty()
         self.finish()
         self.episode_picker.hide()
@@ -1031,6 +1038,7 @@ class Player(QWidget):
             super().keyPressEvent(event)
 
     def finish(self):
+        self.time_preview.clear()
         if hasattr(self,'beauty_timer') and self.beauty_timer.isActive():self.save_beauty()
         self._open_generation += 1
         if self.session:

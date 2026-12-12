@@ -200,7 +200,7 @@ class DiscoveryDownloads:
             self.pending.pop(work_id, None)
             done(result)
 
-        self.window.run_job(title, worker, complete, _identifier=identifier)
+        self.window.run_job(title, worker, complete, _identifier=identifier,resource='download')
         self.window.cards.viewport().update()
 
     def update_status(self):

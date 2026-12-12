@@ -44,3 +44,36 @@ def parts_for(work, current):
     if group is None:
         return []
     return sorted((f for f in files if f.get('part_group') == group), key=lambda f: f['part_number'])
+
+
+def summaries(work,sizes):
+    """Calculate progress per cut, keeping unrelated versions separate."""
+    groups={}
+    for file in work['files']:
+        if file.get('part_group') is not None:
+            groups.setdefault(file['part_group'],[]).append(file)
+    output=[]
+    for files in groups.values():
+        total=sum(f['duration'] or 0 for f in files)
+        size=sum(sizes.get(f['id']) or 0 for f in files)
+        played=sum(f['duration'] if f['completed'] else min(f['duration'],max(0,f['position'])) for f in files)
+        facts=[f'{len(files)} 个分片']
+        if total and all(f['duration']>0 for f in files):
+            facts.extend([f'{total/60:.1f} 分钟',f'已看 {played/total:.0%}'])
+        else:facts.append('时长待补充')
+        if all(sizes.get(f['id']) for f in files):facts.append(f'{size/2**30:.2f} GiB')
+        output.append(' · '.join(facts))
+    return output
+
+
+def missing_parts(files):
+    groups={}
+    for file in files:
+        path=Path(file['path'])
+        base,number=split_part(path.stem)
+        if number is not None:
+            key=(file['work_id'],path.parent,base.casefold())
+            groups.setdefault(key,{})[number]=file
+    for parts in groups.values():
+        missing=sorted(set(range(1,max(parts)))-parts.keys())
+        if missing:yield parts[min(parts)],missing

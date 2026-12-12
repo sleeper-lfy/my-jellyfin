@@ -16,7 +16,11 @@ def database(directory):
     finally:connection.close()
 
 
-def snapshot(directory,offset=0,pending_only=False):
+CATEGORIES = {'interactive':'页面操作', 'disk':'扫描与整理', 'network':'网络与刮削',
+              'cpu':'媒体处理', 'download':'下载', 'other':'其他'}
+
+
+def snapshot(directory,offset=0,pending_only=False,category=''):
     # Filter before pagination: a failed task must remain discoverable even when
     # more than one page of newer successful tasks exists.
     scopes={
@@ -34,6 +38,17 @@ def snapshot(directory,offset=0,pending_only=False):
             conditions.append('status IN ('+','.join('?' for _ in states)+')');parameters.extend(states)
     elif pending_only:
         conditions.append("kind='ingest' AND status IN ('pending','retry')")
+    if category:
+        if category not in CATEGORIES:raise ValueError('未知任务类别')
+        conditions.append("""CASE
+            WHEN kind IN ('download','download-library') THEN 'download'
+            WHEN kind IN ('ingest','move','import') THEN 'disk'
+            WHEN kind IN ('scrape','match') THEN 'network'
+            WHEN kind='media' THEN 'cpu'
+            WHEN kind='background' AND json_valid(payload)
+                THEN coalesce(json_extract(payload,'$.resource'),'other')
+            ELSE 'other' END = ?""")
+        parameters.append(category)
     where=' WHERE '+' AND '.join(conditions) if conditions else ''
     parameters.append(max(0,int(offset)))
     with database(directory) as db:
@@ -44,6 +59,8 @@ def snapshot(directory,offset=0,pending_only=False):
     output=[]
     for row in rows:
         item=dict(row)
+        if item['kind']=='move' and item['payload'].lstrip().startswith('['):
+            item['payload']='{}'
         try:
             result=json.loads(item['result'])
             if isinstance(result,dict) and 'imported' in result:
@@ -72,6 +89,8 @@ def record(directory,identifier,preview=False,retry=False):
         return {'text':text[:220000],'truncated':truncated or len(text)>220000}
     if retry:
         result['payload']=json.loads(result['payload'])
+        if result['kind']=='move' and isinstance(result['payload'],list):
+            result['payload']={'pairs':result['payload']}
         result['candidates']=[error['path'] for error in json.loads(result['result']).get('errors',[]) if error.get('path')] if result['kind']=='import' else None
         result.pop('result',None)
     return result

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from contextlib import nullcontext
+from .file_index import enumerate_files
 import hashlib
 import ctypes
 import json
@@ -28,6 +29,12 @@ def in_move_staging(path):
 
 def actor_defaults(metadata, kind):
     """Apply movie defaults at read time, preserving the imported source value on disk."""
+    # Some older sources encoded empty JSON objects as empty arrays.
+    if metadata == []:
+        metadata = {}
+    for field in ('external_ids','episode_details','episode_stills','nfo_thumbnails'):
+        if metadata.get(field) == []:
+            metadata = {**metadata, field: {}}
     if kind in {'movie', 'vr'} and 'actors' in metadata:
         metadata = {**metadata, 'actors': [
             {**actor, 'gender': 'female'} if actor.get('gender') in (None, '', 'unknown') else actor
@@ -431,7 +438,7 @@ class Library(CatalogActions):
             report(0, 0, '扫描文件夹', root, force=True)
             paths = []
             last_scan = time.monotonic()
-            for candidate in (root.rglob('*') if candidates is None else map(Path,candidates)):
+            for candidate in (enumerate_files(self, root, cancelled, progress) if candidates is None else map(Path,candidates)):
                 check_cancelled(cancelled)
                 if candidate.suffix.lower() in VIDEO_EXTENSIONS and not in_move_staging(candidate) and candidate.is_file() and not candidate.is_symlink() and root in candidate.resolve().parents:
                     paths.append(candidate)
@@ -728,7 +735,7 @@ class Library(CatalogActions):
             known.update(file['path'] for file in self.work(work_id)['files'])
         candidates = []
         for root in roots:
-            for candidate in root.rglob('*'):
+            for candidate in enumerate_files(self, root, cancelled, progress):
                 check_cancelled(cancelled)
                 try:
                     if (candidate.suffix.lower() in VIDEO_EXTENSIONS and not in_move_staging(candidate) and candidate.is_file() and not candidate.is_symlink()
@@ -1077,7 +1084,7 @@ class Library(CatalogActions):
         weights = Counter()
         for w in all_items:
             rating = (w['rating'] - 5.5) * 3 if w['rating'] is not None else 0
-            strength = rating + w['favorite'] * 4 + w['watchlist'] * 2 - w['disliked'] * 20 + min(w['watched'] / 3600, 1)
+            strength = rating + w.get('liked',0)*5 + w['favorite'] * 4 + w['watchlist'] * 2 - w['disliked'] * 20 + min(w['watched'] / 3600, 1)
             features = ['标签:' + t for t in w['metadata'].get('tags', [])]
             features += ['演员:' + a['name'] for a in w['metadata'].get('actors', []) if a.get('gender') == 'female']
             for feature in set(features):
@@ -1088,8 +1095,10 @@ class Library(CatalogActions):
                 continue
             features = ['标签:' + t for t in w['metadata'].get('tags', [])]
             features += ['演员:' + a['name'] for a in w['metadata'].get('actors', []) if a.get('gender') == 'female']
-            contributions = sorted([(feature, weights[feature]) for feature in set(features)], key=lambda pair: -pair[1])
+            contributions = sorted([(feature, weights[feature]) for feature in set(features)], key=lambda pair: (-pair[1],pair[0]))
             score = sum(v for _, v in contributions) + w['watchlist'] * 2
+            if w['files'] and all(f.get('completed') for f in w['files']):
+                score-=3
             reasons = [f'{k}（偏好 {v:+.1f}）' for k, v in contributions if v > 0][:3]
             w.update(score=score, reasons=reasons or ['探索尚未建立偏好的作品'])
             result.append(w)

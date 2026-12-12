@@ -5,6 +5,7 @@ import math
 from pathlib import Path
 import time
 import uuid
+from .file_index import enumerate_files
 from .core import VIDEO_EXTENSIONS, check_cancelled, in_move_staging, now
 
 
@@ -107,7 +108,7 @@ def watch_folders(library,progress=None,clock=time.time,cancelled=None):
         key = 'watch-state:'+hashlib.sha256((str(root)+config['kind']).encode()).hexdigest()
         previous = library.setting(key,{})
         state,ready,cache,signatures = {},[],{},{}
-        for path in root.rglob('*'):
+        for path in enumerate_files(library, root, cancelled, progress):
             check_cancelled(cancelled)
             if path.suffix.lower() not in VIDEO_EXTENSIONS or in_move_staging(path) or path.is_symlink() or not path.is_file() or not path.resolve().is_relative_to(root): continue
             try:
@@ -146,10 +147,27 @@ def watch_folders(library,progress=None,clock=time.time,cancelled=None):
 def audit_library(library,progress=None,cancelled=None):
     from . import nfo
     report = {'checked':0,'issues':[],'duplicates':[],'created':now()}
-    rows = [dict(row) for row in library.db.execute('SELECT f.*,w.thumbnail,w.title FROM files f JOIN works w ON w.id=f.work_id')]
+    from .ingestion import work_codes
+    rows = []
+    works = {}
+    for row in library.db.execute("""
+        SELECT f.*, w.thumbnail, w.title, w.kind, w.metadata AS work_metadata,
+               s.work_id IS NOT NULL AS sourced
+        FROM files f JOIN works w ON w.id=f.work_id
+        LEFT JOIN (SELECT DISTINCT work_id FROM sources) s ON s.work_id=f.work_id
+    """):
+        check_cancelled(cancelled)
+        file = dict(row)
+        metadata = file.pop('work_metadata')
+        rows.append(file)
+        if file['kind'] in ('movie', 'vr'):
+            key = file['work_id']
+            if key not in works:
+                works[key] = dict(kind=file['kind'], title=file['title'], metadata=json.loads(metadata), files=[])
+            works[key]['files'].append(file)
     roots = {}
     groups = {}
-    checked_nfo=set();checked_covers=set()
+    checked_nfo=set();checked_covers=set();online_parts=[];checked_meta=set()
     for index,file in enumerate(rows):
         check_cancelled(cancelled)
         root = Path(file['root']);path=Path(file['path'])
@@ -160,6 +178,17 @@ def audit_library(library,progress=None,cancelled=None):
         else: status=None
         if status: report['issues'].append({'kind':status,'file_id':file['id'],'path':str(path),'title':file['title']})
         else:
+            if file['kind'] in ('movie','vr'):
+                online_parts.append(file)
+                if file['work_id'] not in checked_meta:
+                    checked_meta.add(file['work_id'])
+                    work=works[file['work_id']]
+                    def issue(kind,reason):
+                        report['issues'].append(dict(kind=kind,file_id=file['id'],path=str(path),title=file['title'],reason=reason))
+                    if not file['sourced'] and not work['metadata'].get('nfo_fields'):
+                        issue('unmatched','未记录刮削来源或 NFO 资料')
+                    if not work_codes(work) and (file['kind']=='vr' or work['metadata'].get('actors')):
+                        issue('missing_code','按番号整理时需要补充编号')
             if file['work_id'] not in checked_covers and (not file['thumbnail'] or not Path(file['thumbnail']).is_file()):
                 report['issues'].append({'kind':'missing_cover','file_id':file['id'],'path':str(path),'title':file['title']})
             checked_covers.add(file['work_id'])
@@ -174,6 +203,10 @@ def audit_library(library,progress=None,cancelled=None):
         if file['digest'] and not file['digest'].startswith('fast-'): groups.setdefault(file['digest'],[]).append(file['id'])
         report['checked']+=1
         if progress: progress(index+1,len(rows),'媒体体检 · '+str(path))
+    from .movie_parts import missing_parts
+    for file,missing in missing_parts(online_parts):
+        report['issues'].append(dict(kind='missing_parts',file_id=file['id'],path=file['path'],
+                                     title=file['title'],reason='缺少分片 '+', '.join(map(str,missing))))
     report['duplicates']=[{'file_ids':ids,'basis':'full_sha256'} for ids in groups.values() if len(ids)>1]
     # Report only: never delete records or change a source video/NFO.
     library.set_setting('last_audit',report)

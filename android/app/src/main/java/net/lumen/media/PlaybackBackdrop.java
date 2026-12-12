@@ -60,7 +60,8 @@ final class PlaybackBackdrop extends View {
     void sample(View video, Handler handler) {
         if (Build.VERSION.SDK_INT < 31 || inFlight || !isAttachedToWindow() || !isShown() || !isHardwareAccelerated()) return;
         SurfaceView source = surface(video);
-        if (source==null || !source.getHolder().getSurface().isValid() || source.getWidth()<1 || source.getHeight()<1) return;
+        android.view.Surface surface=source==null?null:source.getHolder().getSurface();
+        if (surface==null || !surface.isValid() || source.getWidth()<1 || source.getHeight()<1) return;
 
         int[] panelAt = new int[2], sourceAt = new int[2];
         getLocationInWindow(panelAt);

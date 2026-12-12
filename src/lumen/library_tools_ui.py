@@ -50,7 +50,12 @@ class LibraryTools(QDialog):
         self.reload()
         if not embedded:
             health=QWidget();health_layout=QVBoxLayout(health);self.tabs.addTab(health,'文件与路径体检')
-            health_layout.addWidget(self._note('检查离线目录、失效路径、缺失海报、损坏 NFO 和已确认的重复指纹。这里只生成报告；修复资料请使用媒体管理中的资料补全。'))
+            health_layout.addWidget(self._note('检查离线目录、失效路径、缺失海报、资料来源、番号、分片连续性、损坏 NFO 和已确认的重复指纹。这里只生成报告；修复资料请使用媒体管理中的资料补全。'))
+            self.issue_filter=QComboBox()
+            for name,key in [('全部问题',''),('分片不连续','missing_parts'),('未识别番号','missing_code'),('缺少资料来源','unmatched'),('缺失海报','missing_cover'),('文件缺失','file_missing'),('目录离线','directory_offline'),('无效 NFO','invalid_nfo'),('越界路径','outside_root'),('重复视频','duplicates')]:
+                self.issue_filter.addItem(name,key)
+            health_layout.addWidget(self.issue_filter)
+            self.issue_filter.currentIndexChanged.connect(lambda _:self.render(self.last_report))
             self.report=QPlainTextEdit();self.report.setReadOnly(True);health_layout.addWidget(self.report)
             self.render(self.library.setting('last_audit',{}))
             scan=QPushButton('开始后台体检');scan.clicked.connect(lambda:window.run_job('媒体库体检',lambda lib,p:audit_library(lib,p,p.cancelled),self.render));health_layout.addWidget(scan)
@@ -173,9 +178,14 @@ class LibraryTools(QDialog):
         self.window.run_job('刷新媒体目录',lambda lib,p:scan_directories(lib,configs,p,p.cancelled),ready)
 
     def render(self,value):
+        self.last_report=value
+        key=self.issue_filter.currentData()
+        if key:
+            value={**value,'issues':[i for i in value.get('issues',[]) if i['kind']==key],
+                   'duplicates':value.get('duplicates',[]) if key=='duplicates' else []}
         if self.isVisible() or hasattr(self,'report'):
-            labels={'directory_offline':'目录离线','file_missing':'文件缺失','outside_root':'路径超出根目录','missing_cover':'缺失海报','invalid_nfo':'NFO 损坏'}
-            lines=[f"已检查 {value.get('checked',0)} 个文件，发现 {len(value.get('issues',[]))} 个问题"]
+            labels={'directory_offline':'目录离线','file_missing':'文件缺失','outside_root':'路径超出根目录','missing_cover':'缺失海报','invalid_nfo':'NFO 损坏','missing_code':'未识别番号','missing_parts':'分片不连续','unmatched':'缺少资料来源'}
+            lines=[f"已检查 {value.get('checked',0)} 个文件，发现 {len(value.get('issues',[]))} 个问题，{len(value.get('duplicates',[]))} 组重复视频"]
             lines.extend(f"{labels.get(row['kind'],row['kind'])} · {row.get('title','')}\n{row['path']}\n{row.get('reason','')}" for row in value.get('issues',[]))
             lines.extend('相同 SHA-256 文件：'+str(row['file_ids']) for row in value.get('duplicates',[]))
             self.report.setPlainText('\n\n'.join(lines))

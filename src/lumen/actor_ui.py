@@ -66,7 +66,7 @@ def show_actor_scraper(window,name=''):
                 window.status.setText(f"演员头像：更新 {result['updated']} 部 · 跳过 {result['skipped']} 部")
                 if window.detail_page is not None:window.reload_details(window.detail_page.work_id)
                 if window.actor_photo_dialog is dialog:dialog.close()
-            window.run_job('保存演员头像',lambda library,progress:Plugins(library).merge_actor(plugin_id,candidate,name,replace=overwrite),saved)
+            window.run_job('保存演员头像',lambda library,progress:Plugins(library).merge_actor(plugin_id,candidate,name,replace=overwrite),saved,resource='network')
         status.setText('正在后台搜索，可继续使用主界面。')
-        window.run_job('搜索演员头像',lambda library,progress:Plugins(library).run(plugin_id,'actors',query=name),complete)
+        window.run_job('搜索演员头像',lambda library,progress:Plugins(library).run(plugin_id,'actors',query=name),complete,resource='network')
     search.clicked.connect(search_actor);reload_sources();dialog.show();return dialog

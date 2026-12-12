@@ -144,3 +144,138 @@ def test_running_automatic_job_releases_capacity_for_manual_job(qapp,tmp_path):
         qt_until(qapp,resumed.is_set);qt_until(qapp,lambda:not window.jobs)
     finally:
         boundary.set();window.stop_jobs();window.close();qt_until(qapp,lambda:not window.jobs and not window.isVisible())
+
+
+def test_disk_queue_does_not_reserve_network_capacity(qapp,tmp_path):
+    from lumen.ui import MainWindow
+    from test_pc_stability import until as qt_until
+    window=MainWindow(tmp_path/'lanes')
+    window.task_budget.set_limit(2)
+    gate=threading.Event()
+    entered,second,other=(threading.Event() for _ in range(3))
+    def first(lib,progress):
+        entered.set()
+        gate.wait(5)
+    try:
+        window.pause_jobs(True)
+        window.run_job('disk1',first)
+        window.run_job('disk2',lambda lib,p:second.set())
+        window.run_job('network',lambda lib,p:other.set(),resource='network')
+        window.pause_jobs(False)
+        qt_until(qapp,lambda:entered.is_set() and other.is_set(),seconds=3)
+        assert not second.is_set()
+        assert [row[0] for row in window.job_queue]==['disk2']
+        gate.set()
+        qt_until(qapp,lambda:second.is_set() and not window.jobs)
+    finally:
+        gate.set()
+        window.stop_jobs()
+        qt_until(qapp,lambda:not window.jobs)
+        window.close()
+
+
+def test_failed_release_is_retried_without_releasing_live_worker():
+    from lumen.desktop_client import RuntimeTaskBudget
+    class Client:
+        status={}
+        def __init__(self):
+            self.held=set()
+            self.fail=True
+        def command(self,action,op,identifier,**options):
+            if op=='acquire':
+                self.held.add(identifier)
+                return {'acquired':True}
+            if self.fail:
+                self.fail=False
+                raise OSError('lost connection')
+            self.held.remove(identifier)
+    client=Client()
+    budget=RuntimeTaskBudget(client)
+    budget.acquire()
+    budget.release()
+    budget.acquire()
+    assert len(client.held)==2
+    budget.retry_releases()
+    assert client.held=={budget._leases[threading.get_ident()][0]}
+    budget.release()
+    assert not client.held
+
+
+def test_waiting_task_shows_queued_and_runs_after_release(qapp,tmp_path):
+    from lumen.ui import MainWindow
+    from lumen.management_widgets import ManagementTable
+    from test_pc_stability import until as qt_until
+    window=MainWindow(tmp_path/'waiting')
+    window.task_budget.acquire(resource='disk')
+    ran=threading.Event()
+    try:
+        window.run_job('waiter',lambda lib,p:ran.set(),_identifier='waiter')
+        def state():
+            return window.library.db.execute("SELECT status FROM tasks WHERE id='waiter'").fetchone()
+        qt_until(qapp,lambda:state() is not None)
+        assert state()[0]=='queued'
+        window.show_tasks()
+        table=window.tasks_dialog.findChild(ManagementTable)
+        qt_until(qapp,lambda:table.rowCount()>0)
+        row=next(i for i in range(table.rowCount()) if table.item(i,0).text()=='waiter')
+        assert '排队' in table.item(row,1).text()
+        assert '等待后台处理名额' in table.item(row,3).text()
+        assert not ran.is_set()
+        window.tasks_dialog.reject()
+        window.task_budget.release()
+        qt_until(qapp,lambda:ran.is_set() and not window.jobs and state()[0]=='done')
+    finally:
+        window.task_budget.release()
+        window.stop_jobs()
+        qt_until(qapp,lambda:not window.jobs and not window._auxiliary_jobs)
+        window.close()
+
+
+def test_interactive_lane_ignores_full_and_paused_background_queue(qapp,tmp_path):
+    from lumen.ui import MainWindow
+    from test_pc_stability import until as qt_until
+    window=MainWindow(tmp_path/'interactive')
+    for timer in (window.resource_scheduler,window.scheduler,window.media_scheduler,window.watch_scheduler):timer.stop()
+    gate=threading.Event();entered=threading.Event();order=[]
+    def slow(lib,p):
+        entered.set()
+        assert gate.wait(6)
+    try:
+        window.task_budget.set_limit(1)
+        window.run_job('扫描',slow)
+        qt_until(qapp,entered.is_set)
+        window.run_job('整理',lambda lib,p:order.append('整理'))
+        window.pause_jobs(True)
+        for value in ['封面一','封面二']:
+            window.run_job(value,lambda lib,p,v=value:order.append(v),resource='interactive')
+        qt_until(qapp,lambda:len(order)==2)
+        assert order==['封面一','封面二']
+    finally:
+        gate.set();window.pause_jobs(False)
+        qt_until(qapp,lambda:not window.jobs and not window.job_queue)
+        window.close()
+    assert order[-1]=='整理'
+
+
+def test_individual_pause_yields_to_next_job(qapp,tmp_path):
+    from lumen.ui import MainWindow
+    from test_pc_stability import until as wait
+    window=MainWindow(tmp_path/'pause-one')
+    entered=threading.Event();resume=threading.Event();other=threading.Event()
+    def worker(lib,p):
+        entered.set()
+        while not resume.is_set() and not p.cancelled():time.sleep(.01)
+    try:
+        window.run_job('工作一',worker)
+        wait(qapp,entered.is_set)
+        job=window.jobs[0]
+        job.individual_pause.set()
+        wait(qapp,lambda:job.parked)
+        window.run_job('工作二',lambda lib,p:other.set())
+        wait(qapp,other.is_set)
+        job.individual_pause.clear()
+        wait(qapp,lambda:not job.parked)
+    finally:
+        resume.set();window.stop_jobs()
+        wait(qapp,lambda:not window.jobs)
+        window.close()

@@ -196,15 +196,22 @@ def show_collection_organizer(window, kind, ids, scope):
     from PySide6.QtWidgets import QPlainTextEdit
     from .actress_organizer import execute_collection, plan_collection
 
-    dialog = MovePreview(window)
+    from .background import run_background
+    from .core import Library
+    previous = getattr(window, '_collection_preview', None)
+    if previous is not None:
+        previous.raise_()
+        previous.activateWindow()
+        return previous
+    dialog = window._collection_preview = MovePreview(window)
     dialog.setWindowTitle('整理文件 · 女演员 / 番号')
     dialog.resize(980, 620)
     layout = QVBoxLayout(dialog)
     hint = QLabel(f'当前列表共 {len(ids)} 部本地影片。按根目录 / 第一位女演员 / 影片番号整理，每部电影一个文件夹，季与集中的视频直接放入其中。同名时添加季集编号。'
-                  '匹配的字幕等随片整理，复制校验成功后移除原文件。')
+                  '预览仅列出数据库中的视频。确认后检查磁盘冲突、字幕及配套文件，校验成功后再移除原文件。')
     hint.setWordWrap(True)
     layout.addWidget(hint)
-    status = QLabel('正在校验源文件和目标路径，尚未移动文件…')
+    status = QLabel('正在从数据库生成视频路径，确认后再检查磁盘和配套文件…')
     layout.addWidget(status)
     dialog.add_preview(layout)
     issues = QPlainTextEdit()
@@ -222,8 +229,26 @@ def show_collection_organizer(window, kind, ids, scope):
     dialog.page = 0
     dialog.render()
 
-    def prepare(lib, progress):
-        return plan_collection(lib, kind, ids, scope, getattr(progress, 'cancelled', None), progress)
+    directory = window.library.directory
+
+    def prepare(job):
+        lib = Library(directory, initialize=False, timeout=2)
+        try:
+            def report(index, total, title):
+                if index % 10 == 0:
+                    job.progress.emit(index+1, total)
+            return plan_collection(lib, kind, ids, scope, job.isInterruptionRequested, report,
+                                   preview_only=True)
+        finally:
+            lib.close()
+
+    def update(index, total):
+        if not dialog.closed:
+            status.setText(f'正在检查路径 {index} / {total}，确认后才会完整校验并移动文件。')
+
+    def failed(message):
+        if not dialog.closed:
+            status.setText('预览失败，请关闭后重试。' + message)
 
     def ready(result):
         if dialog.closed or not dialog.isVisible():
@@ -240,12 +265,19 @@ def show_collection_organizer(window, kind, ids, scope):
         plan = dialog.plan
         if plan:
             window.run_job('按女演员和番号整理文件',
-                           lambda lib, p: execute_collection(lib, plan, cancelled=getattr(p, 'cancelled', None)))
+                           lambda lib, p: execute_collection(lib, plan, cancelled=getattr(p, 'cancelled', None), progress=p))
 
     dialog.accepted.connect(apply)
     dialog.closed = False
-    dialog.finished.connect(lambda _: setattr(dialog, "closed", True))
+    def close_preview(_):
+        dialog.closed = True
+        window._collection_preview = None
+        if worker in window._auxiliary_jobs:
+            worker.requestInterruption()
+
+    dialog.finished.connect(close_preview)
     dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
     dialog.open()
-    window.run_job('预览女演员和番号目录', prepare, ready)
+    worker = run_background(window, prepare, ready, failed)
+    worker.progress.connect(update)
     return dialog

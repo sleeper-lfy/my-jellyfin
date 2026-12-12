@@ -19,7 +19,7 @@ final class ControllerChords {
         final KeyEvent down;
         final Repeat repeat;
         final boolean captured;
-        boolean used, soloTimeline;
+        boolean used, soloTimeline, triggerPrefix;
         Press(KeyEvent down,Repeat repeat,boolean captured){this.down=down;this.repeat=repeat;this.captured=captured;}
     }
 
@@ -71,9 +71,23 @@ final class ControllerChords {
     }
 
     boolean direction(Key key,boolean down,boolean vr){
-        if(!down)return release(key)!=null;
+        if(!down){
+            Press press=release(key);
+            if(press!=null&&press.triggerPrefix&&!press.used){
+                ControllerBindings.Action single=bindings.resolve(key.descriptor,key.code,vr);
+                if(single!=null)dispatch.accept(single);
+            }
+            return press!=null;
+        }
         if(vr)noteInput(key);
-        return pressed.containsKey(key)||matchSecond(key,vr);
+        if(pressed.containsKey(key)||matchSecond(key,vr))return true;
+        if(ControllerBindings.trigger(key.code)&&bindings.isChordPrefix(key.descriptor,key.code,vr)){
+            Press press=new Press(null,null,false);
+            press.triggerPrefix=true;
+            pressed.put(key,press);
+            return true;
+        }
+        return false;
     }
 
     private boolean noteInput(Key key){
@@ -105,8 +119,11 @@ final class ControllerChords {
         // If several modifiers are held, the most recently pressed matching one wins.
         for(Map.Entry<Key,Press> entry:pressed.entrySet()){
             Key candidate=entry.getKey();
-            if(entry.getValue().down!=null&&candidate.sameDevice(key)){
-                ControllerBindings.Action match=bindings.resolveChord(key.descriptor,new ControllerBindings.Chord(candidate.code,key.code),vr);
+            if(entry.getValue().down!=null||entry.getValue().triggerPrefix){
+                ControllerBindings.Chord chord=new ControllerBindings.Chord(candidate.code,key.code);
+                ControllerBindings.Action match=candidate.sameDevice(key)
+                    ?bindings.resolveChord(key.descriptor,chord,vr)
+                    :bindings.pairedChord(ControllerBindings.pairScope(candidate.descriptor,key.descriptor),chord,vr);
                 if(match!=null){first=candidate;action=match;}
             }
         }

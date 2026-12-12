@@ -129,7 +129,7 @@ class DiscoveryPanel(QFrame):
             index=self._window.source_filter.findData(plugin_id)
             if index>=0:self._window.source_filter.setCurrentIndex(index)
             self.show_notice('已更新并启用站点来源，可按上方名称或标签搜索。')
-        self._window.run_job('安装或更新站点来源',update,complete)
+        self._window.run_job('安装或更新站点来源',update,complete,resource='network')
 
     def source_changed(self):
         self.update_capabilities()
@@ -202,4 +202,4 @@ class DiscoveryPanel(QFrame):
                     else:details.append(str(error))
                 message+=' · 部分来源失败：'+'；'.join(details)
             self.show_notice(message);window.refresh();window.status.setText(message)
-        window.run_job('搜索影片站点',search,complete)
+        window.run_job('搜索影片站点',search,complete,resource='network')

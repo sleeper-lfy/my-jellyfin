@@ -99,7 +99,7 @@ def test_refresh_reuses_cards_selection_and_home_widgets(qapp,window):
     assert window.home_page.verticalScrollBar().value()==position and len(window.findChildren(QListWidget))==widgets
 
 
-def test_import_form_reopens_and_queues_repeated_imports(qapp,window,video_factory):
+def test_import_form_reopens_and_coalesces_identical_pending_imports(qapp,window,video_factory):
     source=video_factory('Repeated import.mp4');source.with_suffix('.nfo').write_text('<movie><title>First title</title></movie>',encoding='utf-8')
     release=threading.Event();started=threading.Event()
     def busy(lib,p):
@@ -112,7 +112,8 @@ def test_import_form_reopens_and_queues_repeated_imports(qapp,window,video_facto
         window.import_path(source.parent);form=window.import_form
         window.import_dialog();assert window.import_form is form and form.isVisible()
         form.submit();assert len(window.job_queue)==1
-        window.import_path(source.parent);assert window.import_form is form;form.submit();assert len(window.job_queue)==2
+        window.import_path(source.parent);assert window.import_form is form;form.submit();assert len(window.job_queue)==1
+        assert '相同任务' in window.status.text()
         # Opening the reusable form and its Qt directory chooser is asynchronous.
         window.import_dialog();form.choose();assert form.browser.testOption(QFileDialog.Option.DontUseNativeDialog)==(sys.platform!='win32')
         fired=[];QTimer.singleShot(20,lambda:fired.append(True));spin(qapp,.06);assert fired

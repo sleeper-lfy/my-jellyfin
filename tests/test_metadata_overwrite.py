@@ -235,7 +235,7 @@ def test_force_panel_lists_complete_films_and_requires_scope_confirmation(librar
     class Progress:
         def __call__(self,*args):pass
         def cancelled(self):return False
-    def run_job(title,job,callback):
+    def run_job(title,job,callback, *, resource='disk'):
         calls.append((title,job))
         if title=='检查缺失影片资料':callback(job(library,Progress()))
     host.run_job=run_job

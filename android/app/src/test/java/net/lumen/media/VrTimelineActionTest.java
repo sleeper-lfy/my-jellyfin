@@ -81,6 +81,19 @@ public class VrTimelineActionTest {
                     assertFalse(frame(video).visible());
 
                     decoder.duration=120_000;
+                    var prefs=activity.getSharedPreferences("vr_remote",0);
+                    prefs.edit().putInt("mode",2).putInt("button0",KeyEvent.KEYCODE_BUTTON_A)
+                        .putInt("button1",KeyEvent.KEYCODE_BUTTON_B).apply();
+                    press(activity,KeyEvent.KEYCODE_BUTTON_B);
+                    org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(300));
+                    assertTrue(frame(video).visible());
+                    assertTrue(frame(video).bookmark().contains("选择进度"));
+                    press(activity,KeyEvent.KEYCODE_BUTTON_A);
+                    assertTrue(frame(video).visible());
+                    assertNull(frame(video).bookmark());
+                    press(activity,KeyEvent.KEYCODE_BUTTON_A);
+                    assertFalse(frame(video).visible());
+                    prefs.edit().clear().apply();
                     pressSelect(activity);
                     assertTrue(frame(video).visible());
                     assertEquals(-1f,frame(video).fraction(),0);

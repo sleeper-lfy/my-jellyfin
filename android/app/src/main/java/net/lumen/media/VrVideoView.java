@@ -129,6 +129,12 @@ public final class VrVideoView extends GLSurfaceView implements GLSurfaceView.Re
         else if(cinemaGaze.visible())updateCinemaFrame();
     }
     boolean timelineVisible(){return cinemaGaze.visible();}
+    float headYaw(){return VrProjection.wrap(yaw+sensorYaw);}
+    void quickPanel(String label,float anchor,float pitchAnchor){
+        cinemaFrame=new VrCinemaOverlay.Frame(false,true,0,-1,0,1,anchor,pitchAnchor,label);
+        requestRender();
+    }
+    float headPitch(){return VrProjection.clampPitch(pitch+sensorPitch);}
     void bookmarkPanel(String label){
         resetCinemaGaze();
         if(label==null)return;

@@ -140,7 +140,7 @@ class LeaseManager:
         self.lock = threading.Lock()
 
     def acquire(self, identifier, resource, background):
-        if not isinstance(identifier, str) or not 1 <= len(identifier) <= 80 or resource not in (None, 'disk', 'cpu', 'network'):
+        if not isinstance(identifier, str) or not 1 <= len(identifier) <= 80 or resource not in (None, 'disk', 'cpu', 'network', 'download'):
             raise ValueError('无效任务名额')
         with self.lock:
             item = self.items.get(identifier)
@@ -306,6 +306,14 @@ class DesktopRuntime:
             if fields.get('op') == 'release':
                 return self.leases.release(fields.get('identifier'))
             raise ValueError('无效任务名额操作')
+        if action == 'prepare_delete':
+            ids, active = fields.get('ids'), fields.get('active')
+            if not isinstance(ids, list) or any(type(key) is not int for key in ids) or type(active) is not bool:
+                raise ValueError('无效的文件选择')
+            server = self.service.server
+            if server:
+                server.prepare_delete(ids, active)
+            return {'result': True}
         if action == 'downloads':
             downloads = self.service.server.downloads if self.service.server else None
             if not downloads: return {'result': False}

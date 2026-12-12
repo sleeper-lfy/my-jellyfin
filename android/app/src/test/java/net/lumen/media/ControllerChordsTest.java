@@ -201,10 +201,14 @@ public class ControllerChordsTest {
     }
 
     private static MotionEvent motion(int device,int axis,float value){
+        return motion(device,axis,value,0);
+    }
+    private static MotionEvent motion(int device,int axis,float value,float trigger){
         MotionEvent.PointerProperties pointer=new MotionEvent.PointerProperties();
         pointer.id=0;
         MotionEvent.PointerCoords coordinates=new MotionEvent.PointerCoords();
         coordinates.setAxisValue(axis,value);
+        coordinates.setAxisValue(MotionEvent.AXIS_LTRIGGER,trigger);
         long now=SystemClock.uptimeMillis();
         return MotionEvent.obtain(now,now,MotionEvent.ACTION_MOVE,1,
             new MotionEvent.PointerProperties[]{pointer},new MotionEvent.PointerCoords[]{coordinates},
@@ -299,5 +303,65 @@ public class ControllerChordsTest {
 
     private static Object field(Object target,String name)throws Exception{
         Field field=target.getClass().getDeclaredField(name);field.setAccessible(true);return field.get(target);
+    }
+
+    @Test public void triggerAndAlternateRightStickLearnAndRelease()throws Exception{
+        try(ActivityController<Activity> lifecycle=Robolectric.buildActivity(Activity.class).setup()){
+            Activity activity=lifecycle.get();Host host=new Host();
+            var prefs=activity.getSharedPreferences("controller_bindings",0);
+            prefs.edit().clear().apply();
+            PlayerController controller=new PlayerController(activity,host);
+            try{
+                controller.active(true);
+                Method capture=PlayerController.class.getDeclaredMethod("capture",ControllerBindings.Action.class,boolean.class);
+                capture.setAccessible(true);capture.invoke(controller,PAN_DOWN,true);
+                AlertDialog dialog=ShadowAlertDialog.getLatestAlertDialog();
+                dialog.dispatchGenericMotionEvent(motion(REMOTE,MotionEvent.AXIS_RX,0,1));
+                dialog.dispatchGenericMotionEvent(motion(REMOTE,MotionEvent.AXIS_RX,1,1));
+                assertEquals("PAN_DOWN",prefs.getString(":-5+-8",null));
+            }finally{controller.release();}
+            controller=new PlayerController(activity,host);
+            try{
+                controller.active(true);
+                controller.motion(motion(REMOTE,MotionEvent.AXIS_RX,0,1));
+                controller.motion(motion(REMOTE,MotionEvent.AXIS_RX,1,1));
+                controller.motion(motion(REMOTE,MotionEvent.AXIS_RX,1,0));
+                waitMs(700);
+                controller.motion(motion(REMOTE,MotionEvent.AXIS_RX,0,0));
+                assertEquals(List.of(PAN_DOWN),host.actions);
+            }finally{controller.release();prefs.edit().clear().apply();}
+        }
+    }
+
+    @Test public void splitHidOnlyMatchesExplicitlyLearnedEndpoints()throws Exception{
+        try(ActivityController<Activity> lifecycle=Robolectric.buildActivity(Activity.class).setup()){
+            Activity activity=lifecycle.get();Host host=new Host();
+            var prefs=activity.getSharedPreferences("controller_bindings",0);
+            prefs.edit().clear().apply();
+            var first=new ControllerChords.Key(1,"buttons",KeyEvent.KEYCODE_BUTTON_X);
+            var second=new ControllerChords.Key(2,"stick",ControllerBindings.STICK_LEFT);
+            PlayerController controller=new PlayerController(activity,host);
+            try{
+                controller.active(true);
+                Method capture=PlayerController.class.getDeclaredMethod("capture",ControllerBindings.Action.class,boolean.class);
+                capture.setAccessible(true);capture.invoke(controller,PAN_RIGHT,true);
+                Method begin=PlayerController.class.getDeclaredMethod("beginChord",ControllerChords.Key.class);
+                Method end=PlayerController.class.getDeclaredMethod("captureSecond",ControllerChords.Key.class);
+                begin.setAccessible(true);end.setAccessible(true);
+                begin.invoke(controller,first);end.invoke(controller,second);
+            }finally{controller.release();}
+            controller=new PlayerController(activity,host);
+            try{
+                controller.active(true);
+                Field field=PlayerController.class.getDeclaredField("chords");field.setAccessible(true);
+                ControllerChords chords=(ControllerChords)field.get(controller);
+                assertTrue(chords.key(first,down(first.code()),true,e->fail()));
+                assertFalse(chords.direction(new ControllerChords.Key(3,"other",second.code()),true,true));
+                assertTrue(chords.direction(second,true,true));
+                chords.key(first,up(first.code()),true,e->fail());
+                waitMs(600);
+                assertEquals(List.of(PAN_RIGHT),host.actions);
+            }finally{controller.release();prefs.edit().clear().apply();}
+        }
     }
 }

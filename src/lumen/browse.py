@@ -25,7 +25,7 @@ def load_view(library,request,cancelled=None):
         return {'items':library.actresses(request['actor_min'],request['actor_sort'],request['filters'].get('media_library_id'))}
     if section=='recommend':
         selected={item['id']:item for item in library.query(request['filters'])}
-        return {'items':[selected[item['id']] for item in library.recommendations() if item['id'] in selected]}
+        return {'items':[{**selected[item['id']],'reasons':item.get('reasons',[])} for item in library.recommendations() if item['id'] in selected]}
     if section=='discover':
         from .discovery_catalog import query_discovery,discovery_facets
         filters={**request['filters'],**({'watchlist':True} if tab==2 else {})}

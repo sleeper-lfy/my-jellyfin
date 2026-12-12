@@ -101,7 +101,13 @@ def run(job, directory, cancel_file=None, result_file=None):
     """Return 0 for success, 2 for cooperative cancellation, 1 for failure."""
     stopped = threading.Event()
     marker = Path(cancel_file) if cancel_file else None
+    next_signal=0
     def cancelled():
+        nonlocal next_signal
+        if marker and time.monotonic()>=next_signal:
+            next_signal=time.monotonic()+5
+            try:marker.with_suffix('.heartbeat').touch()
+            except OSError:pass
         return stopped.is_set() or marker is not None and marker.exists()
     previous_handlers = {}
     if threading.current_thread() is threading.main_thread():

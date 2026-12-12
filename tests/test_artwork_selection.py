@@ -135,8 +135,11 @@ def test_explicit_recapture_is_manual_thumbnail_until_reset(qapp,tmp_path,monkey
         window.open_details(identifier,fetch=False)
         monkeypatch.setattr(QInputDialog,'getDouble',lambda *args:(12.0,True))
         monkeypatch.setattr('lumen.ui.thumbnail',lambda source,target,*args: image.save(str(target)))
-        monkeypatch.setattr(window,'run_job',lambda title,job,*args:job(window.library,None))
+        from test_pc_stability import until
+        window.pause_jobs(True)
         window.detail_page.recapture()
+        until(qapp,lambda:not window.jobs and not window.job_queue)
+        window.pause_jobs(False)
         frame=window.library.setting(f'artwork_{identifier}')['thumbnail']
         work=window.library.work(identifier)
         assert window.card_data(work,True)['_cover']==frame

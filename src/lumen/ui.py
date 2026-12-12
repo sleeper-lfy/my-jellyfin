@@ -101,6 +101,7 @@ def update_poster_items(cards,records,preserve=True):
 
 
 class Job(QThread):
+    admitted = Signal()
     done = Signal(object)
     failed = Signal(str)
     progress = Signal(object, object, str)
@@ -112,8 +113,20 @@ class Job(QThread):
         self.budget=None
         self.background=False;self.resource='disk'
         self.ui_progress = None
+        self.waiting_for_slot = True
+        self.individual_pause = threading.Event()
+        self.parked = False
+        self.heartbeat = time.monotonic()
 
     def cancelled(self):
+        self.heartbeat=time.monotonic()
+        if self.budget and self.individual_pause.is_set():
+            self.budget.release()
+            self.parked=True
+            while self.individual_pause.is_set() and not self.isInterruptionRequested():time.sleep(.1)
+            self.budget.acquire(self.isInterruptionRequested,resource=self.resource,background=self.background)
+            self.parked=False
+            self.heartbeat=time.monotonic()
         if self.budget:self.budget.checkpoint(self.isInterruptionRequested)
         while self.paused.is_set() and not self.isInterruptionRequested():time.sleep(.1)
         return self.isInterruptionRequested()
@@ -123,8 +136,9 @@ class Job(QThread):
         acquired=False
         try:
             if self.budget:
-                self.progress.emit(0,0,'等待后台处理名额')
                 self.budget.acquire(self.isInterruptionRequested,resource=self.resource,background=self.background);acquired=True
+            self.waiting_for_slot = False
+            self.admitted.emit()
             library=Library(self.directory)
             library.parent_task_id=getattr(self,'task_identifier',None)
             latest = emitted = None
@@ -157,8 +171,10 @@ class Job(QThread):
             self.failed.emit(str(exc))
             __import__('logging').exception('Background job failed')
         finally:
-            if library:library.close()
-            if acquired:self.budget.release()
+            try:
+                if library:library.close()
+            finally:
+                if acquired:self.budget.release()
 
 
 def poster_regions(rect, caption_height=theme_tokens.CARD_CAPTION_HEIGHT):
@@ -319,6 +335,14 @@ class StillGallery(QListWidget):
 
 class CatalogPosters(PosterList):
     downloadRequested = Signal(int, bool)
+    batchRequested = Signal()
+
+    def mousePressEvent(self, event):
+        if (event.button() == Qt.MouseButton.LeftButton and not self.property('batchMode')
+                and event.modifiers() & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier)
+                and self.itemAt(event.position().toPoint())):
+            self.batchRequested.emit()
+        super().mousePressEvent(event)
 
     def download_regions(self, rect):
         image, _ = self.card_regions(rect)
@@ -1182,6 +1206,10 @@ class Details(QWidget):
         video_header.setSpacing(theme_tokens.SPACE_12)
         video_header.addWidget(self.files_heading)
         video_section.addLayout(video_header)
+        if w['kind'] in {'movie','vr'}:
+            from .movie_parts import summaries
+            for number,summary in enumerate(summaries(w,self.video_file_sizes),1):
+                video_section.addWidget(label(f'分片组 {number}  ·  {summary}','subtitle'))
         if self.is_series:
             self.season_filter = QComboBox()
             self.season_filter.setAccessibleName('选择季度')
@@ -1229,6 +1257,7 @@ class Details(QWidget):
             season, episode = file['season'], file['episode']
             number = f'S{season:02} E{episode:02}' if season is not None and episode is not None else '待补充季集'
             title = f'{number}  ·  {title}'
+        if file.get('part_number'):title=f"第 {file['part_number']} 段  ·  "+title
         duration, position = file['duration'], file['position']
         facts = [f'{duration / 60:.1f} 分钟' if duration > 0 else '时长待补充']
         size = self.video_file_sizes.get(file['id'])
@@ -1369,7 +1398,7 @@ class Details(QWidget):
             source,role,anchor=dialog.sources.currentData(),dialog.role.currentData(),dialog.anchor.currentData()
             def saved(_):
                 window.reload_details(work_id)
-            window.run_job('保存海报 / 缩略图',lambda lib,progress:save_artwork(lib,work_id,source,role,anchor),saved)
+            window.run_job('保存海报 / 缩略图',lambda lib,progress:save_artwork(lib,work_id,source,role,anchor),saved,resource="interactive")
         dialog.deleteLater()
 
     def reset_artwork(self):
@@ -1499,12 +1528,12 @@ class Details(QWidget):
                 if self.window.detail_page is not None and self.window.detail_page.work_id==work_id:
                     self.window.detail_page.set_gallery_status(message)
                 self.window.status.setText('磁力下载任务已交给外部工具')
-            self.window.run_job('启动磁力下载器',lambda lib,p:launch_magnet(lib,work_id,index,expected_url=entry['url'],**target),launched)
+            self.window.run_job('启动磁力下载器',lambda lib,p:launch_magnet(lib,work_id,index,expected_url=entry['url'],**target),launched,resource='download')
         else:
             def complete(result):
                 self.window.reload_details(work_id)
                 self.window.status.setText('下载完成并已关联影视资料：'+result['path'])
-            self.window.run_job('直接下载并入库',lambda lib,p:download_to_library(lib,work_id,index,p,p.cancelled,expected_url=entry['url'],**target),complete)
+            self.window.run_job('直接下载并入库',lambda lib,p:download_to_library(lib,work_id,index,p,p.cancelled,expected_url=entry['url'],**target),complete,resource='download')
 
     def accept(self):
         if self.window.detail_page is self:
@@ -1786,7 +1815,7 @@ class Details(QWidget):
                                                 QMessageBox.StandardButton.Cancel) != QMessageBox.StandardButton.Yes:
                             return
                         self.window.run_job('按本地分类更新资料',
-                            lambda lib,p:save_match(lib,p,'detail',candidate,force=force,snapshot=result['snapshot'],confirmed_kind=True),saved)
+                            lambda lib,p:save_match(lib,p,'detail',candidate,force=force,snapshot=result['snapshot'],confirmed_kind=True),saved,resource='network')
                         return
                     if isinstance(result,dict) and result.get('conflict'):
                         from .matching import MatchConflictDialog
@@ -1799,14 +1828,14 @@ class Details(QWidget):
                             from .merge_ui import preview_and_merge
                             preview_and_merge(self,[work['id'] for work in conflict['related']]);return
                         self.window.run_job('按选择更新刮削资料',
-                            lambda lib,progress:save_match(lib,progress,'detail',result['candidate'],force=force,resolution=choice,snapshot=result['snapshot']),saved)
+                            lambda lib,progress:save_match(lib,progress,'detail',result['candidate'],force=force,resolution=choice,snapshot=result['snapshot']),saved,resource='network')
                         return
                     self.window.reload_details(work_id)
                     if isinstance(result,dict) and result.get('errors'):
                         QMessageBox.information(self.window,'部分图片未完成','影片资料已更新；以下图片可在资料修复中重试：\n'+'\n'.join(result['errors']))
                 self.window.run_job('保存刮削资料与图片',
                     lambda lib,progress:save_match(lib,progress,operation,candidate,force=force),
-                    saved)
+                    saved,resource="network")
         parameters = {'url': text} if operation == 'detail' else {'query': text}
         if plugin['id'] == tmdb.ID:
             parameters['kind'] = self.work['kind']
@@ -1822,7 +1851,8 @@ class Details(QWidget):
             message='所选来源未返回匹配结果。' if not results else None
             record(lib,'pending',message)
             return {'results':results,'message':message}
-        self.window.run_job('搜索刮削来源',search,complete)
+        search.dedupe=('scrape',payload['work_id'],plugin['id'],operation,text,rule_scope)
+        self.window.run_job('搜索刮削来源',search,complete,resource='network')
 
 
     def organize(self):
@@ -1861,6 +1891,7 @@ class Details(QWidget):
                 dialog.setText(summary);dialog.setStandardButtons(QMessageBox.StandardButton.Ok)
                 dialog.exec()
             dialog.deleteLater()
+        scan.dedupe=('refresh',self.work_id,self.window.media_library_id)
         self.window.run_job('扫描本地文件变化',scan,ready)
 
     def episode_menu(self, position):
@@ -1958,7 +1989,9 @@ class Details(QWidget):
                     selected['thumbnail']=str(target)
                     lib.db.execute('INSERT OR REPLACE INTO settings(key,value) VALUES (?,?)',
                                    (f'artwork_{self.work_id}',json.dumps(selected,ensure_ascii=False)))
-            self.window.run_job('重新截取封面', generate)
+                return str(target)
+            from .images import image_cache
+            self.window.run_job('重新截取封面',generate,image_cache().invalidate_path,resource='interactive')
             self.accept()
 
 
@@ -1970,6 +2003,7 @@ class MainWindow(QMainWindow):
     def __init__(self, directory=None, desktop_client=None):
         super().__init__()
         self.desktop_client=desktop_client
+        self.deleting_files=frozenset()
         self.library = Library(directory,timeout=.15)
         from .task_journal import TaskJournal,TaskBudget
         self.task_journal=TaskJournal(self.library.directory)
@@ -2178,6 +2212,7 @@ class MainWindow(QMainWindow):
         from .discovery_download_ui import DiscoveryDownloads
         self.discovery_downloads = DiscoveryDownloads(self)
         self.cards = CatalogPosters(self.play_work)
+        self.cards.batchRequested.connect(lambda: self.batch_select.setChecked(True) if self.batch_select.isVisible() else None)
         self.cards.downloadRequested.connect(self.discovery_downloads.start)
         self.cards.favoriteRequested.connect(self.toggle_favorite)
         self.cards.actorPortraitDropped.connect(self.replace_actor_portrait)
@@ -2352,10 +2387,13 @@ class MainWindow(QMainWindow):
         self.task_budget.set_paused(paused)
         if self.lan_server:self.lan_server.downloads.pause(paused)
         for job in self.jobs:
+            if job.resource == 'interactive':continue
             job.paused.set() if paused else job.paused.clear()
             identifier=getattr(job,'task_identifier',None)
             row=self.library.db.execute('SELECT payload FROM tasks WHERE id=?',(identifier,)).fetchone() if identifier else None
-            if row:self.task_journal.record(identifier,'background','paused' if paused else 'running',json.loads(row['payload']))
+            if row:
+                state = 'paused' if paused else 'queued' if job.waiting_for_slot else 'running'
+                self.task_journal.record(identifier,'background',state,json.loads(row['payload']))
         if not paused:self.start_queued_jobs()
         self.update_job_status()
 
@@ -2368,15 +2406,16 @@ class MainWindow(QMainWindow):
             playing=playing or any(state.get('playing') and now-state['time']<5 for state in tuple(self.lan_server.sessions.values()))
         changed=self.task_budget.playback!=bool(playing)
         self.task_budget.set_playback(playing)
-        if changed:self.start_queued_jobs()
+        if changed or self.job_queue:self.start_queued_jobs()
         self.update_job_status()
 
     def update_job_status(self):
         if hasattr(self, 'discovery_downloads'):
             self.discovery_downloads.update_status()
         active = [job for job in self.jobs
-                  if not job.paused.is_set() and not (job.background and self.task_budget.playback)]
+                  if not job.waiting_for_slot and not job.paused.is_set() and not (job.background and self.task_budget.playback)]
         count = 0 if self.jobs_paused else self.task_budget.active
+        count += sum(job.resource == 'interactive' for job in active)
         pending = len(self.jobs) + len(self.job_queue)
         if count:
             summary = f'{count} 个任务进行中'
@@ -2400,17 +2439,38 @@ class MainWindow(QMainWindow):
         self.job_area.setVisible(bool(count or pending))
 
     def job_capacity_used(self):
-        return sum(not (getattr(job,'background',False) and self.task_budget.playback) for job in self.jobs)
+        return sum(not job.parked and job.resource != 'interactive' and not (getattr(job,'background',False) and self.task_budget.playback) for job in self.jobs)
+
+    def lane_available(self, resource):
+        # Do not fill GUI slots with workers blocked on the same disk/CPU lane.
+        # The shared budget remains authoritative across processes.
+        if resource is None:
+            return True
+        used = sum(job.resource == resource for job in self.jobs
+                   if not job.parked and not (job.background and self.task_budget.playback))
+        from .task_journal import lane_limit
+        return used < lane_limit(resource)
+
+    def can_start_job(self, resource, background):
+        if resource == 'interactive':
+            return self.lane_available(resource)
+        return (not self.jobs_paused and not (background and self.task_budget.playback)
+                and self.job_capacity_used() < self.task_budget.limit and self.lane_available(resource))
 
     def start_queued_jobs(self):
-        if self._closing or self.jobs_paused:return
-        limit=max(1,min(3,int(self.library.setting('background_concurrency',1))))
-        self.job_queue.sort(key=lambda queued:self._job_resources.get(queued[3],('disk',False))[1])
-        while self.job_queue and self.job_capacity_used()<limit:
-            title,function,callback,identifier,quiet=self.job_queue[0]
-            resource,background=self._job_resources.get(identifier,('disk',False))
-            if background and self.task_budget.playback:break
-            self.job_queue.pop(0)
+        if self._closing:return
+        def priority(queued):
+            lane,automatic=self._job_resources.get(queued[3],('disk',False))
+            return 0 if lane=='interactive' else 3 if automatic else 1 if queued[0]=='删除本地文件' else 2
+        self.job_queue.sort(key=priority)
+        while self.job_queue:
+            for index, queued in enumerate(self.job_queue):
+                resource, background = self._job_resources.get(queued[3], ('disk', False))
+                if self.can_start_job(resource, background):
+                    break
+            else:
+                return
+            title,function,callback,identifier,quiet=self.job_queue.pop(index)
             self.run_job(title,function,callback,_identifier=identifier,quiet=quiet,resource=resource,background=background)
 
     def schedule_media(self):
@@ -2503,7 +2563,7 @@ class MainWindow(QMainWindow):
                 self.status.setText('FFmpeg 组件未能下载：'+result['failed']+'；可在设置中配置本机 FFmpeg 目录')
             elif isinstance(result,dict) and result.get('ffmpeg'):
                 self.status.setText('FFmpeg 组件已就绪：'+result['ffmpeg'])
-        self.run_job('下载 FFmpeg 组件（仅一次）',fetch,done,_identifier=FFTOOLS_JOB)
+        self.run_job('下载 FFmpeg 组件（仅一次）',fetch,done,_identifier=FFTOOLS_JOB,resource='download')
 
     def open_favorites(self):
         self.navigate('home');self.tabs.setCurrentIndex(2);self.filters={'favorite':True};self.heading.setText('收藏');self.refresh();self.set_nav_selection('favorites')
@@ -3063,7 +3123,7 @@ class MainWindow(QMainWindow):
                 self.open_details(work_id,fetch=False,remember=False)
                 self.details_scroll.verticalScrollBar().setValue(position)
                 if result.get('errors'):self.detail_page.set_gallery_status('部分来源未能更新：'+'；'.join(result['errors']))
-        self.run_job('加载剧照与下载资源',fetch,complete)
+        self.run_job('加载剧照与下载资源',fetch,complete,resource='network')
 
     def _close_details(self):
         if self.details_scroll is not None:
@@ -3202,7 +3262,7 @@ class MainWindow(QMainWindow):
         def saved(result):
             self.status.setText(f"已替换 {result['name']} 的头像 · 同步 {result['updated']} 部作品")
             if self.detail_page:self.reload_details(self.detail_page.work_id)
-        self.run_job('替换演员头像',lambda library,progress:replace_local_portrait(library,actor,path,cancelled=progress.cancelled),saved)
+        self.run_job('替换演员头像',lambda library,progress:replace_local_portrait(library,actor,path,cancelled=progress.cancelled),saved,resource="interactive")
 
     def catalog_watch(self,work_id,state,file_id=None):
         self.library.set_watched(work_id,state,file_id,media_library_id=self.media_library_id);self.refresh()
@@ -3252,20 +3312,66 @@ class MainWindow(QMainWindow):
         dialog = QMessageBox(self)
         dialog.setWindowTitle('删除本地文件')
         scope='并把该条目移出媒体库' if file_ids is None else '并移除所选视频的记录，其他视频保留'
-        dialog.setText(f"将永久删除 {len(plan['paths'])} 个视频及同名字幕 / NFO / 图片{size}，{scope}。\n此操作不经过回收站，无法恢复。")
+        dialog.setText(f"将永久删除 {len(plan['paths'])} 个视频及同名字幕 / NFO / 图片{size}，{scope}。\n将自动停止所选视频在本机和局域网的播放。此操作不经过回收站，无法恢复。")
         dialog.setDetailedText('\n'.join(plan['paths']))
         dialog.setStandardButtons(QMessageBox.StandardButton.Ok | QMessageBox.StandardButton.Cancel)
         dialog.button(QMessageBox.StandardButton.Ok).setText('永久删除')
         dialog.button(QMessageBox.StandardButton.Cancel).setText('取消')
         if dialog.exec() != QMessageBox.StandardButton.Ok:return
-        self.close_playback(lambda file:file['work_id']==work_id and (file_ids is None or file['id'] in file_ids))
         from .files import execute_delete
+
+        def delete(lib, progress):
+            # Run only once the disk worker is admitted. A queued operation can
+            # have been cancelled, or the user may have started another episode.
+            from .core import check_cancelled
+            check_cancelled(progress.cancelled)
+            if plan_delete(lib,work_id,file_ids)['files'] != plan['files']:
+                raise ValueError('视频选择或路径已变更，请重新确认删除')
+            selected=frozenset(plan['files'])
+            released=threading.Event()
+            errors=[]
+            def release_players():
+                try:
+                    if self.deleting_files is not selected:return
+                    for player in self.playback_players():
+                        if not player.file or player.file['id'] not in selected:continue
+                        qt_backend=not player.mpv_backend
+                        player.close()
+                        # Qt's stop() alone can keep the source handle open.
+                        if qt_backend:player.media.setSource(QUrl())
+                except Exception as exc:
+                    errors.append(exc)
+                finally:
+                    released.set()
+
+            self.deleting_files=selected
+            server=None
+            try:
+                if QThread.currentThread()==self.thread():
+                    release_players()
+                else:
+                    QTimer.singleShot(0,self,release_players)
+                if not released.wait(5):raise ValueError('播放器没有响应，未删除文件')
+                if errors:raise errors[0]
+                check_cancelled(progress.cancelled)
+                server=self.lan_server
+                if server is not None:server.prepare_delete(selected,True)
+                return execute_delete(lib,work_id,progress,progress.cancelled,file_ids=file_ids,
+                                      confirmed_files=plan['files'])
+            finally:
+                self.deleting_files=frozenset()
+                if server is not None:
+                    try:server.prepare_delete(selected,False)
+                    except Exception:
+                        import logging
+                        logging.exception('未能恢复串流，临时限制将自动过期')
+
         def done(result):
             self.status.setText(f"已删除 {result['deleted']} 个文件并移出媒体库")
             if file_ids is None or result.get('removed_work'):self.back_details()
             elif self.detail_page is not None and self.detail_page.work_id==work_id:self.reload_details(work_id)
             self.refresh()
-        self.run_job('删除本地文件', lambda lib, progress: execute_delete(lib, work_id, progress, progress.cancelled,file_ids=file_ids), done)
+        self.run_job('删除本地文件', delete, done)
 
     def change_movie_kind(self, work_id, kind):
         try:
@@ -3491,7 +3597,10 @@ class MainWindow(QMainWindow):
             if self.detail_page is None and (self.section,self.subtab)==origin and self.section!=kind:self.navigate(kind)
             if kind in {'movie','series','vr'}:
                 self.auto_scrape_import(path, kind, plugin, destination, work_ids=result.get('work_ids',[]))
-        self.run_job('快速导入 · 时长与缺失图片稍后补充', lambda lib, p: lib.import_folder(path, kind, p, fast=True, cancelled=p.cancelled,include_work_ids=True), complete)
+        def import_media(lib,p):
+            return lib.import_folder(path,kind,p,fast=True,cancelled=p.cancelled,include_work_ids=True)
+        import_media.dedupe=('import',kind,os.path.normcase(os.path.abspath(path)),plugin,destination)
+        self.run_job('快速导入 · 时长与缺失图片稍后补充',import_media,complete)
         for folder in (batch or []):
             self.start_import(folder, kind, plugin, destination)
 
@@ -3587,7 +3696,7 @@ class MainWindow(QMainWindow):
         self.cancel_job.setEnabled(False)
         self.status.setText('正在安全停止任务…')
         for title,function,callback,identifier,quiet in self.job_queue:
-            self.task_journal.record(identifier,'background','cancelled',{'title':title},error='队列已停止')
+            self.task_journal.record(identifier,'background','cancelled',{'title':title,'resource':self._job_resources.get(identifier,('disk',False))[0]},error='队列已停止')
             self._job_resources.pop(identifier,None)
         self.job_queue.clear()
         self.update_job_status()
@@ -3595,25 +3704,39 @@ class MainWindow(QMainWindow):
     def run_job(self, title, function, callback=None, _identifier=None, quiet=False, resource='disk', background=False):
         if self._closing:
             return
+        key=getattr(function,'dedupe',None)
+        if key is not None:
+            pending=[j.function for j in self.jobs]+[q[1] for q in self.job_queue]
+            if any(getattr(fn,'dedupe',None)==key for fn in pending):
+                self.status.setText('相同任务正在处理 · '+title)
+                return
         identifier=_identifier or uuid.uuid4().hex
         self._job_resources[identifier]=(resource,background)
         self._job_functions[identifier]=(title,function,callback,quiet)
         if len(self._job_functions)>32:self._job_functions.pop(next(iter(self._job_functions)))
-        if self.jobs_paused or background and self.task_budget.playback or self.job_capacity_used()>=self.library.setting('background_concurrency',1):
-            if len(self.job_queue)>=100:
+        if not self.can_start_job(resource, background):
+            interactive = resource == 'interactive'
+            if sum((self._job_resources[q[3]][0]=='interactive') == interactive for q in self.job_queue)>=100:
                 self._job_resources.pop(identifier,None);self._job_functions.pop(identifier,None)
                 self.status.setText('后台队列已满，请等待部分任务完成');return
             self.job_queue.append((title,function,callback,identifier,quiet))
-            if not quiet:self.task_journal.record(identifier,'background','queued',{'title':title})
+            if not quiet:self.task_journal.record(identifier,'background','queued',{'title':title,'resource':resource})
             self.status.setText(f'已排队：{title} · 等待 {len(self.job_queue)} 项')
             self.update_job_status()
             return
-        if not quiet:self.task_journal.record(identifier,'background','running',{'title':title})
+        if not quiet:
+            self.task_journal.record(identifier,'background','queued',{'title':title,'resource':resource,'progress':{'stage':'等待后台处理名额'}})
         if not quiet:self.status.setText(title + '…')
         self.cancel_job.setEnabled(True)
         job = Job(self.library.directory, function, self)
         job.task_identifier=identifier
-        job.budget=self.task_budget
+        def admitted():
+            if job in self.jobs and not quiet:
+                self.task_journal.record(identifier,'background','paused' if job.paused.is_set() else 'running',
+                                         {'title':title,'resource':resource,'progress':{'stage':'开始处理'}})
+            self.update_job_status()
+        job.admitted.connect(admitted)
+        job.budget=None if resource=='interactive' else self.task_budget
         job.resource=resource;job.background=background
         self.jobs.append(job)
         self.update_job_status()
@@ -3627,7 +3750,7 @@ class MainWindow(QMainWindow):
             if not quiet and time.monotonic()-last_saved[0]>=1:
                 current=time.monotonic();elapsed=max(.001,current-last_counter[0]);speed=max(0,done-last_counter[1])/elapsed;last_counter[:]=[current,done]
                 self.task_journal.record(identifier,'background','paused' if job.paused.is_set() else 'running',
-                                  {'title':title,'progress':{'completed':done,'total':total,'stage':message,'units_per_second':round(speed,2),'unit':'bytes' if '下载' in title and '检查' not in title and total>1048576 else 'items'}})
+                                  {'title':title,'resource':resource,'progress':{'completed':done,'total':total,'stage':message,'units_per_second':round(speed,2),'unit':'bytes' if '下载' in title and '检查' not in title and total>1048576 else 'items'}})
                 last_saved[0]=time.monotonic()
             if (title.startswith('快速导入') and self.detail_page is None and self._browse_job is None
                     and time.monotonic() - last_refresh[0] > 2):
@@ -3649,9 +3772,12 @@ class MainWindow(QMainWindow):
                 return
             if not quiet:
                 cancelled=isinstance(outcome.get('value'),dict) and outcome['value'].get('cancelled')
-                self.task_journal.record(identifier,'background','failed' if 'error' in outcome else 'cancelled' if cancelled else 'done',{'title':title},outcome.get('value') if isinstance(outcome.get('value'),dict) else {},outcome.get('error'))
+                self.task_journal.record(identifier,'background','failed' if 'error' in outcome else 'cancelled' if cancelled else 'done',{'title':title,'resource':resource},outcome.get('value') if isinstance(outcome.get('value'),dict) else {},outcome.get('error'))
+            self.start_queued_jobs()
+            self.update_job_status()
             from .images import image_cache
-            image_cache().invalidate()
+            if title not in {'保存海报 / 缩略图','保存当前帧','重新截取封面'}:
+                image_cache().invalidate()
             if not quiet or outcome.get('value',{}).get('imported') or outcome.get('value',{}).get('updated'):self.refresh()
             if title=='书签截图' and self.detail_page:self.detail_page.refresh_bookmarks()
             if 'error' in outcome:
@@ -3665,8 +3791,6 @@ class MainWindow(QMainWindow):
                 elif outcome.get('value',{}).get('offline'):self.status.setText('监控目录离线，已保留原有媒体资料')
                 if callback:
                     callback(outcome.get('value'))
-            self.start_queued_jobs()
-            self.update_job_status()
         job.finished.connect(finished)
         job.start()
 
@@ -3813,7 +3937,7 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, '影片发现', '请先安装并启用支持 discover 的插件。')
             return
         selected = self.source_filter.currentData() if self.section == 'discover' else ''
-        self.run_job('刷新影片发现', lambda lib, p: self.refresh_plugins(lib, [x['id'] for x in plugins if not selected or x['id'] == selected]))
+        self.run_job('刷新影片发现', lambda lib, p: self.refresh_plugins(lib, [x['id'] for x in plugins if not selected or x['id'] == selected]),resource='network')
 
     @staticmethod
     def refresh_plugins(library, ids):
@@ -3856,6 +3980,11 @@ class MainWindow(QMainWindow):
         log_row.addWidget(ActionButton('复制日志路径','copy',lambda:QApplication.clipboard().setText(str(self.library.directory))).icon_only('复制日志路径'))
         log_row.addWidget(ActionButton('打开日志目录','folder',lambda:QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.library.directory)))).icon_only('打开日志目录'))
         layout.addLayout(log_row)
+        category=QComboBox()
+        category.setObjectName('taskCategory')
+        category.addItem('全部类别','')
+        for key,label_text in tasks.CATEGORIES.items():category.addItem(label_text,key)
+        category.setFixedHeight(theme_tokens.CONTROL_HEIGHT)
         task_scope=QComboBox();task_scope.setObjectName('taskScope')
         for title,key in [('全部任务','all'),('进行中 / 已暂停','active'),('待确认 / 等待重试','pending'),('失败 / 部分完成','failed'),('已完成 / 已停止','history')]:task_scope.addItem(title,key)
         task_scope.setFixedHeight(theme_tokens.CONTROL_HEIGHT)
@@ -3891,7 +4020,14 @@ class MainWindow(QMainWindow):
                     if not rows:
                         task_message.setText(message)
             offset=page[0]*100;only_pending=task_scope.currentData()
-            run_background(self,lambda job:tasks.snapshot(self.library.directory,offset,only_pending),ready,failed)
+            group=category.currentData()
+            def loaded(records):
+                if (offset,only_pending,group)!=(page[0]*100,task_scope.currentData(),category.currentData()):
+                    loading[0]=False
+                    if not closed[0]:reload()
+                    return
+                ready(records)
+            run_background(self,lambda job:tasks.snapshot(self.library.directory,offset,only_pending,group),loaded,failed)
         def apply_records(records):
             if page[0]>0 and not records:page[0]-=1;reload();return
             previous_page.setEnabled(page[0]>0);next_page.setEnabled(len(records)==100);page_status.setText(f'第 {page[0]+1} 页')
@@ -3914,8 +4050,35 @@ class MainWindow(QMainWindow):
                         pass
                 detail = task['error'] or (' · '.join(str(value) for value in
                     (quantity, progress.get('stage'), progress.get('path')) if value) if progress else result) or '—'
+                if progress and 'completed' not in progress and not task['error']:
+                    detail=progress.get('stage') or detail
                 if progress.get('units_per_second') is not None:detail+=(f" · {progress['units_per_second']/1048576:.2f} MiB/s" if progress.get('unit')=='bytes' else f" · {progress['units_per_second']} 项/秒")
                 state=task['status']
+                if task['kind']=='ingest' and state=='running' and not progress and not task['error']:
+                    detail={'identify':'正在识别和刮削','organize':'正在检查整理路径或移动文件'}.get(payload.get('stage'),'正在处理入库')
+                if task['kind']=='background' and state in {'queued','running','paused'}:
+                    live=next((j for j in self.jobs if j.task_identifier==task['id']),None)
+                    if live and live.isInterruptionRequested():
+                        state='停止中'
+                    elif self.jobs_paused and payload.get('resource')!='interactive':
+                        state='paused'
+                    elif live and live.individual_pause.is_set():
+                        state,detail='paused','已让出名额' if live.parked else '正在等待安全暂停点'
+                    elif live and live.waiting_for_slot:
+                        state,detail='queued','等待后台处理名额'
+                    elif live and live.background and self.task_budget.playback:
+                        state,detail='paused','播放期间让出后台名额'
+                    elif live and time.monotonic()-live.heartbeat>120:
+                        state='长时间无响应'
+                        detail=f'{int(time.monotonic()-live.heartbeat)} 秒未到达检查点 · {detail}'
+                    elif not live and task['id'] in self._job_resources:
+                        lane,automatic=self._job_resources[task['id']]
+                        if automatic and self.task_budget.playback:
+                            detail='等待播放结束'
+                        elif not self.lane_available(lane):
+                            detail='等待'+{'disk':'磁盘','cpu':'计算','network':'网络','download':'下载','interactive':'上一项页面'}.get(lane,'后台')+'任务完成'
+                        else:
+                            detail='等待后台处理名额'
                 if self.lan_server and self.lan_server.downloads.paused.is_set() and task['kind']=='download-library' and state in {'running','queued','importing'}:state='paused'
                 states={'pending':'待确认','retry':'等待自动重试','queued':'排队中','running':'进行中','paused':'已暂停','importing':'入库中','failed':'失败','partial':'部分完成','done':'成功','cancelled':'已停止','external':'外部工具处理'}
                 kinds={'ingest':'自动入库','import':'导入','media':'补充媒体','scrape':'刮削','download':'HTTP 下载','download-library':'下载并入库','match':'匹配确认','move':'文件整理','background':'后台处理'}
@@ -3939,6 +4102,7 @@ class MainWindow(QMainWindow):
                         item.setData(STATUS_COLOR, color)
                 if task['id']==selected:table.selectRow(index)
             bar.setValue(position);table.setUpdatesEnabled(True)
+        category.currentIndexChanged.connect(lambda _: (page.__setitem__(0,0),reload()))
         task_scope.currentIndexChanged.connect(lambda _: (page.__setitem__(0,0),reload()))
         def turn_page(direction):
             if loading[0]:return
@@ -3946,6 +4110,19 @@ class MainWindow(QMainWindow):
         previous_page=ActionButton('上一页','chevron-left',lambda:turn_page(-1)).icon_only()
         next_page=ActionButton('下一页','chevron-right',lambda:turn_page(1)).icon_only()
         previous_page.setEnabled(False);next_page.setEnabled(False)
+        def pause_one():
+            index=table.currentRow()
+            if not 0<=index<len(rows):return
+            row=rows[index]
+            identifier=json.loads(row['payload']).get('parent_task_id',row['id'])
+            job=next((j for j in self.jobs if j.task_identifier==identifier),None)
+            if not job or not job.budget or job.waiting_for_slot:
+                QMessageBox.information(dialog,'暂停任务','请选择正在运行的后台任务。')
+                return
+            if job.individual_pause.is_set():job.individual_pause.clear()
+            else:job.individual_pause.set()
+            reload()
+        dialog.footer.addWidget(action('暂停 / 继续选中任务',pause_one))
         dialog.footer.addWidget(text_label('每页 100 条任务','managementMuted'))
         dialog.footer.addStretch()
         dialog.footer.addWidget(previous_page)
@@ -3957,11 +4134,24 @@ class MainWindow(QMainWindow):
             index=table.currentRow()
             if not 0<=index<len(rows):return
             identifier=json.loads(rows[index]['payload']).get('parent_task_id',rows[index]['id'])
-            if self.lan_server and self.lan_server.downloads.cancel(identifier):return
             for job in self.jobs:
-                if getattr(job,'task_identifier',None)==identifier:job.requestInterruption();return
+                if job.task_identifier==identifier:
+                    job.requestInterruption()
+                    reload()
+                    return
             for queued in list(self.job_queue):
-                if queued[3]==identifier:self.job_queue.remove(queued);self._job_resources.pop(identifier,None);self.task_journal.record(identifier,'background','cancelled',{'title':queued[0]});reload();return
+                if queued[3]==identifier:
+                    self.job_queue.remove(queued)
+                    lane,_=self._job_resources.pop(identifier,('disk',False))
+                    self.task_journal.record(identifier,'background','cancelled',{'title':queued[0],'resource':lane})
+                    self.start_queued_jobs()
+                    self.update_job_status()
+                    reload()
+                    return
+            if self.lan_server and self.lan_server.downloads.cancel(identifier):
+                reload()
+                return
+            page_status.setText('未找到可停止的本地任务，请查看详情')
         stop_action = ActionButton('停止选中','close',cancel_selected)
         def inspect_task():
             from .dialogs import save_file_name
@@ -3977,6 +4167,13 @@ class MainWindow(QMainWindow):
             def export():
                 destination=save_file_name(detail,'导出完整任务记录',identifier+'.json','JSON (*.json)')
                 if destination:run_background(self,lambda job:tasks.export(self.library.directory,identifier,destination,job.isInterruptionRequested),lambda path:text.appendPlainText('\n已导出：'+path) if alive[0] else None)
+            if rows[index]['kind']=='move' and rows[index]['status']=='done' and not identifier.startswith('undo-'):
+                def undo():
+                    from .files import undo_move
+                    if QMessageBox.question(detail,'撤销文件整理','将本次移动的视频及同名附件还原到原位置，共享图片副本保留。遇到冲突或文件变化将停止。')!=QMessageBox.StandardButton.Yes:return
+                    detail.accept()
+                    self.run_job('撤销文件整理',lambda lib,p:undo_move(lib,identifier,p.cancelled,p))
+                detail.footer.addWidget(action('撤销本次整理',undo))
             detail.footer.addWidget(action('关闭',detail.accept))
             detail.footer.addStretch()
             detail.footer.addWidget(action('导出完整 JSON',export,primary=True))
@@ -4009,8 +4206,11 @@ class MainWindow(QMainWindow):
                 if isinstance(function, DropBatch):
                     function.review(self)
                 else:
-                    self.run_job(title,function,callback,quiet=quiet)
+                    self.run_job(title,function,callback,quiet=quiet,resource=payload.get('resource','disk'))
             elif task['kind'] == 'move':
+                if task['status']=='done':
+                    inspect_task()
+                    return
                 dialog.accept()
                 self.run_job('恢复文件整理', lambda lib, p: execute_move(lib, task_id=task['id'],cancelled=p.cancelled))
             elif task['kind'] == 'import':
@@ -4019,10 +4219,10 @@ class MainWindow(QMainWindow):
                 self.run_job('重试导入失败项' if candidates else '继续导入', lambda lib, p: lib.import_folder(payload['root'], payload['kind'], p, fast=payload.get('fast',True), cancelled=p.cancelled,candidates=candidates,media_library_id=payload.get('media_library_id')))
             elif task['kind']=='download':
                 from .downloads import download_direct
-                dialog.accept();self.run_job('重试直接下载',lambda lib,p:download_direct(lib,payload['plugin'],payload['url'],payload['target'],p,p.cancelled,task_id=task['id']))
+                dialog.accept();self.run_job('重试直接下载',lambda lib,p:download_direct(lib,payload['plugin'],payload['url'],payload['target'],p,p.cancelled,task_id=task['id']),resource='download')
             elif task['kind']=='download-library' and (type(payload.get('index')) is int or payload.get('action')=='import'):
                 from .downloads import retry_library_download
-                dialog.accept();self.run_job('重试下载入库',lambda lib,p:retry_library_download(lib,task['id'],payload,p,p.cancelled))
+                dialog.accept();self.run_job('重试下载入库',lambda lib,p:retry_library_download(lib,task['id'],payload,p,p.cancelled),resource='download')
             elif task['kind'] == 'media':
                 dialog.accept()
                 with self.library.db:
@@ -4060,6 +4260,7 @@ class MainWindow(QMainWindow):
         retry_action = action('恢复 / 重试', retry, primary=True)
         toolbar.addWidget(stop_action)
         toolbar.addWidget(inspect_action)
+        toolbar.addWidget(category)
         toolbar.addWidget(task_scope)
         toolbar.addStretch()
         toolbar.addWidget(text_label('暂停后台队列','settingName'))
@@ -4208,7 +4409,7 @@ class MainWindow(QMainWindow):
         if getattr(self,'drop_form',None):self.drop_form.reject()
         self.resource_scheduler.stop();self.watch_scheduler.stop();self.remote.timer.stop();self.remote.clear()
         for title,function,callback,identifier,quiet in self.job_queue:
-            if not quiet:self.task_journal.record(identifier,'background','cancelled',{'title':title},error='应用关闭，未执行队列任务')
+            if not quiet:self.task_journal.record(identifier,'background','cancelled',{'title':title,'resource':self._job_resources.get(identifier,('disk',False))[0]},error='应用关闭，未执行队列任务')
         self.job_queue.clear()
         if self.jobs or self._browse_job is not None or self._auxiliary_jobs or not self.discovery_images.idle:
             for worker in self._auxiliary_jobs:worker.requestInterruption()

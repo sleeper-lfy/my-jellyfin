@@ -31,7 +31,8 @@ def test_remembered_destination_single_click_duplicate_and_keyboard_override(qap
         window.cards.setCurrentItem(item)
         assert item.data(Qt.ItemDataRole.UserRole)['_download'] == '下载到 纪录片'
         jobs = []
-        def queue(title, task, done, _identifier):
+        def queue(title, task, done, _identifier, *, resource):
+            assert resource=="download"
             jobs.append((title, task, done))
             window._job_resources[_identifier] = ('disk', False)
         monkeypatch.setattr(window, 'run_job', queue)
@@ -88,7 +89,8 @@ def test_multiple_resources_share_one_dialog_and_remember_explicitly(qapp, tmp_p
             dialog.directory.setText(str(tmp_path/'films'/'other'))
             dialog.accept()
             return dialog.result()
-        def queue(title, worker, done, _identifier):
+        def queue(title, worker, done, _identifier, *, resource):
+            assert resource=="download"
             class Progress:
                 def cancelled(self):
                     return False
@@ -122,7 +124,8 @@ def test_external_launch_reuses_saved_target_and_missing_resources_load_on_click
                 library.db.execute('UPDATE works SET metadata=? WHERE id=?', (json.dumps(metadata), work_id))
         save_metadata()
         jobs = []
-        def run_job(title, worker, done, _identifier):
+        def run_job(title, worker, done, _identifier, *, resource):
+            assert resource=="download"
             jobs.append(title)
             class Progress:
                 def cancelled(self):

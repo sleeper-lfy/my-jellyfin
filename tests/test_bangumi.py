@@ -138,7 +138,8 @@ def test_manual_match_reuses_original_task_with_an_edited_subject_link(qapp,libr
     monkeypatch.setattr(QInputDialog,'getText',lambda *args,**kw:next(answers))
     monkeypatch.setattr(QMessageBox,'information',lambda *args,**kw:None)
     monkeypatch.setattr(window,'reload_details',lambda *_:None)
-    def run_job(title,call,done):
+    def run_job(title,call,done,*,resource):
+        assert resource=='network'
         done(call(library,SimpleNamespace(cancelled=lambda:False)))
     monkeypatch.setattr(window,'run_job',run_job)
     operations=[]

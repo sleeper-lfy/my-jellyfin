@@ -84,11 +84,12 @@ final class VrCinemaOverlay {
             paint.setTextAlign(Paint.Align.CENTER);
             paint.setTextSize(38);
             paint.setColor(ACCENT);
-            String label=android.text.TextUtils.ellipsize(bookmark,new android.text.TextPaint(paint),WIDTH-52,android.text.TextUtils.TruncateAt.END).toString();
+            String[] lines=bookmark.split("\n",2);
+            String label=android.text.TextUtils.ellipsize(lines[0],new android.text.TextPaint(paint),WIDTH-52,android.text.TextUtils.TruncateAt.END).toString();
             canvas.drawText(label,WIDTH/2f,60,paint);
             paint.setTextSize(27);
             paint.setColor(TEXT);
-            canvas.drawText("← → 选择     中键确认     返回或 Select 关闭",WIDTH/2f,114,paint);
+            canvas.drawText(lines.length==2?lines[1]:"← → 选择     中键确认     返回或 Select 关闭",WIDTH/2f,114,paint);
             return;
         }
         paint.setColor(0xff506276);

@@ -46,7 +46,7 @@ final class PlaybackSeekBar extends AppCompatSeekBar {
 
     @Override public boolean onTouchEvent(MotionEvent event) {
         boolean handled = super.onTouchEvent(event);
-        if (!handled || !landscape || preview == null) return handled;
+        if (!handled || preview == null) return handled;
         switch (event.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
             case MotionEvent.ACTION_MOVE: preview.position(event.getX(), fraction(event.getX())); break;

@@ -160,6 +160,11 @@ def test_catalog_grid_slider_and_selection_keep_existing_actions(qapp, tmp_path)
         assert window.library.setting('poster_width') == 240
         assert window.catalog_size.value() == 240
 
+        window.cards.setFocus()
+        pos = window.cards.visualItemRect(window.cards.item(0)).center()
+        QTest.mouseClick(window.cards.viewport(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.ControlModifier, pos)
+        assert window.batch_select.isChecked() and len(window.cards.selectedItems()) == 1
+        QTest.keyClick(window.cards, Qt.Key.Key_Escape)
         window.batch_select.setChecked(True)
         window.cards.setFocus()
         for row, modifier in ((0, Qt.KeyboardModifier.NoModifier), (2, Qt.KeyboardModifier.ShiftModifier)):

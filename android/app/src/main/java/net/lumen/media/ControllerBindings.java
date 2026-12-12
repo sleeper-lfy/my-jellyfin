@@ -15,6 +15,7 @@ public final class ControllerBindings {
         VR_TIMELINE("显示 / 隐藏 VR 进度条",false),
         PAN_LEFT("VR 视角左转",-3,0), PAN_RIGHT("VR 视角右转",3,0),
         PAN_UP("VR 视角上转",0,3), PAN_DOWN("VR 视角下转",0,-3),
+        VR_PANEL("VR 快捷菜单",false), VR_SPEED("VR 切换倍速",false),
         NONE("不执行操作",false);
         public final String label;
         public final boolean repeatable;
@@ -31,7 +32,7 @@ public final class ControllerBindings {
             if(separator<0)return null;
             try{
                 int first=Integer.parseInt(value.substring(0,separator)),second=Integer.parseInt(value.substring(separator+1));
-                return first>0&&second!=0&&second>=HAT_DOWN&&first!=second?new Chord(first,second):null;
+                return (first>0||trigger(first))&&second!=0&&second>=HAT_DOWN&&first!=second?new Chord(first,second):null;
             }catch(NumberFormatException ignored){return null;}
         }
         String preferenceSuffix(){return first+"+"+second;}
@@ -50,7 +51,7 @@ public final class ControllerBindings {
     // Android device descriptors are hashes. Namespace the VR-only override so the normal
     // playback command on the same physical key survives learning a timeline command.
     static boolean vrShortcut(Action action){
-        return action==Action.VR_TIMELINE||action==Action.VR_BOOKMARKS||action==Action.VR_MARK;
+        return action==Action.VR_SPEED||action==Action.VR_PANEL||action==Action.VR_TIMELINE||action==Action.VR_BOOKMARKS||action==Action.VR_MARK;
     }
     private static final String TIMELINE_SCOPE="vr-timeline/";
     static String timelineDevice(String device){
@@ -118,7 +119,25 @@ public final class ControllerBindings {
         Map<Chord,Action> scoped=chords.get(timelineDevice(device));
         if(scoped!=null)scoped.remove(chord);
     }
+    static boolean trigger(int key){return key==TRIGGER_LEFT||key==TRIGGER_RIGHT;}
+    // Android can expose one physical remote as separate keyboard and joystick endpoints.
+    static String pairScope(String button,String stick){return button+"/axis/"+stick;}
+    Action pairedChord(String scope,Chord chord,boolean vr){
+        Action shortcut=vr?vrMapping(chords,scope,chord):null;
+        if(shortcut!=null)return shortcut;
+        Map<Chord,Action> own=chords.get(scope);
+        Action action=own==null?null:own.get(chord);
+        return usable(action,vr)?action:null;
+    }
     boolean isChordPrefix(String device,int key,boolean vr){
+        if(!device.isEmpty()){
+            String prefix=pairScope(device,"");
+            for(var entry:chords.entrySet()){
+                String scope=entry.getKey();
+                if((scope.startsWith(prefix)||(vr&&scope.startsWith(timelineDevice(prefix))))
+                    &&hasPrefix(entry.getValue(),key,vr))return true;
+            }
+        }
         return (vr&&(defaultVrPrefix(key)||hasPrefix(chords.get(timelineDevice(device)),key,true)
             ||hasPrefix(chords.get(timelineDevice("")),key,true)))
             ||hasPrefix(chords.get(device),key,vr)||hasPrefix(chords.get(""),key,vr);

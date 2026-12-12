@@ -154,3 +154,94 @@ def test_one_movie_folder_across_seasons(library,tmp_path,kind,duplicate):
         assert video.parent==folder and video.is_file()
         assert video.with_suffix('.zh.srt').read_text()==f"Season {f['season']:02}"
     assert plan_collection(library,kind,[identifier])['unchanged']==1
+
+
+def test_preview_does_not_wait_for_disk_or_read_video(qapp,tmp_path,monkeypatch):
+    from lumen.ui import MainWindow
+    from lumen.organize_ui import show_collection_organizer
+    from test_pc_stability import until
+    from lumen import files
+    window=MainWindow(tmp_path/'data')
+    identifier,source=add_video(window.library,tmp_path/'media','ABC-123.mp4')
+    stat=source.stat()
+    with window.library.db:
+        window.library.db.execute("INSERT INTO import_cache SELECT id,?,?, '',NULL,'',1 FROM files WHERE work_id=?",
+                                  (stat.st_size,stat.st_mtime_ns,identifier))
+    window.task_budget.acquire(resource='disk')
+    try:
+        def unexpected(*args,**kwargs):
+            raise AssertionError('preview must not read the entire video')
+        monkeypatch.setattr(files,'fingerprint',unexpected)
+        dialog=show_collection_organizer(window,'movie',[identifier],None)
+        assert show_collection_organizer(window,'movie',[identifier],None) is dialog
+        until(qapp,lambda:dialog.table.rowCount()==1)
+        assert not window.jobs and not window.job_queue
+        source.write_bytes(b'changed since preview')
+        with pytest.raises(ValueError,match='已改变'):
+            execute_collection(window.library,dialog.plan)
+        assert source.exists()
+        dialog.reject()
+        until(qapp,lambda:not window._auxiliary_jobs)
+    finally:
+        window.task_budget.release()
+        window.close()
+
+
+def test_preview_close_interrupts_reader(qapp,tmp_path,monkeypatch):
+    import threading
+    import time
+    from lumen import actress_organizer
+    from lumen.ui import MainWindow
+    from lumen.organize_ui import show_collection_organizer
+    from test_pc_stability import until
+    window=MainWindow(tmp_path/'data')
+    started=threading.Event()
+    stopped=threading.Event()
+    def slow(lib,kind,ids,scope,cancelled,progress,**kwargs):
+        started.set()
+        deadline=time.monotonic()+4
+        while not cancelled() and time.monotonic()<deadline:
+            time.sleep(.01)
+        if cancelled():stopped.set()
+    monkeypatch.setattr(actress_organizer,'plan_collection',slow)
+    try:
+        dialog=show_collection_organizer(window,'movie',[1],None)
+        until(qapp,started.is_set)
+        dialog.reject()
+        until(qapp,lambda:stopped.is_set() and not window._auxiliary_jobs,seconds=2)
+    finally:
+        window.close()
+
+
+def test_lightweight_preview_verifies_before_move(library,tmp_path):
+    identifier,source=add_video(library,tmp_path,'XYZ-123.mp4')
+    preview=plan_collection(library,'movie',[identifier],preview_only=True)
+    pair,=preview['plan']
+    assert 'snapshot' in pair and 'digest' not in pair
+    progress=[]
+    original=source.read_bytes()
+    execute_collection(library,preview['plan'],progress=lambda *args:progress.append(args))
+    assert progress and '校验' in progress[0][-1]
+    assert Path(pair['target']).read_bytes()==original and not source.exists()
+
+
+def test_database_preview_never_touches_media(library,tmp_path,monkeypatch):
+    key,source=add_video(library,tmp_path,'ABC-321.mp4')
+    source.with_suffix('.srt').write_text('subtitle')
+    def forbidden(*args,**kwargs):raise AssertionError('media access during preview')
+    with monkeypatch.context() as patch:
+        for method in ('stat','resolve','iterdir','open'):patch.setattr(Path,method,forbidden)
+        plan=plan_collection(library,'movie',[key],preview_only=True)['plan']
+    assert len(plan)==1
+    execute_collection(library,plan)
+    assert Path(plan[0]['target']).with_suffix('.srt').read_text()=='subtitle'
+
+
+def test_legacy_empty_list_in_place_of_mapping(library,tmp_path):
+    import json
+    identifier,_=add_video(library,tmp_path,'XYZ-123.mp4')
+    metadata=library.work(identifier)['metadata']
+    metadata.update(external_ids=[],episode_details=[],episode_stills=[],nfo_thumbnails=[])
+    with library.db:
+        library.db.execute('UPDATE works SET metadata=? WHERE id=?',(json.dumps(metadata),identifier))
+    assert plan_collection(library,'movie',[identifier],preview_only=True)['count']==1

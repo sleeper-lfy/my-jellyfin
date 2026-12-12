@@ -65,6 +65,15 @@ class ImageCache(QObject):
         # Do not let workers outrun GUI delivery and queue many decoded QImages.
         while self.active<2 and self.waiting:
             key,generation=self.waiting.popitem(last=False);self.active+=1;self.pool.start(Decode(self,key,generation))
+    def invalidate_path(self,path):
+        name=str(path)
+        # A decoder may have opened the old image before the atomic replacement.
+        if any(key[0]==name and key not in self.waiting for key in self.pending):
+            self.invalidate()
+            return
+        self.stale.update(key for key in self.cache if key[0]==name)
+        self.changed.emit()
+
     def invalidate(self):
         # Keep the previous decoded picture until its replacement is ready.
         self.generation+=1;self.waiting.clear();self.pending.clear();self.stale=set(self.cache)

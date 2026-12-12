@@ -25,6 +25,7 @@ class RuntimeTaskBudget:
         self.playback = False
         self._leases = {}
         self._outstanding = set()
+        self._pending_release = set()
         self._closed = False
 
     @property
@@ -53,7 +54,7 @@ class RuntimeTaskBudget:
             self.condition.notify_all()
 
     def acquire(self, cancelled=None, *, resource=None, background=False):
-        if resource not in (None, 'disk', 'cpu', 'network'):
+        if resource not in (None, 'disk', 'cpu', 'network', 'download'):
             raise ValueError('未知后台资源类型')
         thread = threading.get_ident()
         with self.condition:
@@ -93,11 +94,21 @@ class RuntimeTaskBudget:
         try:
             self.client.command('lease', op='release', identifier=identifier)
         except Exception:
-            # Keep it for shutdown cleanup; the owner also releases all leases on child exit.
+            # A lost release reply must not strand a resource until GUI exit.
+            # Retrying this unique identifier is safe even if the owner received it.
+            with self.condition:
+                self._pending_release.add(identifier)
             return
         with self.condition:
+            self._pending_release.discard(identifier)
             self._outstanding.discard(identifier)
             self.condition.notify_all()
+
+    def retry_releases(self):
+        with self.condition:
+            pending = list(self._pending_release)
+        for identifier in pending:
+            self._release_identifier(identifier)
 
     def release(self):
         with self.condition:
@@ -165,6 +176,9 @@ class RuntimeLanServer:
     def sessions(self):
         records = self.client.status.get('sessions', [])
         return records if isinstance(records, dict) else {str(i): item for i, item in enumerate(records)}
+
+    def prepare_delete(self, file_ids, active):
+        self.client.command('prepare_delete', ids=list(file_ids), active=active)
 
     def stop(self):
         # A child window closing never owns the supervisor's listening socket.
@@ -315,6 +329,7 @@ class GuiRuntimeClient(QObject):
                     with self._rpc_lock:
                         result = self._poll.request('poll', snapshot=snapshot)
                         self._accept_status(result)
+                    self.task_budget.retry_releases()
                     self._delivery_pending.set()
                     self.received.emit(result)
                     previous_error = None

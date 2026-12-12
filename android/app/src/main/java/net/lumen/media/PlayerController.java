@@ -23,9 +23,18 @@ import java.util.function.Predicate;
 
 /** Bluetooth HID/gamepads and AVRCP media controls share one action/mapping path. */
 final class PlayerController {
-    interface Host { void action(ControllerBindings.Action action); void seek(long position); default boolean vrActive(){return false;} }
+    interface Host { default void compact(CompactRemote.Input input){} void action(ControllerBindings.Action action); void seek(long position); default boolean vrActive(){return false;} }
     private final Activity activity;
     private final Host host;
+    private final CompactRemote compact;
+    private final SharedPreferences remotePrefs;
+    private float sensitivity,deadZone;
+    private boolean invertY;
+    private void reloadTuning(){
+        deadZone=remotePrefs.getInt("deadzone",35)/100f;
+        sensitivity=remotePrefs.getInt("sensitivity",100)/100f;
+        invertY=remotePrefs.getBoolean("invertY",false);
+    }
     private final ControllerBindings bindings=new ControllerBindings();
     private final SharedPreferences preferences;
     private final MediaSession session;
@@ -60,6 +69,9 @@ final class PlayerController {
 
     PlayerController(Activity activity,Host host){
         this.activity=activity;this.host=host;preferences=activity.getSharedPreferences("controller_bindings",0);
+        remotePrefs=activity.getSharedPreferences("vr_remote",0);
+        compact=new CompactRemote(handler,remotePrefs,host::compact);
+        reloadTuning();
         chords=new ControllerChords(bindings,handler,host::action);
         inputs=activity.getSystemService(InputManager.class);
         if(inputs!=null)inputs.registerInputDeviceListener(deviceListener,handler);
@@ -91,7 +103,7 @@ final class PlayerController {
         };
         session.setCallback(transport,handler);
     }
-    void clearHeld(){chords.clear();held.clear();directions.clear();repeats.clear();handler.removeCallbacks(repeatMotion);}
+    void clearHeld(){compact.reset();chords.clear();held.clear();directions.clear();repeats.clear();handler.removeCallbacks(repeatMotion);}
     void active(boolean value){
         active=value;session.setActive(value);
         if(!value)clearHeld();
@@ -123,6 +135,7 @@ final class PlayerController {
     boolean key(KeyEvent event,Predicate<KeyEvent> shortcut){
         if(!active)return shortcut.test(event);
         if(captureDialog!=null)return captureKey(event);
+        if(host.vrActive()&&compact.handle(event))return true;
         return chords.key(rawKey(event),event,host.vrActive(),key->singleKey(key,shortcut))||singleKey(event,shortcut);
     }
     private boolean singleKey(KeyEvent event,Predicate<KeyEvent> shortcut){
@@ -144,19 +157,21 @@ final class PlayerController {
         return true;
     }
     private static final int[][] AXES={
+        {MotionEvent.AXIS_LTRIGGER,0,ControllerBindings.TRIGGER_LEFT},
+        {MotionEvent.AXIS_RTRIGGER,0,ControllerBindings.TRIGGER_RIGHT},
+        {MotionEvent.AXIS_RX,ControllerBindings.RIGHT_LEFT,ControllerBindings.RIGHT_RIGHT},
+        {MotionEvent.AXIS_RY,ControllerBindings.RIGHT_UP,ControllerBindings.RIGHT_DOWN},
         {MotionEvent.AXIS_X,ControllerBindings.STICK_LEFT,ControllerBindings.STICK_RIGHT},
         {MotionEvent.AXIS_Y,ControllerBindings.STICK_UP,ControllerBindings.STICK_DOWN},
         {MotionEvent.AXIS_Z,ControllerBindings.RIGHT_LEFT,ControllerBindings.RIGHT_RIGHT},
         {MotionEvent.AXIS_RZ,ControllerBindings.RIGHT_UP,ControllerBindings.RIGHT_DOWN},
         {MotionEvent.AXIS_HAT_X,ControllerBindings.HAT_LEFT,ControllerBindings.HAT_RIGHT},
         {MotionEvent.AXIS_HAT_Y,ControllerBindings.HAT_UP,ControllerBindings.HAT_DOWN},
-        {MotionEvent.AXIS_LTRIGGER,0,ControllerBindings.TRIGGER_LEFT},
-        {MotionEvent.AXIS_RTRIGGER,0,ControllerBindings.TRIGGER_RIGHT}
     };
     boolean motion(MotionEvent event){
         boolean controllerAxis=event.isFromSource(InputDevice.SOURCE_JOYSTICK)
             ||event.isFromSource(InputDevice.SOURCE_GAMEPAD)||event.isFromSource(InputDevice.SOURCE_DPAD);
-        if(!active||!controllerAxis)return false;
+        if((!active&&captureDialog==null)||!controllerAxis)return false;
         if(event.getActionMasked()==MotionEvent.ACTION_CANCEL){clearHeld();return true;}
         if(event.getActionMasked()!=MotionEvent.ACTION_MOVE)return false;
         boolean handled=false,learning=captureDialog!=null;
@@ -171,13 +186,21 @@ final class PlayerController {
         return handled||learning;
     }
     private boolean axis(int deviceId,String device,int axis,int negative,int positive,float value,boolean learning){
+        if(negative==ControllerBindings.STICK_LEFT||negative==ControllerBindings.STICK_UP||
+           negative==ControllerBindings.RIGHT_LEFT||negative==ControllerBindings.RIGHT_UP){
+            if(invertY&&(negative==ControllerBindings.STICK_UP||negative==ControllerBindings.RIGHT_UP))value=-value;
+            if(Math.abs(value)<=deadZone)value=0;
+            else value*=sensitivity;
+        }
         String identity=deviceId+":"+axis;
         int before=directions.getOrDefault(identity,0),after=ControllerBindings.direction(value,before);
         if(after==before)return after!=0;
         directions.put(identity,after);
         if(before!=0){
             int previousCode=before<0?negative:positive;
-            chords.direction(new ControllerChords.Key(deviceId,device,previousCode),false,host.vrActive());
+            ControllerChords.Key previous=new ControllerChords.Key(deviceId,device,previousCode);
+            if(learning&&previous.equals(captureFirst))resetCaptureFirst();
+            chords.direction(previous,false,host.vrActive());
             held.remove(identity);
         }
         if(after==0)return true;
@@ -186,7 +209,11 @@ final class PlayerController {
         ControllerChords.Key key=new ControllerChords.Key(deviceId,device,code);
         if(learning){
             if(captureDialog!=null){
-                if(captureCombination)captureSecond(key);
+                if(captureCombination){
+                    if(captureFirst==null&&ControllerBindings.trigger(code))beginChord(key);
+                    else if(captureFirst==null)captureInfo.setText("已识别「"+keyName(code)+"」。请先松开摇杆，按住按钮或扳机，再推动摇杆。");
+                    else captureSecond(key);
+                }
                 else assign(device,code);
             }
             return true;
@@ -200,15 +227,92 @@ final class PlayerController {
     }
     void settings(){
         clearHeld();
-        String[] labels=new String[ControllerBindings.Action.values().length+2];
+        String[] labels=new String[ControllerBindings.Action.values().length+5];
         for(int i=0;i<ControllerBindings.Action.values().length;i++)labels[i]=ControllerBindings.Action.values()[i].label+" · 绑定按键";
+        labels[labels.length-5]="VR 单键 / 双键 / 完整手柄";
+        labels[labels.length-4]="手柄输入诊断";
+        labels[labels.length-3]="摇杆灵敏度 / 反向与长按时间";
         labels[labels.length-2]="查看已保存的映射";labels[labels.length-1]="恢复默认映射";
         new AlertDialog.Builder(activity).setTitle("蓝牙 / 手柄按键映射").setItems(labels,(dialog,index)->{
             if(index<ControllerBindings.Action.values().length)chooseBindingType(ControllerBindings.Action.values()[index]);
+            else if(index==labels.length-5)presets();
+            else if(index==labels.length-4)diagnose();
+            else if(index==labels.length-3)tuning();
             else if(index==labels.length-2)showSaved();
             else new AlertDialog.Builder(activity).setMessage("清除所有自定义按键，恢复默认映射？")
-                .setPositiveButton("恢复",(d,w)->{bindings.clear();preferences.edit().clear().apply();settings();}).setNegativeButton("取消",null).show();
+                .setPositiveButton("恢复",(d,w)->{bindings.clear();preferences.edit().clear().apply();remotePrefs.edit().clear().apply();reloadTuning();settings();}).setNegativeButton("取消",null).show();
         }).setNegativeButton("关闭",null).show();
+    }
+    private void presets(){
+        new AlertDialog.Builder(activity).setTitle("VR 控制方式")
+            .setSingleChoiceItems(new String[]{"完整手柄 · 保留自定义映射","单键 · 单击菜单，双击播放暂停","双键 · 主键播放，副键菜单"},compact.mode(),(d,index)->{
+                d.dismiss();
+                if(index==0)remotePrefs.edit().putInt("mode",0).apply();
+                else learnPreset(index,-1);
+            }).setNegativeButton("取消",null).show();
+    }
+    private void learnPreset(int mode,int first){
+        AlertDialog dialog=new AlertDialog.Builder(activity).setTitle(first<0?"按下主键":"按下另一个键作为副键")
+            .setMessage("仅在 VR 播放时优先使用预设，原映射仍保留。长按回正或关闭菜单。菜单中转头选择，主键确认。双键模式下双击副键添加书签。")
+            .setNegativeButton("取消",null).create();
+        dialog.setOnKeyListener((d,code,event)->{
+            if(code==KeyEvent.KEYCODE_BACK||code==KeyEvent.KEYCODE_HOME||code==KeyEvent.KEYCODE_POWER||code==0)return false;
+            if(event.getAction()!=KeyEvent.ACTION_UP||event.isCanceled())return true;
+            if(code==first){dialog.setMessage("两个按键不能相同，请按另一个按钮。");return true;}
+            d.dismiss();
+            if(mode==2&&first<0){learnPreset(mode,code);return true;}
+            var edit=remotePrefs.edit().putInt("mode",mode).putInt("button0",mode==1?code:first);
+            if(mode==2)edit.putInt("button1",code);
+            edit.apply();
+            Toast.makeText(activity,"VR 预设已保存 · "+keyName(compact.button(0))+(mode==2?" / "+keyName(code):""),Toast.LENGTH_LONG).show();
+            return true;
+        });
+        dialog.show();
+    }
+    private void tuning(){
+        String[] options={"低灵敏度","标准灵敏度","高灵敏度","上下反向 · "+(invertY?"已开启":"已关闭"),"长按 0.7 秒","长按 1.2 秒","长按 1.8 秒","摇杆死区 15%","摇杆死区 35%","摇杆死区 50%"};
+        new AlertDialog.Builder(activity).setTitle("摇杆与预设按键").setItems(options,(d,index)->{
+            var edit=remotePrefs.edit();
+            if(index<3)edit.putInt("sensitivity",new int[]{80,100,140}[index]);
+            else if(index==3)edit.putBoolean("invertY",!invertY);
+            else if(index>=7)edit.putInt("deadzone",new int[]{15,35,50}[index-7]);
+            else edit.putInt("hold",new int[]{700,1200,1800}[index-4]);
+            edit.apply();reloadTuning();
+        }).show();
+    }
+    private void diagnose(){
+        TextView info=new TextView(activity);info.setPadding(40,32,40,32);
+        info.setText("按住按钮并推动摇杆，查看设备编号和实时输入。返回退出。");
+        AlertDialog dialog=new AlertDialog(activity){
+            String button="未按下",axes="";
+            ControllerChords.Key modifier;
+            @Override public boolean dispatchKeyEvent(KeyEvent event){
+                if(event.getKeyCode()==KeyEvent.KEYCODE_BACK)return super.dispatchKeyEvent(event);
+                modifier=event.getAction()==KeyEvent.ACTION_DOWN?rawKey(event):null;
+                button=keyName(event.getKeyCode())+" · 设备 "+event.getDeviceId()+(event.getAction()==KeyEvent.ACTION_UP?" 已松开":" 按住");
+                info.setText(button+"\n"+axes);return true;
+            }
+            @Override public boolean dispatchGenericMotionEvent(MotionEvent event){
+                if(event.getActionMasked()!=MotionEvent.ACTION_MOVE)return super.dispatchGenericMotionEvent(event);
+                StringBuilder values=new StringBuilder("摇杆设备 "+event.getDeviceId());
+                for(int[] axis:AXES){
+                    float value=event.getAxisValue(axis[0]);
+                    if(modifier!=null&&Math.abs(value*sensitivity)>.65f){
+                        int code=axis[value<0?1:2];
+                        String device=descriptor(event.getDevice());
+                        var chord=new ControllerBindings.Chord(modifier.code(),code);
+                        var match=event.getDeviceId()==modifier.deviceId()?bindings.resolveChord(device,chord,true)
+                            :bindings.pairedChord(ControllerBindings.pairScope(modifier.descriptor(),device),chord,true);
+                        if(code!=0)values.append("\n").append(keyName(modifier.code())).append(" + ").append(keyName(code))
+                            .append(" → ").append(match==null?"未绑定":match.label);
+                    }
+                    if(Math.abs(value)>.03f)values.append("\n").append(MotionEvent.axisToString(axis[0])).append("   ").append(Math.round(value*100)/100f);
+                }
+                axes=values.toString();info.setText(button+"\n"+axes);return true;
+            }
+        };
+        dialog.setTitle("手柄输入诊断");dialog.setView(info);
+        dialog.setButton(AlertDialog.BUTTON_NEGATIVE,"关闭",(d,w)->{});dialog.show();
     }
     private void chooseBindingType(ControllerBindings.Action action){
         new AlertDialog.Builder(activity).setTitle(action.label)
@@ -233,7 +337,7 @@ final class PlayerController {
     private void resetCaptureFirst(){
         captureFirst=null;
         captureInfo.setText(captureCombination
-            ?"按住一个按钮，再按另一个按钮或推动同一设备上的摇杆、方向帽。松开第一个按钮可重新选择。"
+            ?"按住按钮或扳机，再按另一键或推动摇杆、方向帽。松开第一个按钮可重新选择。"
             :"按下要绑定的按键，或推动摇杆、按下扳机。HID 按设备保存，耳机媒体键使用通用映射。\n\n返回、主页和电源键由系统保留。");
     }
     private boolean captureKey(KeyEvent event){
@@ -248,16 +352,25 @@ final class PlayerController {
         if(event.getAction()==KeyEvent.ACTION_UP&&key.equals(captureFirst))resetCaptureFirst();
         if(event.getAction()!=KeyEvent.ACTION_DOWN||event.getRepeatCount()!=0)return true;
         if(captureFirst==null){
-            captureFirst=key;captureInfo.setText("已识别「"+keyName(code)+"」。继续按住，再按另一个按钮或推动摇杆、方向帽。");
+            beginChord(key);
         }else captureSecond(key);
         return true;
     }
+    private void beginChord(ControllerChords.Key key){
+        captureFirst=key;
+        captureInfo.setText("已识别「"+keyName(key.code())+"」。继续按住，再按另一个按钮或推动摇杆、方向帽。");
+    }
     private void captureSecond(ControllerChords.Key key){
         ControllerChords.Key first=captureFirst;
-        if(first==null||!key.sameDevice(first)||key.code()==first.code())return;
+        if(first==null||key.code()==first.code())return;
+        boolean split=!key.sameDevice(first);
+        if(split&&(key.code()>0||first.descriptor().isEmpty()||key.descriptor().isEmpty())){
+            captureInfo.setText("已识别「"+keyName(first.code())+"」和「"+keyName(key.code())+"」，但无法匹配设备。请检查手柄模式后重试。");
+            return;
+        }
         ControllerBindings.Chord chord=new ControllerBindings.Chord(first.code(),key.code());
-        String device=key.descriptor();
-        ControllerBindings.Action action=capture,previous=bindings.resolveChord(device,chord,true);
+        String device=split?ControllerBindings.pairScope(first.descriptor(),key.descriptor()):key.descriptor();
+        ControllerBindings.Action action=capture,previous=split?bindings.pairedChord(device,chord,true):bindings.resolveChord(device,chord,true);
         saveBinding(device,chord.preferenceSuffix(),keyName(first.code())+" + "+keyName(key.code()),previous,()->{
             if(!ControllerBindings.vrShortcut(action))bindings.removeTimeline(device,chord);
             bindings.put(device,chord,action);

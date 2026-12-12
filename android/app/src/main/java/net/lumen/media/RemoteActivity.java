@@ -45,6 +45,7 @@ public final class RemoteActivity extends Activity {
         status=BiliAuxiliaryUi.supporting(this,"请先在电脑设置 → 局域网 / Android 中启用手机遥控");status.setPadding(0,dp(6),0,0);status.setMaxLines(3);status.setEllipsize(android.text.TextUtils.TruncateAt.END);details.addView(status);identity.addView(details,new LinearLayout.LayoutParams(0,-2,1));BiliAuxiliaryUi.add(mediaBody,identity,12);
         LinearLayout timeline=BiliAuxiliaryUi.row(this);seek=new SeekBar(this);seek.setMax(10000);seek.setContentDescription("电脑播放进度");seek.setProgressTintList(ColorStateList.valueOf(NativeActionTokens.primary(true)));timeline.addView(seek,new LinearLayout.LayoutParams(0,dp(48),1));time=BiliAuxiliaryUi.supporting(this,"");time.setGravity(Gravity.END);time.setMaxLines(2);timeline.addView(time,new LinearLayout.LayoutParams(-2,-2));mediaBody.addView(timeline);BiliAuxiliaryUi.add(page,media,16);
         seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){public void onStartTrackingTouch(SeekBar bar){dragging=true;}public void onProgressChanged(SeekBar bar,int value,boolean user){}public void onStopTrackingTouch(SeekBar bar){dragging=false;send("seek",state.optDouble("duration")*bar.getProgress()/10000);}});
+        mediaBody.addView(button("转到本机继续播放",this::continueHere));
         LinearLayout actions=MediaStyle.actionRow(this);actions.setBaselineAligned(false);LinearLayout.LayoutParams transport=new LinearLayout.LayoutParams(-1,-2);transport.setMargins(0,dp(24),0,0);page.addView(actions,transport);
         PlaybackIconButton back=new PlaybackIconButton(this,"backward","电脑后退 10 秒");back.setOnClickListener(v->send("jump",-10));
         togglePlayback=new PlaybackIconButton(this,"play","电脑播放 / 暂停");togglePlayback.setOnClickListener(v->send("toggle",null));
@@ -86,6 +87,25 @@ public final class RemoteActivity extends Activity {
     private void send(String action,Object value){try{JSONObject command=new JSONObject().put("action",action);if(value!=null)command.put("value",value);send(command);}catch(Exception error){status.setText(error.getMessage());}}
     private void send(JSONObject command){network.execute(()->{try{JSONObject result=api.post("/api/remote",command);runOnUiThread(()->{if(!isDestroyed()){commandId=result.optString("command_id");status.setText("命令已发送，等待电脑执行");}});}catch(Exception error){runOnUiThread(()->{if(!isDestroyed())status.setText("遥控失败："+error.getMessage());});}});}
     private String clock(double seconds){long value=(long)Math.max(0,seconds);return String.format(java.util.Locale.ROOT,"%d:%02d:%02d",value/3600,value/60%60,value%60);}
+    private boolean transferring;
+    private void continueHere(){
+        if(transferring)return;
+        long file=state.optLong("file_id"),work=state.optLong("work_id");
+        if(!state.optBoolean("active")||file<=0||work<=0){status.setText("电脑当前没有可接力的视频");return;}
+        transferring=true;
+        int ticket=generation;
+        network.execute(()->{
+            try{
+                JSONObject paused=PlaybackHandoff.request(api,new JSONObject().put("action","pause").put("file_id",file),file);
+                runOnUiThread(()->{
+                    if(!active||ticket!=generation||isDestroyed())return;
+                    startActivity(new android.content.Intent(this,PlayerActivity.class).putExtra("work_id",work)
+                        .putExtra("file_id",file).putExtra("start_position",paused.optDouble("position",0)));
+                });
+            }catch(Exception error){runOnUiThread(()->{if(!isDestroyed())Toast.makeText(this,"接力失败："+error.getMessage(),Toast.LENGTH_LONG).show();});}
+            finally{runOnUiThread(()->transferring=false);}
+        });
+    }
     private void poll(){
         if(polling||!active)return;polling=true;int ticket=generation;
         network.execute(()->{try{JSONObject result=api.get("/api/remote");runOnUiThread(()->{

@@ -78,12 +78,17 @@ class DesktopRemote(QObject):
                     work=self.window.library.work(command['work_id'])
                     file=next((f for f in work['files'] if f['id']==command.get('file_id')),None) if command.get('file_id') else self.window.library.resume_file(work['id'])
                     if file is None:raise ValueError('影片没有此视频')
+                    if 'position' in command:
+                        file={**file,'position':command['position'],'completed':False}
                     self.window.play_file(file)
                     if not player.file or player.file['id']!=file['id']:raise ValueError('视频文件离线或已移动')
                 elif not player.is_open() or not player.file:raise ValueError('电脑当前没有播放视频')
                 elif action=='toggle':player.toggle()
                 elif action=='play':player.media.play()
-                elif action=='pause':player.media.pause()
+                elif action=='pause':
+                    if command.get('file_id',player.file['id'])!=player.file['id']:
+                        raise ValueError('电脑播放的视频已切换')
+                    player.media.pause()
                 elif action=='jump':player.jump(int(value*1000))
                 elif action=='seek':player.timeline.setValue(min(player.media.duration(),int(value*1000)));player.seek()
                 elif action=='volume':player.volume.setValue(int(value))

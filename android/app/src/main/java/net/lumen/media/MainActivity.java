@@ -407,8 +407,8 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
         View tabs=BiliMainUi.tabs(this,labels,selected,index->{String current=actresses?"actresses":kind;if(types[index].equals(current))return;resetBrowseFilters();mainPage="library";actresses=index==6;kind=actresses?"":types[index];showLibrary();});tabs.setTag("libraryCategory");tabs.setContentDescription("媒体分类，包含Fans与女演员");root.addView(tabs,new LinearLayout.LayoutParams(-1,-2));
     }
     private void showListActions(View anchor){
-        PopupMenu menu=new PopupMenu(this,anchor);if(savedList.isEmpty())menu.getMenu().add("保存当前筛选为片单");menu.getMenu().add("顺序播放当前列表");menu.getMenu().add("随机播放当前列表");menu.getMenu().add("手机播放队列");
-        menu.setOnMenuItemClickListener(item->{switch(item.getTitle().toString()){case "保存当前筛选为片单":saveSmartList();break;case "顺序播放当前列表":if(api!=null)shuffleQueue(api,listPath(),browseLibraryScope(),false,true);break;case "随机播放当前列表":shuffle();break;default:queueEditor();}return true;});menu.show();
+        PopupMenu menu=new PopupMenu(this,anchor);if(savedList.isEmpty())menu.getMenu().add("保存当前筛选为片单");menu.getMenu().add("顺序播放当前列表");menu.getMenu().add("随机播放当前列表");menu.getMenu().add("手机播放队列");if(posters!=null&&!otherVideosBrowse())menu.getMenu().add("恢复自动列数");
+        menu.setOnMenuItemClickListener(item->{switch(item.getTitle().toString()){case "恢复自动列数":posters.autoColumns();break;case "保存当前筛选为片单":saveSmartList();break;case "顺序播放当前列表":if(api!=null)shuffleQueue(api,listPath(),browseLibraryScope(),false,true);break;case "随机播放当前列表":shuffle();break;default:queueEditor();}return true;});menu.show();
     }
     void showLibrary() {
         if(discovery){showDiscoveryPage();return;}
@@ -854,6 +854,21 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
                     card.setForeground(androidx.appcompat.content.res.AppCompatResources.getDrawable(this,ripple.resourceId));
                 card.setFocusable(true);
                 card.setOnClickListener(view->openDetail(id));
+                JSONArray reasons=work.optJSONArray("reasons");
+                if(recommended&&reasons!=null&&reasons.length()>0){
+                    TextView reason=text(reasons.optString(0),11,MUTED);
+                    reason.setMaxLines(1);reason.setEllipsize(android.text.TextUtils.TruncateAt.END);card.addView(reason);
+                }
+                card.setOnLongClickListener(view->{
+                    PopupMenu menu=new PopupMenu(this,view);
+                    menu.getMenu().add("查看详情").setOnMenuItemClickListener(item->{openDetail(id);return true;});
+                    if(work.optInt("file_count")>0){
+                        menu.getMenu().add("继续播放").setOnMenuItemClickListener(item->{
+                            startActivity(new Intent(this,PlayerActivity.class).putExtra("work_id",id).putExtra("queue",false));return true;});
+                        menu.getMenu().add("加入手机播放队列").setOnMenuItemClickListener(item->{addToPhoneQueue(id);return true;});
+                    }
+                    menu.show();return true;
+                });
                 posters.addView(card,new android.view.ViewGroup.LayoutParams(width,-2));
             }
             offset+=items.length();

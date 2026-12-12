@@ -108,6 +108,7 @@ def public_resume(library, work, resume):
 def public_work(work, detail=False, *, library=None):
     result = {key: work[key] for key in ['id','kind','title','year','rating','favorite','watchlist','disliked','liked','added']}
     result['title'] = display_title(work)
+    if work.get('reasons'):result['reasons']=work['reasons']
     result['release_date'] = release_day(work)
     cover_route = f"/api/works/{work['id']}/cover"
     remote = work['sources'] and isinstance(work['metadata'].get('poster'), str) and work['metadata']['poster'] and 'poster' not in work['locked']
@@ -143,6 +144,7 @@ def public_work(work, detail=False, *, library=None):
                               for index,a in enumerate(work['metadata'].get('actors',[]))],
                       sources=[{k:s[k] for k in ['site','url','rating']} for s in work['sources']],
                       files=[{**{k:f[k] for k in ['id','season','episode','duration','position','completed']},
+                              'preview':f"/api/files/{f['id']}/preview",'part_number':f.get('part_number'),
                               'overview':f.get('overview',''),'stills':[f"/api/files/{f['id']}/stills/{index}" for index,_ in enumerate(f.get('stills',[])[:40])],
                               'name':f.get('title') or Path(f['path']).name,'stream':f"/api/files/{f['id']}/stream"} for f in work['files']])
         if work['kind'] == 'fans':
@@ -251,6 +253,8 @@ class LanServer:
         lib.close()
         self.lock = threading.RLock()
         self.sessions = {}
+        self.file_connections = {}
+        self.deleting = {}
         self.http = None
         self.thread = None
         self.discovery = None
@@ -266,6 +270,31 @@ class LanServer:
         self.bookmark_pool=ThreadPoolExecutor(max_workers=1,thread_name_prefix='Bookmark')
         self.bookmark_slots=threading.BoundedSemaphore(8)
         self.closing=threading.Event()
+
+    def check_playable(self, file_id):
+        # Called with self.lock held. Expiry recovers from a lost GUI process.
+        if self.deleting.get(file_id, 0) > self.clock():
+            raise ApiError(409, '正在删除此视频')
+        self.deleting.pop(file_id, None)
+
+    def prepare_delete(self, file_ids, active):
+        selected = set(file_ids)
+        with self.lock:
+            if not active:
+                for key in selected:
+                    self.deleting.pop(key, None)
+                return
+            deadline = self.clock() + 120
+            self.deleting.update(dict.fromkeys(selected, deadline))
+            for key, state in list(self.sessions.items()):
+                if state['file_id'] in selected:
+                    self.sessions.pop(key)
+            connections = [conn for conn, key in self.file_connections.items() if key in selected]
+        for conn in connections:
+            try:
+                conn.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
 
     def capture_bookmark(self,identifier):
         if self.closing.is_set() or not self.bookmark_slots.acquire(blocking=False):return
@@ -517,6 +546,18 @@ class LanServer:
                             target=Path(images[index]).resolve()
                             if not target.is_relative_to((service.directory/'cache').resolve()):raise ApiError(403,'剧照路径不在缓存内')
                             return self.send_file(target,'image/jpeg')
+                        match = re.fullmatch(r'/api/files/(\d+)/preview',path)
+                        if match:
+                            from .timeline import frame
+                            import subprocess
+                            file=self.file(library,int(match[1]))
+                            second=int(query.get('second',['-1'])[0])
+                            if not 0<=second<=864000:raise ApiError(400,'预览时间无效')
+                            with service.lock:service.check_playable(file['id'])
+                            try:target=frame(service.directory,file,second,service.closing.is_set)
+                            except (OSError,ValueError,subprocess.SubprocessError):
+                                raise ApiError(503,'未能获取视频预览')
+                            return self.send_file(target,'image/jpeg')
                         match = re.fullmatch(r'/api/files/(\d+)/thumbnail',path)
                         if match:
                             from .artwork import file_thumbnail_path, capture_file_thumbnail
@@ -565,13 +606,13 @@ class LanServer:
                         if match:
                             file=self.file(library,int(match[1])); target=Path(file['path']).resolve()
                             if match[2]=='stream' and match[3] is None:
-                                return self.send_file(target,mimetypes.guess_type(target.name)[0] or 'application/octet-stream')
+                                return self.send_media(file['id'],target,mimetypes.guess_type(target.name)[0] or 'application/octet-stream')
                             subtitles=sorted(p for p in target.parent.iterdir() if p.is_file() and not p.is_symlink() and p.suffix.lower() in {'.srt','.vtt','.ass','.ssa'} and (p.stem==target.stem or p.name.startswith(target.stem+'.')))
                             types={'.srt':'application/x-subrip','.vtt':'text/vtt','.ass':'text/x-ssa','.ssa':'text/x-ssa'}
                             if match[3] is not None:
                                 index=int(match[3])
                                 if index>=len(subtitles):raise ApiError(404,'字幕不存在')
-                                return self.send_file(subtitles[index],types[subtitles[index].suffix.lower()])
+                                return self.send_media(file['id'],subtitles[index],types[subtitles[index].suffix.lower()])
                             return self.send_json(200,{'items':[{'name':p.name,'mime':types[p.suffix.lower()],'url':f'/api/files/{file["id"]}/subtitles/{i}'} for i,p in enumerate(subtitles)]})
                     else:
                         if path == '/api/discovery/search':
@@ -679,6 +720,7 @@ class LanServer:
                                 with library.db:
                                     library.db.execute('UPDATE files SET duration=? WHERE id=?',(file['duration'],file['id']))
                             with service.lock:
+                                service.check_playable(file['id'])
                                 service.expire(library)
                                 if len(service.sessions)>=128:raise ApiError(429,'活动播放会话过多')
                                 session=uuid.uuid4().hex
@@ -735,7 +777,7 @@ class LanServer:
                 if saved_ids is not None:items = [work for work in items if work['id'] in saved_ids]
                 if path == '/api/recommendations':
                     selected = {work['id']:work for work in items}
-                    items = [selected[work['id']] for work in library.recommendations() if work['id'] in selected]
+                    items = [{**selected[work['id']],'reasons':work.get('reasons',[])} for work in library.recommendations() if work['id'] in selected]
                 return items
 
             def media_id(self,query):
@@ -803,6 +845,16 @@ class LanServer:
                 if not target.is_relative_to(Path(row['root']).resolve()):raise ApiError(403,'文件不在媒体目录内')
                 if not target.is_file():raise ApiError(404,'媒体文件离线')
                 return dict(row)
+
+            def send_media(self, file_id, path, mime):
+                with service.lock:
+                    service.check_playable(file_id)
+                    service.file_connections[self.connection] = file_id
+                try:
+                    return self.send_file(path, mime)
+                finally:
+                    with service.lock:
+                        service.file_connections.pop(self.connection, None)
 
             def send_file(self,path,mime,*,modified_date=''):
                 with path.open('rb') as stream:

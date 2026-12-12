@@ -116,6 +116,24 @@ class Settings(ManagementDialog):
             self.library.set_setting('background_concurrency',value);window.task_budget.set_limit(value);window.start_queued_jobs()
         parallel.currentIndexChanged.connect(concurrency)
         form.add_setting('后台任务并发上限', '限制同时运行的后台处理数量。', parallel)
+        engine = QComboBox()
+        engine.setObjectName('scanEngine')
+        engine.addItems(['内置扫描', 'Everything（ES）'])
+        engine.setCurrentIndex(int(bool(self.library.setting('everything_es', ''))))
+        def select_engine(index):
+            from PySide6.QtWidgets import QFileDialog
+            path = ''
+            if index:
+                path, _ = QFileDialog.getOpenFileName(self, '选择 Everything 命令行工具 es.exe',
+                                                       self.library.setting('everything_es', ''), 'Everything CLI (es.exe)')
+                if not path:
+                    engine.setCurrentIndex(int(bool(self.library.setting('everything_es', ''))))
+                    return
+            self.library.set_setting('everything_es', path)
+            engine.setToolTip(path)
+        engine.setToolTip(self.library.setting('everything_es', ''))
+        engine.activated.connect(select_engine)
+        form.add_setting('目录扫描方式', 'Everything 需运行并索引媒体目录。选择官方 es.exe 后用于导入、刷新和监控。查询失败或无结果时自动使用内置扫描。', engine)
         form.addRow(button('打开媒体管理…',lambda:self.open_management('directories')))
         form.addRow(text_label('数据安全', 'managementGroup'))
         backup_row = QHBoxLayout()

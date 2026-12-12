@@ -16,7 +16,8 @@ def test_batch_ui_uses_selected_scope_source_and_fill_only_default(qapp,tmp_path
             'items':[{'name':'Local actor','reason':'已保存头像'}]}
     def batch(library,plugin_ids,**kwargs):calls.append((plugin_ids,kwargs));return result
     monkeypatch.setattr('lumen.actor_batch_ui.fetch_actor_portraits',batch)
-    def run_job(title,function,callback):
+    def run_job(title,function,callback, *, resource):
+        assert resource=='network'
         jobs.append(title)
         def progress(*args):pass
         progress.cancelled=lambda:False

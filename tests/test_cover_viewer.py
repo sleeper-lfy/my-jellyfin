@@ -37,7 +37,10 @@ def test_detail_cover_click_and_keyboard_open_single_image_without_changing_page
 def test_large_image_reads_keep_gui_responsive_and_only_newest_navigation_is_loaded(qapp,tmp_path,monkeypatch):
     from lumen import images
     entered=threading.Event();release=threading.Event();reads=[];gui_thread=threading.get_ident()
+    original_decode=images.decode
     def slow_decode(path,size):
+        # Other windows can still have cache requests in flight.
+        if path not in ('first','skipped','latest'):return original_decode(path,size)
         assert threading.get_ident()!=gui_thread
         reads.append(path)
         if path=='first':entered.set();release.wait(4)

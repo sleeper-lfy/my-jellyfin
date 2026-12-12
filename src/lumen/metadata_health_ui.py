@@ -176,7 +176,7 @@ def show_metadata_health(window):
         def repair_job(library,p):
             try:return repair_many(library,identifiers,images_only=images_only,force=force,dates_only=dates_only,plugin_ids=providers,progress=p,cancelled=p.cancelled)
             except Exception as error:return {'fatal':'修复未完成：'+str(error)}
-        window.run_job('强制更新影片资料' if force else '补上映 / 首播日期' if dates_only else '重试缺失图片' if images_only else '补全缺失影片资料',repair_job,complete)
+        window.run_job('强制更新影片资料' if force else '补上映 / 首播日期' if dates_only else '重试缺失图片' if images_only else '补全缺失影片资料',repair_job,complete,resource='network')
     def change_mode():
         note.setText('强制模式会覆盖已有展示资料、自选图片、锁定及 NFO 字段；保留个人评分、喜欢／收藏等个人状态和播放记录。请选择需要更新的影片，执行前会列出范围。' if mode.currentData()=='force' else
                      '只补充缺失资料与图片，保留现有内容、NFO 和锁定字段。选择表格中的影片可缩小处理范围。')

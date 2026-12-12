@@ -1,4 +1,5 @@
 """Local creator collections: directory identity, no episodic or site matching."""
+from .file_index import enumerate_files
 import hashlib
 import json
 import os
@@ -169,7 +170,7 @@ def import_folder(library, root, progress=None, fast=False, cancelled=None, cand
     try:
         report(0,0,'扫描 Fans 作者目录',root,True)
         paths=[];last_scan=time.monotonic()
-        for candidate in root.rglob('*') if candidates is None else map(Path,candidates):
+        for candidate in enumerate_files(library, root, cancelled, progress) if candidates is None else map(Path,candidates):
             check_cancelled(cancelled)
             if candidate.suffix.lower() in VIDEO_EXTENSIONS and not in_move_staging(candidate) and candidate.is_file() and not candidate.is_symlink() and root in candidate.resolve().parents:paths.append(candidate)
             if time.monotonic()-last_scan>=.25:

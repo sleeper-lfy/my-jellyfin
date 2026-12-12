@@ -215,3 +215,17 @@ def test_background_worker_uses_the_actual_application_entry(tmp_path):
                             env=environment, capture_output=True, timeout=15)
     assert result.returncode == 0, result.stderr.decode()[-2000:]
     assert json.loads(result_path.read_text())['status'] == 'done'
+
+
+def test_delete_suspends_selected_streams_in_owner_process(tmp_path):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from lumen.desktop_client import RuntimeLanServer
+    server=Mock()
+    owner=DesktopRuntime(tmp_path,tray=False,open_window=False,service=SimpleNamespace(server=server,budget=TaskBudget()))
+    client=SimpleNamespace(command=lambda action,**fields:owner._dispatch(action,fields))
+    proxy=RuntimeLanServer(client)
+    proxy.prepare_delete([17],True)
+    server.prepare_delete.assert_called_once_with([17],True)
+    proxy.prepare_delete([17],False)
+    server.prepare_delete.assert_called_with([17],False)

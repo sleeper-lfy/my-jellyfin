@@ -235,3 +235,26 @@ def test_pending_media_backs_off_and_retries_after_tool_configuration(library, v
         assert launches == [('media', 2), ('media', 2 + delay)]
     finally:
         service.stop()
+
+
+def test_stalled_discovery_releases_slot_and_allows_next_task(library,monkeypatch):
+    from types import SimpleNamespace
+    from lumen import background_service
+    def command(job,directory,cancel_file,result_file):
+        return [sys.executable,'-c','import time; time.sleep(60)' if job=='discovery' else 'pass']
+    service=BackgroundService(library.directory,command_factory=command)
+    elapsed=[0]
+    monkeypatch.setattr(background_service,'time',SimpleNamespace(monotonic=lambda:elapsed[0]))
+    try:
+        assert service._start_job('discovery')
+        wait_until(lambda:service._job and service._job.tree is not None)
+        elapsed[0]=610
+        wait_until(lambda:service._job.cancelled.is_set())
+        elapsed[0]=640
+        wait_until(lambda:service._job is None)
+        assert service._last_job['error_type']=='TimeoutError' and service.budget.active==0
+        assert service._start_job('media')
+        wait_until(lambda:service._job is None)
+        assert service._last_job['status']=='ok'
+    finally:
+        service.stop()

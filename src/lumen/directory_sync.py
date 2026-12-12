@@ -2,6 +2,7 @@
 import os
 import time
 from pathlib import Path
+from .file_index import enumerate_files
 from .core import MOVE_STAGING_PREFIXES, VIDEO_EXTENSIONS, check_cancelled
 from .ingestion import enqueue
 
@@ -28,7 +29,7 @@ def scan_directories(library,configs,progress=None,cancelled=None,clock=time.tim
         root=Path(config['path']).resolve();kind=config['kind']
         if progress:progress(index,len(configs),'刷新目录 · '+str(root))
         try:
-            videos=scan_tree(root,cancelled)
+            videos=enumerate_files(library, root, cancelled, progress, scan_tree)
             ready=[]
             for path in videos:
                 check_cancelled(cancelled)

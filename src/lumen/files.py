@@ -28,10 +28,10 @@ def plan_delete(library, work_id, file_ids=None):
         cache = library.db.execute('SELECT size FROM import_cache WHERE file_id=?', (f['id'],)).fetchone()
         sizes.append(cache['size'] if cache and cache['size'] else None)
     total = sum(size for size in sizes if size is not None)
-    return {'paths': [f['path'] for f in work['files']], 'known_size': all(size is not None for size in sizes), 'bytes': total}
+    return {'files': {f['id']:f['path'] for f in work['files']}, 'paths': [f['path'] for f in work['files']], 'known_size': all(size is not None for size in sizes), 'bytes': total}
 
 
-def execute_delete(library, work_id, progress=None, cancelled=None, file_ids=None):
+def execute_delete(library, work_id, progress=None, cancelled=None, file_ids=None, *, confirmed_files=None):
     """Delete every recorded video plus its sidecars, then drop the library entry.
 
     Any missing or undeletable file aborts with the entry intact for a retry."""
@@ -43,9 +43,18 @@ def execute_delete(library, work_id, progress=None, cancelled=None, file_ids=Non
         work={**work,'files':[file for file in all_files if file['id'] in wanted]}
     if not work['files']:
         raise ValueError('该条目没有本地视频文件')
-    marks=','.join('?' for file in work['files'])
-    if library.db.execute(f'SELECT 1 FROM sessions WHERE file_id IN ({marks}) AND ended IS NULL', [file['id'] for file in work['files']]).fetchone():
-        raise ValueError('请先停止该作品的播放，再删除本地文件')
+    if confirmed_files is not None:
+        if {f['id']:f['path'] for f in work['files']} != confirmed_files:
+            raise ValueError('视频选择或路径已变更，请重新确认删除')
+        # The UI has stopped local players and suspended LAN streams for these IDs.
+        from .core import now
+        with library.db:
+            library.db.executemany('UPDATE sessions SET ended=? WHERE file_id=? AND ended IS NULL',
+                                   [(now(), key) for key in confirmed_files])
+    else:
+        marks=','.join('?' for file in work['files'])
+        if library.db.execute(f'SELECT 1 FROM sessions WHERE file_id IN ({marks}) AND ended IS NULL', [file['id'] for file in work['files']]).fetchone():
+            raise ValueError('请先停止该作品的播放，再删除本地文件')
     videos, missing = [], []
     sidecars = []
     for f in work['files']:
@@ -62,21 +71,31 @@ def execute_delete(library, work_id, progress=None, cancelled=None, file_ids=Non
         raise ValueError('以下视频当前不存在或所在磁盘离线，未执行删除；如文件已永久移除请改用“仅移出媒体库”：\n' + '\n'.join(missing))
     untouched=[Path(file['path']) for file in all_files if file['id'] not in {item['id'] for item in work['files']}]
     sidecars=[path for path in sidecars if not any(path.parent==other.parent and (path.stem==other.stem or path.name.startswith(other.stem+'.')) for other in untouched)]
-    targets = list(dict.fromkeys([*sidecars, *videos]))
+    targets = list(dict.fromkeys([*videos, *sidecars]))
     total = len(targets)
     errors = []
     for index, target in enumerate(targets):
         check_cancelled(cancelled)
         if progress:
             progress(index, total, target.name)
-        try:
-            target.unlink()
-        except OSError as error:
-            errors.append(f'{target}：{error}')
-    if progress:
-        progress(total, total, '删除完成')
+        for attempt in range(6):
+            try:
+                target.unlink()
+                break
+            except OSError as error:
+                if isinstance(error, PermissionError) and attempt < 5:
+                    import time
+                    time.sleep(.1 * (attempt + 1))
+                    check_cancelled(cancelled)
+                    continue
+                errors.append(f'{target}：{error}')
+                break
+        if errors:
+            break
     if errors:
         raise ValueError('以下文件未能删除，条目已保留，可重试或改用“仅移出媒体库”：\n' + '\n'.join(errors))
+    if progress:
+        progress(total, total, '删除完成')
     if file_ids is None:
         library.remove_catalog(work_id)
         return {'deleted':total}
@@ -91,7 +110,12 @@ def safe_name(value):
     return value
 
 
-def plan_move(library, work_id, destination, rule=None, cancelled=None, media_library_id=None, file_ids=None):
+def file_snapshot(path):
+    info = path.stat()
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def plan_move(library, work_id, destination, rule=None, cancelled=None, media_library_id=None, file_ids=None, *, preview_only=False):
     """Build a read-only, fully checked move plan; execution revalidates its hashes."""
     from .organize_templates import load_rule, validate_rule, destinations, companion_copies
     def hash_file(path):return fingerprint(path,cancelled=cancelled) if cancelled else fingerprint(path)
@@ -122,8 +146,10 @@ def plan_move(library, work_id, destination, rule=None, cancelled=None, media_li
                 continue
             if target.exists():
                 raise FileExistsError(f'目标已存在：{target}')
-            pairs.append({'source': str(p), 'target': str(target), 'digest': hash_file(p), 'file_id': f['id'] if p == source else None,
-                          'root': str(root), 'state': 'pending'})
+            verification = ({'snapshot': file_snapshot(p)} if preview_only and p == source
+                            else {'digest': hash_file(p)})
+            pairs.append({'source': str(p), 'target': str(target), **verification,
+                          'file_id': f['id'] if p == source else None, 'original_root': f['root'], 'root': str(root), 'state': 'pending'})
     copies = companion_copies(work, items, pairs, root)
     shared = {str(source) for source, target in copies}
     for pair in pairs:
@@ -163,9 +189,11 @@ def execute_move(library, pairs=None, task_id=None, cancelled=None):
         row = library.db.execute('SELECT payload FROM tasks WHERE id=? AND kind="move"', (task_id,)).fetchone()
         if not row:
             raise ValueError('整理任务不存在')
-        pairs = json.loads(row[0])
+        data = json.loads(row[0])
+        pairs = data if isinstance(data,list) else data['pairs']
     def save(status, error=None):
-        library.task(task_id, 'move', status, pairs, {'completed': sum(p['state'] == 'done' for p in pairs), 'total': len(pairs)}, error)
+        payload={'title':'撤销文件整理' if task_id.startswith('undo-') else '文件整理', 'pairs':pairs}
+        library.task(task_id, 'move', status, payload, {'completed': sum(p['state'] == 'done' for p in pairs), 'total': len(pairs)}, error)
     save('running')
     try:
         for p in pairs:
@@ -240,3 +268,40 @@ def execute_move(library, pairs=None, task_id=None, cancelled=None):
         save('failed', str(exc))
         raise
     return task_id
+
+def undo_move(library, identifier, cancelled=None, progress=None):
+    """Validate the entire inverse before publishing any file. Shared copies stay put."""
+    row=library.db.execute("SELECT payload FROM tasks WHERE id=? AND kind='move' AND status='done'",(identifier,)).fetchone()
+    if not row or identifier.startswith('undo-'):
+        raise ValueError('只能撤销已完成的整理任务')
+    undo_id='undo-'+identifier
+    if library.db.execute('SELECT 1 FROM tasks WHERE id=?',(undo_id,)).fetchone():
+        raise ValueError('已创建撤销任务，请查看该任务或恢复未完成的撤销')
+    payload=json.loads(row[0])
+    items=payload if isinstance(payload,list) else payload['pairs']
+    reverse=[]
+    for index,item in enumerate(items):
+        check_cancelled(cancelled)
+        if item.get('keep_source'):continue
+        source=Path(item['target']);target=Path(item['source'])
+        if progress:progress(index,len(items),'检查撤销 · '+source.name)
+        if not item.get('original_root'):
+            raise ValueError('旧记录缺少原媒体根目录，不能安全撤销')
+        root=Path(item['original_root'])
+        if (not root.is_dir() or target.is_symlink() or target.exists()
+                or not target.resolve().is_relative_to(root.resolve())
+                or library.db.execute('SELECT 1 FROM files WHERE path=?',(str(target),)).fetchone()):
+            raise ValueError('原目录不可用或位置已被占用：'+str(target))
+        if (source.is_symlink() or not source.is_file() or not source.resolve().is_relative_to(Path(item['root']).resolve())
+                or fingerprint(source,cancelled=cancelled)!=item['digest']):
+            raise ValueError('整理后的文件缺失或已改变：'+str(source))
+        if item['file_id'] is not None:
+            file=library.db.execute('SELECT path,root FROM files WHERE id=?',(item['file_id'],)).fetchone()
+            if not file or tuple(file)!=(str(source),item['root']):
+                raise ValueError('媒体记录已改变，请重新核对')
+            if library.db.execute('SELECT 1 FROM sessions WHERE file_id=? AND ended IS NULL',(item['file_id'],)).fetchone():
+                raise ValueError('视频仍在播放，请停止后再撤销')
+        reverse.append(dict(source=str(source),target=str(target),root=str(root),file_id=item['file_id'],
+                            digest=item['digest'],state='pending'))
+    if not reverse:raise ValueError('没有可撤销的移动文件')
+    return execute_move(library,reverse,task_id=undo_id,cancelled=cancelled)

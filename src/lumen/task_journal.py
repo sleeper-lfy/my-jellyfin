@@ -4,6 +4,10 @@ from .core import Library
 from .core import check_cancelled
 
 
+def lane_limit(resource):
+    return 2 if resource == 'network' else 1
+
+
 class TaskBudget:
     """Shared concurrency, resource lanes and cooperative playback yielding.
 
@@ -19,7 +23,7 @@ class TaskBudget:
     def set_playback(self,playing):
         with self.condition:self.playback=bool(playing);self.condition.notify_all()
     def acquire(self,cancelled=None,*,resource=None,background=False):
-        if resource not in (None,'disk','cpu','network'):raise ValueError('未知后台资源类型')
+        if resource not in (None,'disk','cpu','network','download'):raise ValueError('未知后台资源类型')
         ticket=object();waiter=(ticket,background,resource)
         with self.condition:self.waiters.append(waiter)
         try:
@@ -27,7 +31,7 @@ class TaskBudget:
                 check_cancelled(cancelled)
                 with self.condition:
                     eligible=[w for w in self.waiters if not (w[1] and self.playback)
-                              and (w[2] is None or self.resources.get(w[2],0)<(2 if w[2]=='network' else 1))]
+                              and (w[2] is None or self.resources.get(w[2],0)<lane_limit(w[2]))]
                     first=min(eligible,key=lambda w:w[1]) if eligible else None
                     if not self.paused and self.active<self.limit and first is waiter:
                         self.active+=1;self.resources[resource]=self.resources.get(resource,0)+1

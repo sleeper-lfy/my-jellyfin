@@ -287,3 +287,21 @@ def test_phone_recovery_is_idempotent_and_does_not_overwrite_desktop_changes(lan
     assert not client.post('/api/playback/recover',json={**payload,'revision':saved['revision']}).json()['applied']
     assert library.work(work['id'])['files'][0]['position']==250
     assert library.db.execute('SELECT watched FROM sessions WHERE id=?',(start['session_id'],)).fetchone()[0]==0
+
+
+def test_deletion_interrupts_only_selected_stream_and_blocks_reopen(lan,library):
+    from unittest.mock import Mock
+    client,server,source,_=lan
+    key=library.query()[0]['files'][0]['id']
+    response=client.post('/api/playback/start',json={'file_id':key})
+    assert response.status_code==200
+    first,other=Mock(),Mock()
+    server.file_connections.update({first:key,other:key+1})
+    server.prepare_delete([key],True)
+    first.shutdown.assert_called_once()
+    other.shutdown.assert_not_called()
+    assert not server.sessions
+    assert client.get(f'/api/files/{key}/stream').status_code==409
+    assert client.post('/api/playback/start',json={'file_id':key}).status_code==409
+    server.prepare_delete([key],False)
+    assert client.get(f'/api/files/{key}/stream').content==source.read_bytes()

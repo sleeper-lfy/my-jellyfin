@@ -142,3 +142,73 @@ def test_right_click_menus_offer_delete_for_local_works(qapp, tmp_path, monkeypa
         assert '删除本地文件…' not in actions and '仅移出媒体库…' in actions
     finally:
         window.close()
+
+
+def test_confirmed_delete_closes_only_target_and_clears_abandoned_session(qapp,tmp_path,monkeypatch):
+    from test_pc_stability import until
+    from lumen.server import LanServer
+    from unittest.mock import Mock
+    window=MainWindow(tmp_path/'delete-stale')
+    for timer in (window.resource_scheduler,window.scheduler,window.media_scheduler,window.watch_scheduler):timer.stop()
+    work,video=imported_work(window.library,tmp_path)
+    selected=work['files'][0]['id']
+    other=window.library.work(add_work(window.library,'Other film'))
+    keep=other['files'][0]['id']
+    server=LanServer(window.library.directory)
+    window.lan_server=server
+    players=[SimpleNamespace(file={'id':key},close=Mock(),mpv_backend=False,media=Mock()) for key in (selected,keep)]
+    monkeypatch.setattr(window,'playback_players',lambda:players)
+    monkeypatch.setattr('lumen.ui.QMessageBox',FakeBox)
+    with window.library.db:
+        for key in (selected,keep):
+            server.sessions[str(key)]={'file_id':key,'time':server.clock(),'playing':True}
+            window.library.db.execute("INSERT INTO sessions(id,file_id,started) VALUES (?,?,?)",(str(key),key,'2025-01-01'))
+        window.library.db.execute("INSERT INTO sessions(id,file_id,started) VALUES ('crash',?,?)",(selected,'2025-01-01'))
+    try:
+        FakeBox.answer=FakeBox.StandardButton.Cancel
+        window.delete_work_files(work['id'])
+        assert video.exists() and not players[0].close.called and len(server.sessions)==2
+        FakeBox.answer=FakeBox.StandardButton.Ok
+        window.delete_work_files(work['id'])
+        until(qapp,lambda:not window.jobs)
+        assert not video.exists() and not window.deleting_files and not server.deleting
+        players[0].close.assert_called_once()
+        players[0].media.setSource.assert_called_once()
+        players[1].close.assert_not_called()
+        assert list(server.sessions)==[str(keep)]
+        assert [r[0] for r in window.library.db.execute('SELECT file_id FROM sessions WHERE ended IS NULL')]==[keep]
+    finally:
+        window.lan_server=None
+        monkeypatch.undo()
+        window.close()
+
+
+def test_release_retry_does_not_remove_sidecars_if_video_locked(library,tmp_path,monkeypatch):
+    from pathlib import Path
+    import pytest
+    work,video=imported_work(library,tmp_path)
+    original=Path.unlink
+    attempts=[]
+    def locked(path,*args,**kwargs):
+        if path==video:
+            attempts.append(path)
+            raise PermissionError('external lock')
+        original(path,*args,**kwargs)
+    monkeypatch.setattr(Path,'unlink',locked)
+    monkeypatch.setattr('time.sleep',lambda _:None)
+    with pytest.raises(ValueError,match='external lock'):
+        execute_delete(library,work['id'])
+    assert len(attempts)>1 and video.exists() and video.with_suffix('.srt').exists()
+    assert library.work(work['id'])['files']
+
+
+def test_delete_rechecks_paths_after_queue(library,tmp_path):
+    import pytest
+    work,video=imported_work(library,tmp_path)
+    confirmed=plan_delete(library,work['id'])['files']
+    replacement=tmp_path/'replacement.mp4';replacement.write_bytes(b'keep')
+    with library.db:
+        library.db.execute('UPDATE files SET path=? WHERE work_id=?',(str(replacement),work['id']))
+    with pytest.raises(ValueError,match='重新确认'):
+        execute_delete(library,work['id'],confirmed_files=confirmed)
+    assert video.exists() and replacement.exists()
