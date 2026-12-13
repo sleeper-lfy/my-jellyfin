@@ -24,7 +24,7 @@ Javinizer-Go 是宿主内置的可选按需组件，不通过此 JS API 执行�
 
 开发前请阅读[类别与标签开发指南](plugin-search.md)，内含完整示例、Agent 任务模板和验收清单。类别通过 `discover` 的 `input.category` 逐类刷新。在线 `search` 只接收名称和标签条件，当前发现页的类别不会自动传入。
 
-PC 在线栏目（未发布）通过可选的顶层 `discovery` 扩展 `discover`，使用 `feed`、`category`、`page`、`page_size` 及声明的组合条件。完整契约见[栏目实现与验收](plugin-search.md)。不要向 `capabilities` 新增自定义能力名。参考 [Internet Archive 1.2.0](../plugins/internet-archive/README.md)。
+PC 在线栏目（0.4.44 Preview 1）通过可选的顶层 `discovery` 扩展 `discover`，使用 `feed`、`category`、`page`、`page_size` 及声明的组合条件。完整契约见[栏目实现与验收](plugin-search.md)。不要向 `capabilities` 新增自定义能力名。参考 [Internet Archive 1.2.0](../plugins/internet-archive/README.md)。
 
 ## manifest.json
 

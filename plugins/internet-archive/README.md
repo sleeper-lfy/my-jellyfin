@@ -1,4 +1,4 @@
-# Internet Archive 1.2.0 · PC 影片发现（未发布）
+# Internet Archive 1.2.0 · PC 影片发现（0.4.44 Preview 1）
 
 在「影片发现 → 安装 / 更新站点来源…」选择 Internet Archive，核对授权域名 `archive.org` 后启用。已安装 1.1.0 的用户也需要执行一次更新。插件读取公开目录和图片，无需令牌，不提供媒体下载链接。
 
