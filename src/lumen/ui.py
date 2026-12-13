@@ -1715,7 +1715,7 @@ class Details(QWidget):
         from .merge_ui import merge_catalog_work
         return merge_catalog_work(self)
 
-    def scrape(self, retry=None):
+    def scrape(self, retry=None, preferred_source=None):
         from . import bangumi, tmdb
         known = {source['plugin'] for source in self.work['sources']}
         available = [p for p in Plugins(self.library).installed() if p['config'].get('enabled')
@@ -1751,6 +1751,8 @@ class Details(QWidget):
             names.append(setup_label)
         if setup_bangumi:
             names.append(bangumi_setup_label)
+        if preferred_source:
+            default=next((i for i,p in enumerate(available) if p['id']==preferred_source),default)
         name, ok = QInputDialog.getItem(self, '刮削来源', '选择刮削来源', names, default, False)
         if not ok:
             return
@@ -1761,6 +1763,8 @@ class Details(QWidget):
             self.window.settings(bangumi.ID)
             return
         plugin = next(p for p in available if p['name'] == name)
+        if preferred_source is not None:
+            self.library.set_setting('discovery_enrich:'+self.work['kind'],plugin['id'])
         initial = self.work['title']
         if plugin.get('engine') == 'javinizer-go':
             from .javinizer import work_query
@@ -2248,6 +2252,10 @@ class MainWindow(QMainWindow):
         from .discovery_images import DiscoveryImages
         self.discovery_images=DiscoveryImages(self)
         self.splitter.addWidget(self.cards)
+        from .discovery_widgets import DiscoveryPreview
+        self.discovery_preview=DiscoveryPreview(self)
+        self.splitter.addWidget(self.discovery_preview)
+        self.discovery_preview.hide()
         main.addWidget(self.splitter, 1)
         self.stats_scroll = QScrollArea()
         self.stats_scroll.setWidgetResizable(True)
@@ -2618,6 +2626,7 @@ class MainWindow(QMainWindow):
         if not preserve_history:self.navigation_history.clear();self._restore_browse_state=None
         self.navigation_back.setVisible(bool(self.navigation_history))
         if self.batch_select.isChecked():self.batch_select.setChecked(False)
+        self.discovery_preview.hide()
         self.section, self.subtab = section, 0
         self.other_videos.reset()
         self.media_library_id = BUILTIN_SCOPE if section in KINDS else None
@@ -2630,7 +2639,7 @@ class MainWindow(QMainWindow):
         while self.tabs.count():
             self.tabs.removeTab(0)
         titles = {'home':['媒体总览','继续观看','最近入库','想看'], 'movie':['影片海报墙','女演员墙'], 'series':['剧集海报墙'],
-                  'recommend':['为我推荐'], 'vr':['VR影片海报墙'], 'fans':['作者文件夹'], 'other':['混合浏览','全部视频'], 'discover':['全部发现','网站最新收录','想看清单'], 'stats':['数据概览','日趋势','周趋势','月趋势','年度报告','影片偏好','评分分布','观看历史']}
+                  'recommend':['为我推荐'], 'vr':['VR影片海报墙'], 'fans':['作者文件夹'], 'other':['混合浏览','全部视频'], 'discover':['全部发现','网站最新收录','想看清单','新发布','高分','为我推荐'], 'stats':['数据概览','日趋势','周趋势','月趋势','年度报告','影片偏好','评分分布','观看历史']}
         for text in titles[section]:
             self.tabs.addTab(text)
         self.tabs.blockSignals(False)
@@ -2639,7 +2648,9 @@ class MainWindow(QMainWindow):
         if section == 'discover':
             self.discovery_panel.reload_sources()
             self.discovery_panel.reset_view()
-        else:self.discovery_panel.token+=1
+        else:
+            self.discovery_panel.feeds.invalidate()
+            self.discovery_panel.token+=1
         self.discovery_panel.setVisible(section=='discover')
         self.refresh()
 
@@ -2647,8 +2658,17 @@ class MainWindow(QMainWindow):
         self.subtab = max(index, 0)
         if self.section == 'other':
             self.other_videos.reset()
-        if self.section=='discover' and index==1:
-            self.discovery_panel.sort.blockSignals(True);self.discovery_panel.sort.setCurrentIndex(self.discovery_panel.sort.findData('site_added'));self.discovery_panel.sort.blockSignals(False)
+        if self.section=='discover':
+            self.discovery_preview.hide()
+            self.discovery_panel.feeds.invalidate()
+            if self.discovery_panel.online_results():
+                self.filters.pop('ids',None)
+                self.discovery_panel.reset_view()
+                self.search.clear()
+            self.discovery_panel.token+=1
+        if self.section=='discover' and index in (1,3,4):
+            self.discovery_panel.sort.blockSignals(True);self.discovery_panel.sort.setCurrentIndex(self.discovery_panel.sort.findData({1:'site_added',3:'year',4:'community_rating'}[index]));self.discovery_panel.sort.blockSignals(False)
+            self.discovery_panel.descending=True;self.discovery_panel.update_direction()
             self.discovery_panel.change_sort(refresh=False)
         self.refresh()
 
@@ -2771,7 +2791,10 @@ class MainWindow(QMainWindow):
         request={'section':self.section,'tab':self.subtab,'filters':self.effective_filters(),
                  'actor_min':self.actor_min.currentData(),'actor_sort':self.actor_sort.currentData(),
                  'year':getattr(self,'report_year',__import__('datetime').datetime.now().year)}
-        if self.section=='discover':request.update(self.discovery_panel.request_fields())
+        if self.section=='discover':
+            request.update(self.discovery_panel.request_fields())
+            request['hide_owned']=self.discovery_panel.hide_owned.isChecked()
+            request['feed_order']=bool(self.discovery_panel.feeds.state and 'sort' not in self.filters)
         if self.section=='other':
             request.update(other_folder=self.other_videos.folder_id, other_limit=self.other_videos.limit,
                            other_order=self.other_videos.sort_order())
@@ -2906,9 +2929,17 @@ class MainWindow(QMainWindow):
         elif self.section == 'discover':
             items = _data['items']
             self.discovery_panel.set_facets(_data.get('facets',{}))
+            if getattr(self.discovery_preview,'identifier',None) not in {w['id'] for w in items}:
+                self.discovery_preview.hide()
             for w in items:
                 source=next(iter(w['sources']),{})
-                w['_subtitle'] = ('已入库' if w['files'] else '未入库') + ' · ' + (source.get('site_added') or w['discovered'] or '')[:10]
+                date=source.get('site_added') or w['discovered'] or ''
+                if self.subtab==3:date=w['metadata'].get('released') or w.get('year') or ''
+                subtitle=['已入库' if w['files'] else '未入库']
+                if w.get('watchlist'):subtitle.append('想看')
+                if self.subtab==5 and w.get('reasons'):subtitle.append(w['reasons'][0])
+                elif date:subtitle.append(str(date)[:10])
+                w['_subtitle']=' · '.join(subtitle)
         else:
             items = _data['items']
             if self.section == 'home' and self.subtab == 1:
@@ -2942,9 +2973,18 @@ class MainWindow(QMainWindow):
             filters.pop('kinds', None)
         discover_filtered = self.section == 'discover' and (
             self.discovery_panel.online_results() or any(self.discovery_panel.request_fields().values()))
-        if filter_tokens(filters) or discover_filtered:
+        if self.section=='discover' and self.discovery_panel.hide_owned.isChecked() and self.subtab!=5:
+            self.catalog_state.present('search','当前条件下没有未入库影片','可以显示已入库影片，或调整筛选条件。',
+                                       '显示已入库',lambda:self.discovery_panel.hide_owned.setChecked(False))
+        elif (self.section=='discover' and self.discovery_panel.feeds.spec and not self.discovery_panel.online_results()
+              and not filter_tokens(filters) and self.subtab==0):
+            self.catalog_state.present('compass','此来源暂无缓存','选择在线分类，直接浏览站点栏目。',
+                                       '浏览栏目',lambda:self.discovery_panel.feeds.load(1))
+        elif filter_tokens(filters) or discover_filtered:
             self.catalog_state.present('search', '没有符合条件的作品', '清空筛选后可以重新浏览。',
                                        '清空筛选', self.clear_empty_catalog_filters)
+        elif self.section=='discover' and self.subtab==5:
+            self.catalog_state.present('compass','暂无未入库推荐','先浏览站点栏目，收藏或标记感兴趣的影片。')
         elif self.section == 'discover':
             self.catalog_state.present('compass', '还没有发现的影片', '配置站点来源后，可以搜索或刷新新片。',
                                        '安装 / 更新站点来源…', self.discovery_panel.setup_source)
@@ -3041,10 +3081,13 @@ class MainWindow(QMainWindow):
         data = item.data(Qt.ItemDataRole.UserRole)
         if 'work_ids' in data:
             self.search_metadata('actor', data['name'])
+        elif self.section=='discover':
+            self.discovery_preview.display(data['id'])
         else:
             self.open_details(data['id'])
 
     def open_details(self, work_id, fetch=True, remember=True):
+        self.discovery_preview.hide()
         if remember and (self.detail_page is None or self.detail_page.work_id!=work_id):self._remember_navigation()
         previous = self.detail_page
         fans_state = previous.files.state() if previous and previous.is_fans and previous.work_id == work_id else None
@@ -3204,6 +3247,8 @@ class MainWindow(QMainWindow):
         if not discovered:self.media_library_id=scope;self.refresh_media_libraries()
         if discovered:
             self.source_filter.blockSignals(True);self.source_filter.setCurrentIndex(0);self.source_filter.blockSignals(False)
+            self.discovery_panel.configure_feed()
+            self.discovery_panel.update_capabilities()
             self.category_filter.blockSignals(True);self.category_filter.setCurrentIndex(0);self.category_filter.blockSignals(False)
         self.filters = {field: [value] if field == 'tags_all' else value}
         self.heading.setText(('标签：' if field == 'tags_all' else '演员：') + value)
@@ -4047,6 +4092,9 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, '影片发现', '请先安装并启用支持 discover 的插件。')
             return
         selected = self.source_filter.currentData() if self.section == 'discover' else ''
+        if selected and not any(x['id']==selected for x in plugins):
+            self.discovery_panel.show_notice('所选来源不提供列表刷新，请使用搜索站点或切换来源。')
+            return
         self.run_job('刷新影片发现', lambda lib, p: self.refresh_plugins(lib, [x['id'] for x in plugins if not selected or x['id'] == selected]),resource='network')
 
     @staticmethod
@@ -4054,7 +4102,7 @@ class MainWindow(QMainWindow):
         errors = []
         for plugin_id in ids:
             try:
-                Plugins(library).refresh(plugin_id)
+                Plugins(library).refresh(plugin_id,discovery_only=True)
             except ImportCancelled:raise
             except Exception as exc:
                 errors.append(f'{plugin_id}: {exc}')

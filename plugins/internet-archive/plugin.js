@@ -5,10 +5,10 @@ function buildRequest(input) {
         if(!m) throw new Error('请输入 archive.org/details/编号 的详情网址');
         return {url:base+'/metadata/'+m[1]};
     }
-    var category=input.category || input.config.category || 'feature_films';
+    var category=input.category || (input.feed ? '' : input.config.category) || 'feature_films';
     if(!/^[a-zA-Z0-9_-]+$/.test(category)) throw new Error('分类须为 collection 标识符');
     var q='mediatype:movies AND collection:'+category;
-    if(input.operation==='search') {
+    if(input.operation==='search' || input.query || input.tag) {
         function phrase(value) {return '"'+String(value).replace(/\\/g,'\\\\').replace(/"/g,'\\"')+'"';}
         var name=String(input.query || '').trim(),tag=String(input.tag || '').trim();
         if(!name && !tag) throw new Error('请输入影片名称或站点标签');
@@ -16,7 +16,9 @@ function buildRequest(input) {
         if(tag) q+=' AND subject:'+phrase(tag);
     }
     var fields=['identifier','title','year','date','addeddate','description','subject','creator'];
-    return {url:base+'/advancedsearch.php?q='+encodeURIComponent(q)+'&output=json&rows=50&sort[]=addeddate+desc&'+fields.map(function(f){return 'fl[]='+f;}).join('&')};
+    var sort=input.feed==='popular'?'downloads':'addeddate';
+    var page=input.page || 1;
+    return {url:base+'/advancedsearch.php?q='+encodeURIComponent(q)+'&output=json&rows=50&page='+page+'&sort[]='+sort+'+desc&sort[]=identifier+asc&'+fields.map(function(f){return 'fl[]='+f;}).join('&')};
 }
 function parseResponse(input) {
     var data=JSON.parse(input.body);

@@ -130,6 +130,8 @@ class Plugins:
             raise ValueError('无效插件 ID')
         if not set(manifest['capabilities']) <= CAPABILITIES or manifest.get('api_version') != 1:
             raise ValueError('不支持的插件接口')
+        from .discovery_feed import feed_spec
+        feed_spec(manifest)
         filters = manifest.get('search_filters', ['name'])
         if not isinstance(filters, list) or not filters or any(not isinstance(field, str) for field in filters) or not set(filters) <= {'name', 'tag'}:
             raise ValueError('search_filters 须为 name / tag 数组')
@@ -233,6 +235,8 @@ class Plugins:
         domains = manifest.get('domains')
         if not isinstance(domains, list) or not domains or any(not isinstance(domain, str) or not domain or any(char in domain for char in '/*:') for domain in domains):
             raise ValueError('内置插件须声明精确网络主机名')
+        from .discovery_feed import feed_spec
+        feed_spec(manifest)
         filters = manifest.get('search_filters', ['name'])
         if not isinstance(filters, list) or not filters or any(not isinstance(field, str) for field in filters) or not set(filters) <= {'name', 'tag'}:
             raise ValueError('search_filters 须为 name / tag 数组')
@@ -862,7 +866,7 @@ class Plugins:
                 self.library.task(uuid.uuid4().hex,'image','failed',{'plugin':plugin_id,'role':'poster-from-still'},error=str(exc))
         return work_id
 
-    def refresh(self, plugin_id, category=None):
+    def refresh(self, plugin_id, category=None, *, discovery_only=False):
         parameters = {'category': category} if category is not None else {}
         self.configure(plugin_id, {'last_attempt': time.time()})
         configuration = self.library.setting('plugin:' + plugin_id, {})
@@ -873,6 +877,14 @@ class Plugins:
             for record in records:
                 record['discovery_categories'] = [plugin_id + ':' + (category or 'default')]
             result.extend(records)
-        ids = list(dict.fromkeys(self.merge(plugin_id, item) for item in result))
+        if discovery_only:
+            from .discovery_search import _merge_discovered
+            matches = []
+            for item in result:
+                check_cancelled(getattr(self.library,'cancelled',None))
+                matches.extend(_merge_discovered(self,plugin_id,item)[0])
+            ids = list(dict.fromkeys(matches))
+        else:
+            ids = list(dict.fromkeys(self.merge(plugin_id, item) for item in result))
         self.configure(plugin_id, {'last_refresh': time.time()})
         return ids

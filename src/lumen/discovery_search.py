@@ -43,6 +43,26 @@ def _merge_discovered(manager, plugin_id, record):
     validate_metadata(record)
     library = manager.library
     kind = record.get('kind', 'movie')
+    # Numbered providers and Javinizer use different namespaces. Only bridge
+    # explicit, unambiguous identifiers, never a number guessed from a title.
+    external = dict(record.get('external_ids', {}))
+    if kind in ('movie','vr') and (external.get('product_code') or external.get('jav')):
+        from .javinizer import movie_code
+        codes = set()
+        for field in ('product_code','jav'):
+            if external.get(field):
+                try:
+                    codes.add(movie_code(external[field]))
+                except ValueError:
+                    codes.clear()
+                    break
+        if len(codes)>1:
+            raise ValueError('来源返回的番号互相冲突')
+        if codes:
+            code = codes.pop()
+            for field in ('product_code','jav'):
+                external.setdefault(field, code)
+            record = {**record, 'external_ids':external}
     key = identity(record['title'], record.get('year'), kind)
     with library.db:
         library.db.execute('BEGIN IMMEDIATE')

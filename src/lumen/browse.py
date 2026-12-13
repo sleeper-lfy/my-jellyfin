@@ -29,9 +29,17 @@ def load_view(library,request,cancelled=None):
     if section=='discover':
         from .discovery_catalog import query_discovery,discovery_facets
         filters={**request['filters'],**({'watchlist':True} if tab==2 else {})}
-        return {'items':query_discovery(library,filters,source=request.get('source',''),
-                                       category=request.get('category',''),tag_query=request.get('tag_query','')),
-                'facets':discovery_facets(library)}
+        items=query_discovery(library,filters,source=request.get('source',''),
+                              category=request.get('category',''),tag_query=request.get('tag_query',''))
+        if request.get('hide_owned'):
+            items=[item for item in items if not item['files']]
+        if tab==5:
+            allowed={item['id'] for item in items}
+            items=[w for w in library.recommendations(discovered=True) if w['id'] in allowed]
+        elif request.get('feed_order'):
+            order={identifier:i for i,identifier in enumerate(filters.get('ids',[]))}
+            items.sort(key=lambda item:order.get(item['id'],len(order)))
+        return {'items':items,'facets':discovery_facets(library)}
     if section=='other':
         from .other_videos import PAGE_SIZE, browse_other_videos
         return {'other_videos':browse_other_videos(

@@ -1,6 +1,6 @@
 """Visible discovery controls, with separate local and provider searches."""
 from PySide6.QtCore import Qt,QTimer,Signal
-from PySide6.QtWidgets import QFrame,QVBoxLayout,QHBoxLayout,QLabel,QLineEdit,QComboBox,QPushButton,QInputDialog
+from PySide6.QtWidgets import QFrame,QVBoxLayout,QHBoxLayout,QLabel,QLineEdit,QComboBox,QPushButton,QInputDialog,QCheckBox
 from . import design_tokens as tokens
 from .components import FlowLayout, icon
 from .plugins import Plugins
@@ -41,8 +41,21 @@ class DiscoveryPanel(QFrame):
         self.descending=bool(window.library.setting('discovery_descending',True))
         self.direction=QPushButton();self.direction.setObjectName('discoveryDirection');self.update_direction()
         actions.addWidget(self.sort);actions.addWidget(self.direction);actions.addWidget(window.category_filter)
+        self.hide_owned=QCheckBox('隐藏已入库')
+        self.hide_owned.setChecked(window.library.setting('discovery_hide_owned',False))
+        self.hide_owned.toggled.connect(self.toggle_owned)
+        actions.addWidget(self.hide_owned)
+        from .discovery_widgets import FeedBar
+        self.feeds=FeedBar(self)
+        layout.addWidget(self.feeds)
         capability_row=QHBoxLayout();layout.addLayout(capability_row)
         self.capability=QLabel();self.capability.setObjectName('subtitle');self.capability.setWordWrap(True);capability_row.addWidget(self.capability,1)
+        self.explore=QComboBox()
+        self.explore.setAccessibleName('直达站点栏目')
+        self.explore.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.explore.setMinimumContentsLength(8)
+        self.explore.activated.connect(self.explore_feed)
+        capability_row.addWidget(self.explore)
         self.install=QPushButton('安装 / 更新站点来源…');self.install.setObjectName('discoveryInstallSource');self.install.clicked.connect(self.setup_source);capability_row.addWidget(self.install)
         self.notice=QLabel();self.notice.setObjectName('discoveryStatus');self.notice.setWordWrap(True);self.notice.hide();layout.addWidget(self.notice)
         self.name.returnPressed.connect(self.repeat_action);self.tag.lineEdit().returnPressed.connect(self.repeat_action)
@@ -53,6 +66,10 @@ class DiscoveryPanel(QFrame):
         self.siteFailed.connect(lambda token,error:self.show_notice('本次搜索失败，保留上次结果：'+error) if token==self.token else None)
         self.hide()
 
+    def toggle_owned(self,checked):
+        self._window.library.set_setting('discovery_hide_owned',checked)
+        self._window.refresh()
+
     def online_results(self):
         return self.mode=='online' and 'ids' in self._window.filters
 
@@ -62,7 +79,7 @@ class DiscoveryPanel(QFrame):
                 'category':self._window.category_filter.currentData() or '', 'tag_query':self.applied_tag}
 
     def snapshot(self):
-        return {'name':self.name.text(),'tag':self.tag.text(),'applied_tag':self.applied_tag,'mode':self.mode,
+        return {'feed':self.feeds.state,'name':self.name.text(),'tag':self.tag.text(),'applied_tag':self.applied_tag,'mode':self.mode,
                 'sort':self.sort.currentData(),'descending':self.descending,'notice':self.settled_notice(self.notice.text())}
 
     @staticmethod
@@ -74,18 +91,32 @@ class DiscoveryPanel(QFrame):
     def restore(self,state):
         self.token+=1;self.mode=state.get('mode','local');self.applied_tag=state.get('applied_tag','')
         self.name.setText(state.get('name',''));self.tag.setEditText(state.get('tag',''))
+        self.configure_feed()
+        if state.get('feed'):
+            params,page,more=state['feed']
+            if self.feeds.spec and params['source']==self._window.source_filter.currentData():
+                for combo,key in [(self.feeds.feed,'feed'),(self.feeds.category,'category')]:
+                    combo.setCurrentIndex(combo.findData(params[key]))
+                self.feeds.actor.setText(params['actor'])
+                self.feeds.state=(params,page,more)
+                self.feeds.update_buttons()
         self.sort.blockSignals(True);self.sort.setCurrentIndex(max(0,self.sort.findData(state.get('sort','discovered'))));self.sort.blockSignals(False)
         self.descending=bool(state.get('descending',True));self.update_direction();self.show_notice(self.settled_notice(state.get('notice','')))
         self.update_mode();self.update_capabilities()
 
     def reset_view(self):
+        self.feeds.invalidate()
         self.token+=1;self.mode='local';self.applied_tag='';self.name.clear();self.tag.setEditText('');self.show_notice('')
         self.update_mode();self.update_capabilities()
 
     def show_notice(self,text):
         self.notice.setText(text);self.notice.setVisible(bool(text))
 
-    def update_mode(self):self.mode_label.setText('当前：站点搜索结果' if self.mode=='online' else '当前：已发现资料')
+    def update_mode(self):
+        if self.feeds.state:
+            self.mode_label.setText('当前：'+self.feeds.feed.currentText())
+            return
+        self.mode_label.setText('当前：站点搜索结果' if self.mode=='online' else '当前：已发现资料')
     def update_direction(self):
         self.direction.setText('降序' if self.descending else '升序')
         self.direction.setIcon(icon('arrow-down' if self.descending else 'arrow-up', tokens.ACCENT_TEXT))
@@ -93,7 +124,7 @@ class DiscoveryPanel(QFrame):
     def set_facets(self,facets):
         text=self.tag.text();self.tag.blockSignals(True);self.tag.clear();self.tag.addItem('');self.tag.addItems([str(tag) for tag in facets.get('tags',[])]);self.tag.setEditText(text);self.tag.blockSignals(False)
         category=self._window.category_filter;selected=category.currentData()
-        category.blockSignals(True);category.clear();category.addItem('全部分类','')
+        category.blockSignals(True);category.clear();category.addItem('本地全部分类','')
         for value in facets.get('categories',[]):category.addItem(str(value),value)
         # Retain an explicit category even when its current result set is empty.
         if selected and category.findData(selected)<0:category.addItem(str(selected),selected)
@@ -104,20 +135,57 @@ class DiscoveryPanel(QFrame):
         plugins=[plugin for plugin in Plugins(self._window.library).installed() if plugin['config'].get('enabled') and 'search' in plugin['capabilities'] and (not selected or plugin['id']==selected)]
         descriptions=[]
         for plugin in plugins:
+            if plugin['id'] in ('javinizer-go','javsp-local','javdb-films','javbus-films'):
+                descriptions.append(plugin['name']+'：番号')
+                continue
             fields=plugin.get('search_filters',['name'])
             descriptions.append(plugin['name']+'：'+('名称、标签' if 'tag' in fields else '仅名称'))
+        self.capability.setToolTip('')
         self.capability.setText('站点搜索能力 · '+'；'.join(descriptions) if descriptions else '所选来源没有启用的站点搜索插件。请在设置中安装并启用支持 search 的插件。')
+        if self.feeds.spec:
+            fields='、'.join({'query':'名称','tag':'标签','actor':'演员'}[k] for k in self.feeds.spec.get('filters',[]))
+            self.capability.setText('浏览栏目 · 可直接翻页浏览'+('，可选条件为'+fields if fields else ''))
+        elif not selected and any(self._window.source_filter.itemText(i).endswith(' · 栏目') for i in range(self._window.source_filter.count())):
+            self.capability.setText('从「直达栏目」浏览新片和榜单，无需输入片名。')
+            self.capability.setToolTip('；'.join(descriptions))
         if not self.site.property('pending'):self.site.setEnabled(bool(plugins))
+
+    def explore_feed(self,index):
+        choice=self.explore.itemData(index)
+        self.explore.setCurrentIndex(0)
+        if not choice:return
+        source,feed=choice
+        window=self._window
+        window.source_filter.setCurrentIndex(window.source_filter.findData(source))
+        self.feeds.feed.setCurrentIndex(self.feeds.feed.findData(feed))
+        self.feeds.load(1)
 
     def reload_sources(self):
         source=self._window.source_filter;selected=source.currentData()
         source.blockSignals(True);source.clear();source.addItem('全部来源','')
-        for plugin in Plugins(self._window.library).installed():source.addItem(plugin['name'],plugin['id'])
+        self.explore.clear()
+        self.explore.addItem('直达栏目…')
+        for plugin in Plugins(self._window.library).installed():
+            if set(plugin['capabilities']) & {'discover','search'}:
+                suffix=' · 栏目' if plugin.get('discovery') else ''
+                if not plugin['config'].get('enabled'):
+                    suffix=' · 已停用'
+                source.addItem(plugin['name']+suffix,plugin['id'])
+                if plugin['config'].get('enabled'):
+                    for key,title in (plugin.get('discovery') or {}).get('feeds',{}).items():
+                        self.explore.addItem(plugin['name']+' · '+title,(plugin['id'],key))
+        self.explore.setVisible(self.explore.count()>1)
         source.setCurrentIndex(max(0,source.findData(selected)));source.blockSignals(False)
+        self.configure_feed()
         self.update_capabilities()
 
+    def configure_feed(self):
+        window=self._window
+        self.feeds.configure(next((p for p in Plugins(window.library).installed()
+                                   if p['id']==window.source_filter.currentData() and p['config'].get('enabled')),None))
+
     def setup_source(self):
-        choices=['TVmaze · 名称搜索（api.tvmaze.com / static.tvmaze.com）','Internet Archive · 名称与标签搜索（archive.org）']
+        choices=['TVmaze · 名称搜索（api.tvmaze.com / static.tvmaze.com）','Internet Archive · 新收录、下载量排行与标签搜索（archive.org）']
         selected,ok=QInputDialog.getItem(self,'安装 / 更新并启用站点来源','选择来源及允许访问的网络主机；保留原代理配置',choices,0,False)
         if not ok:return
         plugin_id='tvmaze' if selected==choices[0] else 'internet-archive'
@@ -132,17 +200,26 @@ class DiscoveryPanel(QFrame):
         self._window.run_job('安装或更新站点来源',update,complete,resource='network')
 
     def source_changed(self):
+        self.token+=1
+        self.configure_feed()
         self.update_capabilities()
+        if self._window.section=='discover' and self.online_results():
+            self.apply_local()
+            return
         if self._window.section=='discover' and not self.online_results():self._window.refresh()
 
     def category_changed(self):
-        if self._window.section=='discover' and not self.online_results():self._window.refresh()
+        if self._window.section=='discover':
+            if self.online_results():self.apply_local()
+            else:self._window.refresh()
 
     def repeat_action(self):
-        if self.mode=='online':self.search_sites()
+        if self.feeds.spec:self.feeds.load(1)
+        elif self.mode=='online':self.search_sites()
         else:self.apply_local()
 
     def apply_local(self):
+        self.feeds.invalidate()
         window=self._window;self.token+=1;self.mode='local';self.applied_tag=self.tag.text().strip()
         window.filters.pop('ids',None);window.filters.pop('query',None)
         name=self.name.text().strip()
@@ -152,6 +229,8 @@ class DiscoveryPanel(QFrame):
     def clear(self):
         window=self._window;self.reset_view();window.filters={};window.search.clear()
         for control in (window.source_filter,window.category_filter):control.blockSignals(True);control.setCurrentIndex(0);control.blockSignals(False)
+        self.configure_feed()
+        self.update_capabilities()
         window.refresh()
 
     def change_sort(self,*_,refresh=True):
@@ -165,6 +244,7 @@ class DiscoveryPanel(QFrame):
     def flip_direction(self):self.descending=not self.descending;self.update_direction();self.change_sort()
 
     def sync_advanced_filters(self):
+        self.feeds.invalidate()
         self.token+=1;self.mode='local';self.applied_tag='';self.name.setText(self._window.search.text());self.tag.setEditText('');self.update_mode();self.show_notice('')
 
     def site_finished(self,token):
@@ -174,6 +254,7 @@ class DiscoveryPanel(QFrame):
     def search_sites(self):
         window=self._window;name=self.name.text().strip();tag=self.tag.text().strip();source=window.source_filter.currentData() or ''
         if not name and not tag:self.show_notice('请输入影片名称或标签，再搜索站点。');return
+        self.feeds.invalidate()
         self.token+=1;token=self.token;self.show_notice('正在后台搜索站点，可以继续使用界面…')
         self.site.setProperty('pending',token);self.site.setEnabled(False);self.site.setText('正在搜索…')
         def search(library,progress):

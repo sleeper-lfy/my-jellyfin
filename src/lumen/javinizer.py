@@ -249,7 +249,8 @@ def movie_code(value):
 
 
 def work_query(work):
-    for value in [work.get('metadata', {}).get('external_ids', {}).get('jav', ''),
+    identifiers = work.get('metadata', {}).get('external_ids', {})
+    for value in [identifiers.get('jav') or '', identifiers.get('product_code') or '',
                   work.get('title', ''), *[Path(f['path']).stem for f in work.get('files', [])]]:
         try:
             return movie_code(value)

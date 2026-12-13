@@ -24,6 +24,8 @@ Javinizer-Go 是宿主内置的可选按需组件，不通过此 JS API 执行�
 
 开发前请阅读[类别与标签开发指南](plugin-search.md)，内含完整示例、Agent 任务模板和验收清单。类别通过 `discover` 的 `input.category` 逐类刷新。在线 `search` 只接收名称和标签条件，当前发现页的类别不会自动传入。
 
+PC 在线栏目（未发布）通过可选的顶层 `discovery` 扩展 `discover`，使用 `feed`、`category`、`page`、`page_size` 及声明的组合条件。完整契约见[栏目实现与验收](plugin-search.md)。不要向 `capabilities` 新增自定义能力名。参考 [Internet Archive 1.2.0](../plugins/internet-archive/README.md)。
+
 ## manifest.json
 
 ```json
@@ -43,7 +45,7 @@ ID 为小写字母开头的 2–51 位字母、数字、连字符。`domains` �
 
 能力可选：`search`、`detail`、`discover`、`actors`。演员资料可以随 detail 返回，也可以实现独立 `actors` 搜索；独立演员记录使用下文格式，不是影片记录，不会创建一部同名影片。
 
-影片站点的在线搜索另可声明 `"search_filters": ["name", "tag"]`；未声明时按仅支持 `name` 处理。名称通过 `input.query` 传入，标签通过 `input.tag` 传入；两者同时填写时来源应真正将两个条件组合到站点查询。不要把 `discover` 的最新列表冒充搜索结果，也不要将不支持的标签参数忽略。内置 TVmaze 仅有名称搜索，填写站点标签时会明确显示不支持；Internet Archive 1.1.0 使用 Advanced Search 的 `title:"名称"` 与 `subject:"标签"` 条件，支持名称、标签或同时检索。站点支持标签搜索，与对已发现资料做本地标签筛选是两种功能。
+影片站点的在线搜索另可声明 `"search_filters": ["name", "tag"]`；未声明时按仅支持 `name` 处理。名称通过 `input.query` 传入，标签通过 `input.tag` 传入；两者同时填写时来源应真正将两个条件组合到站点查询。不要把 `discover` 的最新列表冒充搜索结果，也不要将不支持的标签参数忽略。内置 TVmaze 仅有名称搜索，填写站点标签时会明确显示不支持；Internet Archive 自 1.1.0 起使用 Advanced Search 的 `title:"名称"` 与 `subject:"标签"` 条件，支持名称、标签或同时检索。站点支持标签搜索，与对已发现资料做本地标签筛选是两种功能。
 
 `search_sites(library, query, tag='', plugin_id='', progress=None)` 顺序调用已启用的搜索来源。结果包含 `ids/count/added/matched/local_matches/searched/errors`，每个来源错误为 `{plugin,name,message}`。至少一个来源成功时返回可用结果及部分错误；所有来源失败或均不支持所填条件时抛出带 `.result` 的 `DiscoverySearchError`，不会显示“搜索成功，0 条”。重试会创建新的独立任务。
 
