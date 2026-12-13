@@ -4,7 +4,11 @@ Javinizer-Go 是宿主内置的可选按需组件，不通过此 JS API 执行�
 
 插件目录含 `manifest.json` 与 `plugin.js`。设置 → 第三方插件 → 安装文件夹；安装前显示域名权限，安装后默认禁用。配置站点地址、分类、优先级、代理后启用。卸载只移除脚本与配置，不删已刮削资料。
 
-核心不包含任何网站解析逻辑。例子：
+安装后在「设置 → 第三方插件」选中来源，打开「站点访问设置…」。可选择自动、浏览器兼容或标准请求。自动模式下 JavBus 和 JavDB 优先使用兼容请求。会话由宿主管理，切勿把 Cookie 或令牌写进插件脚本或示例。详见[站点访问与 403 排查](site-access.md)。
+
+## 随附来源与配置入口
+
+- `plugins/tmdb` 由内置「设置 → 影视刮削」管理。填入 TMDB API 读取访问令牌，测试连接后启用并保存。支持片名搜索和详情页链接，电影库对应 `/movie/`，电视剧库对应 `/tv/`。动画按电影或剧集选择对应库。
 
 - `plugins/example`：通用 JSON 影片目录协议；默认连接用户自己运行的本地目录服务；没有内置假影片。
 - `plugins/tvmaze`：用户指定的优先站点；电视剧搜索、详情（含演员）、最新剧集索引发现。
@@ -15,6 +19,10 @@ Javinizer-Go 是宿主内置的可选按需组件，不通过此 JS API 执行�
 - `plugins/javbus-actors`：按姓名搜索 JavBus 女优头像；只读取公开姓名、别名与图片地址，不返回视频或下载链接。默认声明 `www.javbus.com` / `javbus.com` / `r.jina.ai`，直连被站点浏览器验证拦截时自动经 r.jina.ai 读取；头像许可与署名以来源页面为准，插件不编造。
 - `plugins/javdb-actors`：按姓名搜索 JavDB 演员资料，读取公开头像和逗号分隔的别名；占位头像不当作真实头像，`gender` 不据姓名推断。只读取元数据与头像，不返回视频、磁力或下载链接。部分网络需在应用内配置代理。
 - `plugins/javrate-actors`：按姓名搜索 JavRate 女优资料，默认经 `r.jina.ai` 绕过站点的 Cloudflare 验证，读取公开头像并将列表 `_s.webp` 升级为同目录 `_l.webp` 大图；只读取元数据与头像，不返回视频、磁力或下载链接。Reader 需要应用内配置可用代理。
+
+## 类别与标签搜索
+
+开发前请阅读[类别与标签开发指南](plugin-search.md)，内含完整示例、Agent 任务模板和验收清单。类别通过 `discover` 的 `input.category` 逐类刷新。在线 `search` 只接收名称和标签条件，当前发现页的类别不会自动传入。
 
 ## manifest.json
 
@@ -35,7 +43,7 @@ ID 为小写字母开头的 2–51 位字母、数字、连字符。`domains` �
 
 能力可选：`search`、`detail`、`discover`、`actors`。演员资料可以随 detail 返回，也可以实现独立 `actors` 搜索；独立演员记录使用下文格式，不是影片记录，不会创建一部同名影片。
 
-影片站点的在线搜索另可声明 `"search_filters": ["name", "tag"]`；未声明时按仅支持 `name` 处理。名称通过 `buildRequest(input).query` 传入，标签通过 `input.tag` 传入；两者同时填写时来源应真正将两个条件组合到站点查询。不要把 `discover` 的最新列表冒充搜索结果，也不要将不支持的标签参数忽略。内置 TVmaze 仅有名称搜索，填写站点标签时会明确显示不支持；Internet Archive 1.1.0 使用 Advanced Search 的 `title:"名称"` 与 `subject:"标签"` 条件，支持名称、标签或同时检索。站点支持标签搜索，与对已发现资料做本地标签筛选是两种功能。
+影片站点的在线搜索另可声明 `"search_filters": ["name", "tag"]`；未声明时按仅支持 `name` 处理。名称通过 `input.query` 传入，标签通过 `input.tag` 传入；两者同时填写时来源应真正将两个条件组合到站点查询。不要把 `discover` 的最新列表冒充搜索结果，也不要将不支持的标签参数忽略。内置 TVmaze 仅有名称搜索，填写站点标签时会明确显示不支持；Internet Archive 1.1.0 使用 Advanced Search 的 `title:"名称"` 与 `subject:"标签"` 条件，支持名称、标签或同时检索。站点支持标签搜索，与对已发现资料做本地标签筛选是两种功能。
 
 `search_sites(library, query, tag='', plugin_id='', progress=None)` 顺序调用已启用的搜索来源。结果包含 `ids/count/added/matched/local_matches/searched/errors`，每个来源错误为 `{plugin,name,message}`。至少一个来源成功时返回可用结果及部分错误；所有来源失败或均不支持所填条件时抛出带 `.result` 的 `DiscoverySearchError`，不会显示“搜索成功，0 条”。重试会创建新的独立任务。
 
@@ -55,7 +63,7 @@ ID 为小写字母开头的 2–51 位字母、数字、连字符。`domains` �
 
 ```javascript
 function buildRequest(input) {
-    // input.operation, input.config, input.query / input.url / input.category
+    // input.operation, input.config, input.query + input.tag / input.url / input.category
     return {url: input.config.base_url + '/catalog.json'};
 }
 function parseResponse(input) {
@@ -112,6 +120,8 @@ JavBus / JavDB 影片和演员来源在自动模式下使用独立短时 curl_cf
 ```
 
 `id/title/url` 必填；kind 默认 movie，允许 movie/series/vr。year 为整数或 null，rating 为归一后的 0–10 来源评分或 null，绝不能写入用户个人评分。插件演员性别只能 female/male/unknown；无资料时返回 unknown，不编造。主程序按用户要求将电影及 VR 电影的未知性别默认按女性处理，电视剧保留 unknown。图片应落在 manifest 的域名列表内。本站不提供的日期/评分使用 null，不编造。
+
+编号影片插件将站点内部记录 ID 放在 `id`，将影片番号放在 `external_ids.product_code`，例如 `"external_ids": {"product_code": "ABC-123"}`。JavDB 的内部 ID 与番号不同，匹配时不能混用。详见[编号影片来源](numbered-providers.md)。
 
 来源唯一键为 `(plugin,id)`；外部标识优先，标准化名称+年份+类型作为后备用于跨来源匹配。明确选择的本地作品可吸收对应未入库发现实体；若该来源已绑定另一部本地作品则停止，由用户核对。外部 IDs（如 IMDb）优先关联跨语言同一作品，历史名称与别名另有索引。不同作品恰好同名同年仍可能产生歧义；外部标识冲突时事务回滚，并可在详情中明确合并重复作品。没有共同外部标识时，不声称能自动解决所有同名歧义。
 
